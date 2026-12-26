@@ -10,6 +10,7 @@ const base = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 const jobs = ref([]), sending = ref(new Set()), downloading = ref(new Set())
 const expanded = ref(false), error = ref('')
 const automatic = new Set()
+const inDemo = isDemoAdmin()
 const lifetime = new AbortController()
 const signal = lifetime.signal
 let timer, revision = 0
@@ -77,7 +78,7 @@ async function submit(kind, filters) {
   error.value = ''
   try {
     // The read-only demo cannot schedule work against a production data source.
-    if (isDemoAdmin()) {
+    if (inDemo) {
       const suffix = kind === 'report' ? 'export' : 'roi-summary/export'
       await file('/api/admin/marketing/' + suffix + '?' + new URLSearchParams(query),
         kind, query.from + '_' + query.to)
@@ -96,7 +97,7 @@ async function submit(kind, filters) {
     if (!signal.aborted) error.value = e.message || '未能创建导出任务'
   } finally { sending.value.delete(kind) }
 }
-onMounted(() => { if (!isDemoAdmin()) void refresh() })
+onMounted(() => { if (!inDemo) void refresh() })
 onBeforeUnmount(() => {
   clearTimeout(timer)
   lifetime.abort()
@@ -108,7 +109,7 @@ defineExpose({ submit, busy })
   <section v-if="jobs.length || error" class="export-panel" aria-label="导出记录">
     <div v-if="error" role="alert" class="export-error">
       {{ error }}
-      <button v-if="!isDemoAdmin()" type="button" @click="refresh">刷新记录</button>
+      <button v-if="!inDemo" type="button" @click="refresh">刷新记录</button>
     </div>
     <template v-if="jobs.length">
       <div class="export-head">

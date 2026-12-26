@@ -118,11 +118,11 @@ const json = (method, body) => ({ method, headers: { 'Content-Type': 'applicatio
 const params = value => new URLSearchParams(Object.entries(value).filter(([, v]) => v !== '' && v != null))
 let version = 0, batchVersion = 0
 async function loadOptions() { options.value = await props.api('/api/admin/marketing/options') }
-async function load(next = 1, apply = true, paginate = false) {
+async function load(next = 1, apply = true, paginate = false, live = false) {
   const current = ++version; loading.value = true; error.value = ''
   if (apply || !applied.value) { applied.value = { ...filter.value }; closeBatch() }
   // Page changes retain the original mode, including a manual live refresh.
-  const history = paginate ? summaryFilter.value?.history : apply ? 'daily' : undefined
+  const history = paginate ? summaryFilter.value?.history : live ? undefined : 'daily'
   try {
     const query = { ...applied.value, history }
     const result = await props.api('/api/admin/marketing/report?' + params({
@@ -148,7 +148,7 @@ function dimensionChanged() { if (filter.value.dimension === 'ACCOUNT') filter.v
 function openEntry() { entryInitial.value = null; showEntry.value = true }
 async function entrySaved(result) {
   message.value = `${result.message}；账户消耗 ${money(result.accountSpendMinor)}，剧集合计 ${money(result.dramaSpendMinor)}，差额 ${money(result.differenceMinor)}`
-  await loadOptions(); await load(page.value,false)
+  await loadOptions(); await load(page.value,false,false,true)
 }
 function edit(row) { entryInitial.value = { operatorId: row.operatorId, day: row.day }; showEntry.value = true }
 function openBatch(row, filters=applied.value) {
@@ -190,7 +190,7 @@ async function saveRules() {
     rules.value=ruleDraft.value
     ruleDraft.value=null
     message.value='阈值已保存'
-    await load(page.value,false)
+    await load(page.value,false,false,true)
   } catch (e) { rulesError.value=e.message } finally { saving.value=false }
 }
 const exportsPanel = ref(null)
@@ -212,7 +212,7 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
       </div>
       <div class="marketing-actions">
         <button v-if="!operator" aria-haspopup="dialog" @click="openRules"><SlidersHorizontal :size="15" />指标阈值</button>
-        <button :disabled="loading" @click="load(1, false)"><RefreshCw :size="15" />刷新数据</button>
+        <button :disabled="loading" @click="load(1, false, false, true)"><RefreshCw :size="15" />刷新数据</button>
         <button v-if="can('marketing.export')" :disabled="!data || loading || exportsPanel?.busy('report')" @click="exportCsv"><Download :size="15" />{{ exportsPanel?.busy('report') ? '生成中…' : '导出表格' }}</button>
         <button v-if="can('marketing.entry')" class="marketing-primary" @click="openEntry"><Plus :size="16" />录入消耗</button>
       </div>
