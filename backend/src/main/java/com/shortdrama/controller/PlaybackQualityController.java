@@ -20,6 +20,10 @@ public class PlaybackQualityController {
         access.requireAdmin(session);
         return R.data(quality.report(filters));
     }
+    @GetMapping("/funnel") public R funnel(HttpSession session, @RequestParam Map<String,String> filters) {
+        access.requireAdmin(session);
+        return R.data(quality.funnel(filters));
+    }
     @GetMapping("/alerts") public R alerts(HttpSession session) {
         access.requireAdmin(session);
         return R.data(quality.alerts());

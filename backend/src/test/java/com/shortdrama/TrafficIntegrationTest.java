@@ -30,6 +30,35 @@ class TrafficIntegrationTest {
     @Autowired TrafficService traffic;@Autowired BillingService billing;@Autowired JdbcTemplate jdbc;@Autowired MockMvc mvc;@Autowired ObjectMapper json;@Autowired ConversionWorker worker;
     @Autowired AdminCatalogService catalogFixture;
     @Autowired PlaybackQualityService quality;
+    @Test void visitFunnelCountsEachLandingOnceAndExcludesSimulatedAndRenewalPayments() throws Exception {
+        Map<String,Object> link=link(product());
+        String visit=TrafficValues.uuid(),other=TrafficValues.uuid();
+        String order=billing.createOrder("funnel-"+visit,"coins-500",UUID.randomUUID().toString()).get("id").toString();
+        quality.start(visit,link,"Android FBAV/1","US");
+        quality.start(other,link,"iPhone","US");
+        jdbc.update("UPDATE nova_playback_quality SET created_at=UTC_TIMESTAMP()-INTERVAL 2 MINUTE WHERE link_id=?",link.get("id"));
+        jdbc.update("UPDATE nova_playback_quality SET playing_ms=3000,frame_ms=5100 WHERE visit_id=?",visit);
+        for(String event:Arrays.asList("ViewContent","ViewContent","PaywallView","InitiateCheckout","Purchase")){
+            jdbc.update("INSERT INTO nova_ad_event(id,dedupe_key,event_name,visit_id,link_id,order_id,mode,content_id,created_at) "+
+              "VALUES (?,?,?,?,?,?,'live',?,UTC_TIMESTAMP(3))",TrafficValues.uuid(),TrafficValues.uuid(),event,visit,
+              link.get("id"),order,link.get("drama_id")+":2");
+        }
+        String url="/api/admin/playback-quality/funnel";
+        mvc.perform(get(url)).andExpect(status().isForbidden());
+        MockHttpSession admin=new MockHttpSession();
+        admin.setAttribute("NOVA_ADMIN_AUTH",true);
+        jdbc.update("UPDATE nova_payment_order SET status='PAID',paid_at=UTC_TIMESTAMP(3),mode='mock' WHERE id=?",order);
+        mvc.perform(get(url).session(admin).param("link",link.get("id").toString()))
+           .andExpect(jsonPath("$.data.total.visits").value(2)).andExpect(jsonPath("$.data.total.episode2").value(1))
+           .andExpect(jsonPath("$.data.total.paid").value(0));
+        jdbc.update("UPDATE nova_payment_order SET mode='stripe',charge_type='RENEWAL' WHERE id=?",order);
+        mvc.perform(get(url).session(admin).param("drama",link.get("drama_id").toString())).andExpect(jsonPath("$.data.total.paid").value(0));
+        jdbc.update("UPDATE nova_payment_order SET charge_type='INITIAL' WHERE id=?",order);
+        mvc.perform(get(url).session(admin).param("link",link.get("id").toString()).param("device","Android"))
+          .andExpect(jsonPath("$.data.total.visits").value(1)).andExpect(jsonPath("$.data.total.episode3").value(0))
+          .andExpect(jsonPath("$.data.groups[0].bucket").value(2)).andExpect(jsonPath("$.data.total.paywalls").value(1))
+          .andExpect(jsonPath("$.data.total.checkouts").value(1)).andExpect(jsonPath("$.data.total.paid").value(1));
+    }
     @Test void qualitySamplesAreOwnedDeduplicatedAndScoped() throws Exception {
         Map<String,Object> l=link(product());
         req.removeHeader("User-Agent");

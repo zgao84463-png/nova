@@ -2,6 +2,7 @@ package com.shortdrama.service.impl;
 
 import com.shortdrama.config.SiteWorkspaceContext;
 import com.shortdrama.service.PlaybackQualityService;
+import com.shortdrama.service.SubmittedCardPayment;
 import com.shortdrama.service.PlaybackStartup;
 import com.shortdrama.service.PlaybackStartup.Stage;
 import com.shortdrama.service.PlaybackStartup.Outcome;
@@ -139,7 +140,7 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
         Map<String,Object> out=new LinkedHashMap<>();
         out.put("total",total.summary("全部"));out.put("groups",rows);out.put("trend",summarize(trend));
         out.put("options",choices);out.put("from",display(start));out.put("to",display(end));out.put("step",step);
-        out.put("health",alerts());
+        out.put("health",alerts());out.put("windowEnd",end.toEpochSecond(ZoneOffset.UTC));
         return out;
     }
 
@@ -148,6 +149,56 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
         int visits;
         Map<String,String> pending=new LinkedHashMap<>(),active=new LinkedHashMap<>();
     }
+    /** On-demand only. Join the visit's own recorded events, never attribute a later visit
+     * by account alone. A purchase must also have a real, settled, active-purchase order. */
+    @Override public Map<String,Object> funnel(Map<String,String> filters){
+        int minutes=Arrays.asList("15","60","1440","10080").contains(filters.get("minutes"))?
+            Integer.parseInt(filters.get("minutes")):60;
+        LocalDateTime latest=now().minusSeconds(30).withNano(0),end=latest;
+        String until=filters.getOrDefault("windowEnd","");
+        if(until.matches("[0-9]{1,10}")){
+            LocalDateTime requested=LocalDateTime.ofEpochSecond(Long.parseLong(until),0,ZoneOffset.UTC);
+            if(!requested.isAfter(latest)&&!requested.isBefore(latest.minusMinutes(15)))end=requested;
+        }
+        LocalDateTime start=end.minusMinutes(minutes);
+        List<Object> args=new ArrayList<>(Arrays.asList(start,end));
+        StringBuilder where=new StringBuilder(" WHERE q.created_at>=? AND q.created_at<?");
+        String[] fields={"channel","device","country","drama_id","link_id","operator_name"};
+        for(int i=0;i<DIMS.size();i++){
+            String value=filters.getOrDefault(DIMS.get(i),"");
+            if(!value.isEmpty()){
+                where.append(" AND BINARY q.").append(fields[i]).append("=BINARY ?");
+                args.add(value);
+            }
+        }
+        String sql="SELECT bucket,COUNT(*) visits,SUM(played) plays,SUM(episode2) episode2,SUM(episode3) episode3,"+
+            "SUM(paywall) paywalls,SUM(checkout) checkouts,SUM(paid) paid FROM ("+
+            "SELECT q.visit_id,CASE WHEN q.playing_ms IS NULL THEN 4 WHEN q.frame_ms IS NULL THEN 3 "+
+            "WHEN q.frame_ms<=2500 THEN 0 WHEN q.frame_ms<=5000 THEN 1 ELSE 2 END bucket,"+
+            "q.playing_ms IS NOT NULL played,"+
+            "MAX(CASE WHEN e.event_name='ViewContent' AND e.content_id=CONCAT(q.drama_id,':2') THEN 1 ELSE 0 END) episode2,"+
+            "MAX(CASE WHEN e.event_name='ViewContent' AND e.content_id=CONCAT(q.drama_id,':3') THEN 1 ELSE 0 END) episode3,"+
+            "MAX(CASE WHEN e.event_name='PaywallView' THEN 1 ELSE 0 END) paywall,"+
+            "MAX(CASE WHEN e.event_name='InitiateCheckout' THEN 1 ELSE 0 END) checkout,"+
+            "MAX(CASE WHEN e.event_name='Purchase' AND o.mode NOT IN ('mock','stripe_test') AND "+
+            SubmittedCardPayment.SETTLED+" AND "+SubmittedCardPayment.activePurchase("o")+" THEN 1 ELSE 0 END) paid "+
+            "FROM nova_playback_quality q LEFT JOIN nova_ad_event e ON e.visit_id=q.visit_id AND e.link_id=q.link_id "+
+            "AND e.mode='live' AND e.event_name IN ('ViewContent','PaywallView','InitiateCheckout','Purchase') "+
+            "LEFT JOIN nova_payment_order o ON e.event_name='Purchase' AND o.id=e.order_id "+
+            where+" GROUP BY q.visit_id,q.drama_id,q.playing_ms,q.frame_ms) by_visit GROUP BY bucket ORDER BY bucket";
+        List<Map<String,Object>> rows=jdbc.queryForList(sql,args.toArray());
+        Map<String,Object> out=new LinkedHashMap<>();
+        out.put("groups",rows);out.put("from",display(start));out.put("to",display(end));
+        Map<String,Long> total=new LinkedHashMap<>();
+        for(String field:Arrays.asList("visits","plays","episode2","episode3","paywalls","checkouts","paid")){
+            long sum=0;
+            for(Map<String,Object> row:rows)sum+=((Number)row.get(field)).longValue();
+            total.put(field,sum);
+        }
+        out.put("total",total);
+        return out;
+    }
+
     @Override public Map<String,Object> alerts() {
         Snapshot s=snapshots.getOrDefault(SiteWorkspaceContext.current(),new Snapshot());
         Map<String,Object> out=new LinkedHashMap<>();

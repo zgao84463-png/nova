@@ -1,4 +1,5 @@
 <script setup>
+import PlaybackFunnel from './PlaybackFunnel.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { CircleCheck, CircleAlert, ListFilter, RefreshCw, MonitorPlay, ChartColumn, Activity, CirclePlay, Timer, Gauge, Radio, ShieldAlert, Cloud } from '@lucide/vue'
 const props = defineProps({ api: Function, site: String })
@@ -8,6 +9,17 @@ const periods = {15:'15 分钟',60:'1 小时',1440:'24 小时',10080:'7 天'}
 const minutes = ref(60), group = ref('channel'), filters = ref({}), data = ref(null)
 const busy = ref(false), error = ref(''), page = ref(1)
 const filterOpen = ref(false)
+const conversion = ref(null)
+function openConversion(row) {
+  if (!data.value || busy.value) return
+  const values = { ...filters.value, minutes: minutes.value, windowEnd: data.value.windowEnd }
+  if (row) values[group.value] = row.label
+  const context = Object.entries(dims).filter(([k]) => values[k]).map(([k,label]) => label + ' ' + values[k])
+  conversion.value = {
+    query: new URLSearchParams(Object.entries(values).filter(([,value]) => value != null && value !== '')).toString(),
+    label: [props.site, ...context].filter(Boolean).join(' · ')
+  }
+}
 const filterCount = computed(()=>Object.values(filters.value).filter(Boolean).length)
 const options = ref({})
 const health = computed(() => data.value?.health)
@@ -72,6 +84,7 @@ onUnmounted(()=>{
         <button class="admin-secondary quality-toggle" aria-controls="quality-filters" :aria-expanded="filterOpen" @click="filterOpen=!filterOpen">
           <ListFilter :size="15" />筛选{{ filterCount?' ('+filterCount+')':'' }}
         </button>
+        <button v-if="data" class="admin-secondary" :disabled="busy" @click="openConversion()"><ChartColumn :size="15"/>查看转化</button>
         <button class="admin-secondary quality-refresh" :disabled="busy" :aria-label="busy?'更新中':'刷新'" @click="refresh()">
           <RefreshCw :size="15" /><span>{{ busy?'更新中…':'刷新' }}</span>
         </button>
@@ -113,7 +126,7 @@ onUnmounted(()=>{
             <thead><tr><th>{{ kind==='groups'?dims[group]:'开始时间' }}</th><th>到访</th><th>帧样本</th><th v-for="[name] in metrics" :key="name">{{ name }}</th></tr></thead>
             <tbody>
               <tr v-for="row in kind==='groups'?rows:[...data.trend].reverse()" :key="row.label">
-                <th scope="row">{{ row.label }}</th><td>{{ row.visits }}</td><td>{{ row.frames }}</td>
+                <th scope="row"><button v-if="kind==='groups'" class="quality-drill" :disabled="busy" :aria-label="row.label+' · 查看转化'" @click="openConversion(row)">{{ row.label }} ↗</button><template v-else>{{ row.label }}</template></th><td>{{ row.visits }}</td><td>{{ row.frames }}</td>
                 <td v-for="[name,value,detail] in metrics" :key="name" :title="detail(row)">{{ value(row) }}</td>
               </tr>
               <tr v-if="kind==='groups' && !rows.length"><td colspan="10">暂无样本</td></tr>
@@ -132,9 +145,11 @@ onUnmounted(()=>{
         <p>每 5 分钟检查全站及剧目、渠道与设备组合。近 30 分钟对应指标至少 30 个样本，连续两次超限才告警。开播率低于 85%、首帧中位数超过 2.5 秒、P90 超过 5 秒、卡顿率超过 5%、加载失败率超过 2%、自动播放拦截率超过 5%、首段命中率低于 90%。</p>
       </details>
     </template>
+    <PlaybackFunnel v-if="conversion" :api="api" :selection="conversion" @close="conversion=null"/>
   </section>
 </template>
 <style scoped>
+.quality-panel .quality-drill { cursor:pointer; border:0; background:transparent; padding:4px 0; color:var(--brand,#5265d5); font:inherit; text-decoration:underline; text-underline-offset:3px }
 .quality-panel{container:quality / inline-size;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);min-width:0;font-variant-numeric:tabular-nums}
 .quality-line,.quality-filters{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .quality-panel h2,.quality-panel h3{margin:0 0 6px}
