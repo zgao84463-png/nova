@@ -1,0 +1,110 @@
+server:
+  port: ${PORT:8085}
+  compression:
+    enabled: true
+    min-response-size: 1024
+    # 仅压缩静态文本，金融/登录接口和视频分片不受此配置影响。
+    mime-types: text/css,application/javascript,text/javascript,image/svg+xml
+  tomcat:
+    # 兼容已复制、尚未由广告平台替换的动态参数；归因服务仍过滤未展开的占位符。
+    relaxed-query-chars: ['{', '}']
+  servlet:
+    session:
+      timeout: 12h
+      cookie:
+        name: NOVA_SESSION
+        http-only: true
+        same-site: lax
+        secure: ${COOKIE_SECURE:false}
+spring:
+  config:
+    import: optional:file:./config/application-local.yml
+  application:
+    name: nova-api
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  sql:
+    init:
+      mode: never
+  jackson:
+    default-property-inclusion: non_null
+  servlet:
+    multipart:
+      max-file-size: ${MAX_UPLOAD_SIZE:2GB}
+      max-request-size: ${MAX_UPLOAD_SIZE:2GB}
+mybatis-plus:
+  mapper-locations: classpath*:mapper/*.xml
+  type-aliases-package: com.shortdrama.entity
+  configuration:
+    map-underscore-to-camel-case: true
+app:
+  demo-admin:
+    enabled: ${DEMO_ADMIN_ENABLED:true}
+    schema: ${DEMO_ADMIN_SCHEMA:t450_demo}
+    source-schema: ${DEMO_ADMIN_SOURCE_SCHEMA:}
+    initialize-on-startup: ${DEMO_ADMIN_INITIALIZE:false}
+    refresh-on-startup: ${DEMO_ADMIN_REFRESH:false}
+  traffic:
+    # 已获得站点维护者授权；访客仍必须选择允许统计，且配置启用像素后才会发送。
+    queue-enabled: ${TRAFFIC_QUEUE_ENABLED:true}
+    delivery-enabled: ${TRAFFIC_DELIVERY_ENABLED:true}
+    proxy-url: ${TRAFFIC_PROXY_URL:}
+    meta-api-version: ${META_API_VERSION:v23.0}
+  billing:
+    # mock 为不产生真实扣款的演示模式；disabled 关闭支付，PayPal 真实收款另行接入。
+    mode: ${PAYMENT_MODE:mock}
+    # 模拟成功是否按完整漏斗发送购买/订阅事件；本地联调配置可覆盖此项。
+    mock-conversions-enabled: ${MOCK_CONVERSIONS_ENABLED:false}
+    # 时间套餐到期回收：购买 3 小时后只取消本站会员时长，支付端订阅保持原样，不调用任何支付接口。
+    time-pass:
+      revoke-enabled: ${TIME_PASS_REVOKE_ENABLED:true}
+      revoke-after-hours: ${TIME_PASS_REVOKE_AFTER_HOURS:3}
+      # ISO-8601 UTC 起始时间，例如 2026-12-06T00:00:00Z；留空表示历史时间套餐订单也参与回收。
+      apply-from: ${TIME_PASS_APPLY_FROM:}
+  stripe:
+    secret-key: ${STRIPE_SECRET_KEY:}
+    publishable-key: ${STRIPE_PUBLISHABLE_KEY:}
+    webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
+    test: ${STRIPE_TEST:true}
+    api-version: 2025-06-30.basil
+    # 取消订阅的自动恢复：只撤销“到期取消”（不扣款、不需要客户授权），部署即生效，每天一次。
+    restore:
+      enabled: ${STRIPE_RESTORE_ENABLED:true}
+      # 默认直接执行；临时只观察不执行可设为 true。
+      dry-run: ${STRIPE_RESTORE_DRY_RUN:false}
+      batch: ${STRIPE_RESTORE_BATCH:50}
+      # 启动补跑的等待毫秒数，默认 5 秒后立即执行一次。
+      startup-delay-ms: ${STRIPE_RESTORE_STARTUP_DELAY_MS:5000}
+      # ISO-8601 UTC 起始时间，只恢复该时间之后取消的订阅；留空表示不限。
+      apply-from: ${STRIPE_RESTORE_APPLY_FROM:}
+      cron: "${STRIPE_RESTORE_CRON:0 10 4 * * *}"
+  frontend-url: ${FRONTEND_URL:http://localhost:5173}
+  google-client-id: ${GOOGLE_CLIENT_ID:}
+  google-client-secret: ${GOOGLE_CLIENT_SECRET:}
+  google-proxy-url: ${GOOGLE_PROXY_URL:}
+  oauth-redirect-uri: ${OAUTH_REDIRECT_URI:http://localhost:8085/login/oauth2/code/google}
+  media-root: ${MEDIA_ROOT:./storage/media}
+  ffmpeg-path: ${FFMPEG_PATH:ffmpeg}
+  transcode:
+    # auto：兼容且关键帧足够密集的原片直接切片；encode：全部重新编码。
+    mode: ${HLS_MODE:auto}
+    ffprobe-path: ${FFPROBE_PATH:}
+    preset: ${HLS_PRESET:veryfast}
+    crf: ${HLS_CRF:23}
+    workers: ${HLS_WORKERS:2}
+    encoder-threads: ${HLS_ENCODER_THREADS:0}
+    segment-seconds: ${HLS_SEGMENT_SECONDS:6}
+    upload-concurrency: ${HLS_UPLOAD_CONCURRENCY:4}
+  admin-username: ${ADMIN_USERNAME}
+  admin-password: ${ADMIN_PASSWORD}
+  r2:
+    enabled: ${R2_ENABLED:false}
+    access-key-id: ${R2_ACCESS_KEY_ID:}
+    secret-access-key: ${R2_SECRET_ACCESS_KEY:}
+    bucket: ${R2_BUCKET:}
+    endpoint: ${R2_ENDPOINT:}
+    public-domain: ${R2_PUBLIC_DOMAIN:}
+    playback-mode: ${R2_PLAYBACK_MODE:proxy}

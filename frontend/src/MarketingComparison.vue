@@ -1,0 +1,41 @@
+<script setup>
+import { computed } from 'vue'
+const props = defineProps({ rows: Array, currency: String, threshold: Number, resourceLabel: { type: Function, default: row => row.label } })
+const emit = defineEmits(['select'])
+const money = v => new Intl.NumberFormat('en-US',{style:'currency',currency:props.currency||'USD'}).format(Number(v||0)/100)
+const points = computed(() => (props.rows || []).filter(r => r.firstRoi != null))
+const maxSpend = computed(() => Math.max(1,...points.value.map(r=>r.spendMinor)))
+const maxRoi = computed(() => Math.max(1,Number(props.threshold||1)*1.2,...points.value.map(r=>r.firstRoi)))
+const x = r => 65+Number(r.spendMinor)/maxSpend.value*830
+const y = r => 235-Number(r.firstRoi)/maxRoi.value*195
+const color = r => ({PROFIT:'var(--mk-teal)',WATCH:'var(--night-warning,#ae710f)',LOSS:'var(--night-danger,#bf4058)'}[r.health]||'var(--mk-muted)')
+const ranks = computed(() => [...points.value].sort((a,b)=>b.firstRoi-a.firstRoi||b.spendMinor-a.spendMinor).slice(0,10))
+</script>
+<template>
+  <section class="comparison"><div class="comparison-heading"><div><h3>消耗 × 当日 ROI</h3><p>所选范围按资源合并 · 当日主动充值合计 ÷ 消耗合计</p></div><div class="legend"><span>盈利</span><span>观望</span><span>亏损</span></div></div><div v-if="points.length" class="comparison-layout"><div><svg viewBox="0 0 960 290" role="img" aria-label="消耗与当日 ROI 散点图"><line x1="65" y1="235" x2="895" y2="235" stroke="var(--mk-line)"/><line x1="65" y1="40" x2="65" y2="235" stroke="var(--mk-line)"/><line x1="65" :y1="y({firstRoi:threshold||1})" x2="895" :y2="y({firstRoi:threshold||1})" stroke="var(--slate-9)" stroke-dasharray="6 5"/><text x="70" y="22">当日 ROI · 最高 {{ maxRoi.toFixed(2) }}×</text><text x="65" y="268">0</text><text x="895" y="268" text-anchor="end">消耗最高 {{ money(maxSpend) }}</text><g v-for="p in points" :key="p.operatorId+'-'+p.resourceId"><circle :cx="x(p)" :cy="y(p)" r="6" aria-haspopup="dialog" :fill="color(p)" tabindex="0" role="button" :aria-label="resourceLabel(p)+' 当日ROI '+p.firstRoi" @click="emit('select',p)" @keydown.enter="emit('select',p)" @keydown.space.prevent="emit('select',p)"><title>{{ p.operatorName }} · {{ resourceLabel(p) }}：{{ money(p.spendMinor) }} / {{ Number(p.firstRoi).toFixed(2) }}×</title></circle></g></svg></div><ol><li v-for="(r,i) in ranks" :key="r.operatorId+'-'+r.resourceId"><button aria-haspopup="dialog" @click="emit('select',r)"><b>{{ i+1 }}</b><span>{{ resourceLabel(r) }}<small>{{ r.operatorName }} · {{ money(r.spendMinor) }}</small></span><strong :style="{color:color(r)}">{{ Number(r.firstRoi).toFixed(2) }}×</strong></button></li></ol></div><p v-else class="comparison-empty">暂无可比较数据。消耗未录入或为 0 的资源不绘制 ROI 点位。</p></section>
+</template>
+<style scoped>
+.comparison{background:var(--mk-paper);padding:var(--mk-pad);border:1px solid var(--mk-line);border-radius:16px;min-width:0}
+.comparison-heading,.legend,.legend span{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.comparison-heading{justify-content:space-between}
+.comparison h3{margin:0;font-size:17px}
+.comparison p,.legend,.point-detail{font-size:13px;color:var(--mk-muted)}
+.comparison p{margin:5px 0 0}
+.legend span{gap:5px}
+.legend span:before{content:'';width:8px;height:8px;border-radius:50%;background:var(--mk-teal)}
+.legend span:nth-child(2):before{background:var(--night-warning,#ae710f)}
+.legend span:last-child:before{background:var(--night-danger,#bf4058)}
+.comparison-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(250px,1fr);gap:24px}
+.comparison-layout>div{min-width:0;overflow:auto}
+.comparison svg{width:100%;min-width:510px;display:block;margin-top:16px}
+.comparison text{font-size:17px;fill:var(--mk-muted)}
+.comparison circle{cursor:pointer;stroke:var(--mk-paper);stroke-width:2}
+.comparison ol{list-style:none;padding:0;margin:10px 0;max-height:340px;overflow:auto}
+.comparison li button{display:flex;gap:12px;width:100%;align-items:center;text-align:left;background:var(--mk-paper);border:0;border-bottom:1px solid var(--mk-line);padding:10px 6px;color:var(--mk-ink);cursor:pointer;font:inherit}
+.comparison li button:hover{background:var(--indigo-2)}
+.comparison li b{padding:4px;background:var(--mk-wash);border-radius:6px;min-width:23px;text-align:center;color:var(--mk-accent)}
+.comparison li span{flex:1;min-width:0;overflow-wrap:anywhere}
+.comparison small{display:block;color:var(--mk-muted);font-size:12px;margin-top:4px}
+.comparison-empty{padding:22px 8px;text-align:center;line-height:1.6}
+@container marketing (max-width:860px){.comparison-layout{grid-template-columns:minmax(0,1fr);gap:8px}}
+</style>

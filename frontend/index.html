@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- first-episode-start -->
+    <style>
+      html[data-opening-episode] #app:empty::before {
+        content: ""; position: fixed; inset: 0;
+        background: radial-gradient(ellipse at 50% 42%, #281c38, #100d18 57%, #08070d);
+      }
+      html[data-opening-episode] #app:empty::after {
+        content: ""; position: fixed; top: 50%; left: 50%; width: 8px; height: 25px;
+        transform: translate(-50%, -50%) skew(-16deg); border-radius: 5px;
+        background: #c68aff; box-shadow: -12px 0 #b376fe, 12px 0 #b376fe;
+      }
+    </style>
+    <meta name="theme-color" content="#111827" />
+    <meta name="description" content="Discover short dramas on NOVA. Make every minute count." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>NOVA · Short Dramas</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

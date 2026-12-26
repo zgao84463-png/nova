@@ -1,0 +1,6 @@
+IP Geolocation by DB-IP, https://db-ip.com/
+Source: https://db-ip.com/db/download/ip-to-country-lite
+Edition: DB-IP Country Lite, 2026-12
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+The source CSV was converted into sorted binary IPv4 and IPv6 range tables.

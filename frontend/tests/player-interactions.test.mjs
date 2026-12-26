@@ -1,0 +1,134 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createEpisodeSwipe } from '../src/player-gestures.js'
+import { playbackShare, channelShareUrl, shareWithDevice, isAppleDevice } from '../src/playback-share.js'
+
+function fixture(options = {}) {
+  const changes = [], offsets = []
+  const state = { enabled: true, blocked: false }
+  const swipe = createEpisodeSwipe({ enabled: () => state.enabled, blocked: () => state.blocked,
+    onSwipe: direction => changes.push(direction), onOffset: value => offsets.push(value), settleDuration: () => 0, ...options })
+  const target = { closest: () => null }
+  const touch = (x, y, id = 1) => ({ identifier: id, clientX: x, clientY: y })
+  const event = (x, y, timeStamp = 0, options = {}) => ({ touches: [touch(x, y)], changedTouches: [touch(x, y)],
+    timeStamp, target, currentTarget: { getBoundingClientRect: () => ({ bottom: 800, height: 800 }) },
+    cancelable: true, preventDefault() { this.prevented = true }, ...options })
+  return { swipe, state, changes, offsets, event, touch }
+}
+
+test('vertical gestures select exactly one adjacent episode and reset drag feedback', () => {
+  const { swipe, changes, offsets, event } = fixture()
+  swipe.start(event(150, 450)); const move = event(155, 300, 150); swipe.move(move); swipe.end(event(155, 300, 250))
+  assert.equal(move.prevented, true); assert.deepEqual(changes, ['next']); assert.equal(offsets.at(-1), 0)
+  swipe.end(event(155, 300, 300)); assert.equal(changes.length, 1)
+  swipe.start(event(150, 300, 400)); swipe.end(event(145, 450, 650)); assert.deepEqual(changes, ['next', 'previous'])
+})
+
+test('taps, short drags and horizontal seeking do not switch episodes', () => {
+  for (const [x, y, time] of [[151, 450, 100], [151, 410, 200], [330, 420, 200]]) {
+    const { swipe, changes, event } = fixture()
+    swipe.start(event(150, 450)); swipe.move(event(x, y, time)); swipe.end(event(x, y, time)); assert.deepEqual(changes, [])
+  }
+})
+
+test('drag follows the finger and changes episode only after the full-screen settle', () => {
+  let finish
+  const phases = []
+  const { swipe, changes, offsets, event } = fixture({ settleDuration: () => 260,
+    schedule: callback => { finish = callback; return 1 }, onPhase: phase => phases.push(phase) })
+  swipe.start(event(150, 500)); swipe.move(event(150, 260, 200))
+  assert.equal(offsets.at(-1), -240); assert.equal(phases.at(-1), 'dragging')
+  swipe.end(event(150, 260, 220))
+  assert.equal(offsets.at(-1), -800); assert.equal(phases.at(-1), 'settling'); assert.deepEqual(changes, [])
+  swipe.start(event(150, 500, 230)); swipe.end(event(150, 260, 240))
+  finish(); assert.deepEqual(changes, ['next']); assert.equal(offsets.at(-1), 0); assert.equal(swipe.isBusy, false)
+})
+
+test('quick flicks and slow deliberate drags commit, while short slow drags snap back', () => {
+  for (const [distance, duration, expected] of [[65, 60, ['next']], [240, 1600, ['next']], [65, 1000, []]]) {
+    const { swipe, changes, event } = fixture()
+    swipe.start(event(150, 500)); swipe.move(event(150, 500 - distance, duration)); swipe.end(event(150, 500 - distance, duration + 10))
+    assert.deepEqual(changes, expected)
+  }
+})
+
+test('first/last episode edges resist dragging and never request a missing episode', () => {
+  const { swipe, changes, offsets, event } = fixture({ canSwipe: () => false })
+  swipe.start(event(150, 500)); swipe.move(event(150, 200, 200)); assert.equal(offsets.at(-1), -54)
+  swipe.end(event(150, 200, 250)); assert.deepEqual(changes, []); assert.equal(offsets.at(-1), 0)
+})
+
+test('closing or opening an overlay during settlement prevents stale navigation', () => {
+  for (const cancel of [true, false]) {
+    let finish, removed
+    const { swipe, state, changes, event } = fixture({ settleDuration: () => 260,
+      schedule: callback => { finish = callback; return 7 }, unschedule: id => { removed = id } })
+    swipe.start(event(150, 500)); swipe.move(event(150, 200, 200)); swipe.end(event(150, 200, 250))
+    if (cancel) { swipe.cancel(); assert.equal(removed, 7) }
+    else { state.blocked = true; finish() }
+    assert.deepEqual(changes, [])
+  }
+})
+
+test('horizontal intent cannot turn into an accidental vertical episode swipe', () => {
+  const { swipe, changes, event } = fixture()
+  swipe.start(event(150, 450)); swipe.move(event(200, 455, 50)); swipe.end(event(155, 250, 200)); assert.deepEqual(changes, [])
+})
+
+test('buttons and the native video controls strip are excluded', () => {
+  for (const target of [{ closest: selector => selector.includes('button') ? {} : null },
+    { closest: selector => selector === 'video' ? {} : null }]) {
+    const { swipe, changes, event } = fixture()
+    swipe.start(event(150, 760, 0, { target })); swipe.end(event(150, 450, 200)); assert.deepEqual(changes, [])
+  }
+})
+
+test('pinch, touchcancel, overlays, loading, and desktop disable episode swipes', () => {
+  const { swipe, state, changes, event, touch } = fixture()
+  swipe.start(event(150, 450)); swipe.move(event(150, 300, 100, { touches: [touch(150, 300), touch(200, 300, 2)] })); swipe.end(event(150, 200, 200))
+  swipe.start(event(150, 450)); swipe.cancel(); swipe.end(event(150, 200, 200))
+  swipe.start(event(150, 450)); state.blocked = true; swipe.end(event(150, 200, 200))
+  state.blocked = false; state.enabled = false; swipe.start(event(150, 450)); swipe.end(event(150, 200, 200))
+  assert.deepEqual(changes, [])
+})
+
+test('share links point to the current episode and strip untrusted URL and payment parameters', () => {
+  const data = playbackShare({ origin: 'https://novadramasshort.com/?traffic_id=other&payment_order=secret', dramaId: 25, episode: 7, title: 'A & B? 爱' })
+  assert.equal(data.url, 'https://novadramasshort.com/?drama=25&episode=7')
+  assert.equal(data.text, 'A & B? 爱 · EP.7')
+  const wa = new URL(channelShareUrl('whatsapp', data)); assert.equal(wa.searchParams.get('text'), `${data.text}\n${data.url}`)
+  const tg = new URL(channelShareUrl('telegram', data)); assert.equal(tg.searchParams.get('url'), data.url); assert.equal(tg.searchParams.get('text'), data.text)
+  assert.equal(decodeURIComponent(channelShareUrl('imessage', data).split('body=')[1]), `${data.text}\n${data.url}`)
+  assert.equal(channelShareUrl('messenger', data), null); assert.equal(channelShareUrl('snapchat', data), null)
+})
+
+test('native share respects cancellation, unavailable browsers and policy errors', async () => {
+  const data = { title: 'A', text: 'EP.1', url: 'https://novadramasshort.com/?drama=1&episode=1' }
+  let shared
+  assert.equal(await shareWithDevice(data, { share: async value => { shared = value } }), 'shared'); assert.equal(shared, data)
+  assert.equal(await shareWithDevice(data, { share: async () => { throw Object.assign(new Error(), { name: 'AbortError' }) } }), 'cancelled')
+  assert.equal(await shareWithDevice(data, {}), 'unavailable')
+  assert.equal(await shareWithDevice(data, { share() { throw new Error('blocked') } }), 'unavailable')
+  assert.equal(await shareWithDevice(data, { share() { assert.fail() }, canShare: () => false }), 'unavailable')
+})
+
+test('iMessage device check includes iPad desktop mode and excludes Android', () => {
+  assert.equal(isAppleDevice({ userAgent: 'iPhone' }), true)
+  assert.equal(isAppleDevice({ userAgent: 'Desktop', platform: 'MacIntel', maxTouchPoints: 5 }), true)
+  assert.equal(isAppleDevice({ userAgent: 'Android Chrome', platform: 'Linux armv8' }), false)
+})
+
+test('promoted playback shares the current episode and public source through every channel', async () => {
+  const trafficId='t'+'e'.repeat(32)
+  const input={ origin:'https://novadramasshort.com/?episode=1&payment_order=secret&fbclid=private', dramaId:605, episode:4, title:'Test',
+    attribution:{trafficId,source:'facebook',fbclid:'secret',code:'secret'} }
+  const data=playbackShare(input)
+  assert.equal(data.url,'https://novadramasshort.com/?traffic_id='+trafficId+'&drama=605&episode=4&utm_source=facebook')
+  for(const channel of ['telegram','whatsapp','imessage']) assert.ok(decodeURIComponent(channelShareUrl(channel,data)).includes(data.url))
+  let shared
+  await shareWithDevice(data,{share: async payload=>{shared=payload}})
+  assert.equal(shared.url,data.url)
+  assert.equal(playbackShare({...input,attribution:{source:'facebook'}}).url,'https://novadramasshort.com/?drama=605&episode=4')
+  assert.ok(!playbackShare({...input,attribution:{trafficId,source:'secret&code=x'}}).url.includes('utm_source'))
+})
+

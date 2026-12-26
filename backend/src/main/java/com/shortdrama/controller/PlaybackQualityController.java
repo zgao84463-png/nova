@@ -1,0 +1,27 @@
+package com.shortdrama.controller;
+
+import com.shortdrama.service.AdminAccessService;
+import com.shortdrama.service.PlaybackQualityService;
+import com.shortdrama.utils.R;
+import java.util.Map;
+import javax.servlet.http.HttpSession;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/admin/playback-quality")
+public class PlaybackQualityController {
+    private final PlaybackQualityService quality;
+    private final AdminAccessService access;
+    public PlaybackQualityController(PlaybackQualityService quality, AdminAccessService access) {
+        this.quality=quality;
+        this.access=access;
+    }
+    @GetMapping public R report(HttpSession session, @RequestParam Map<String,String> filters) {
+        access.requireAdmin(session);
+        return R.data(quality.report(filters));
+    }
+    @GetMapping("/alerts") public R alerts(HttpSession session) {
+        access.requireAdmin(session);
+        return R.data(quality.alerts());
+    }
+}

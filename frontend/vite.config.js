@@ -1,0 +1,54 @@
+import { defineConfig, transformWithEsbuild } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import { startLanding } from './landing-start.js'
+import { isFirstEpisodeLanding, isPublicFirstManifest } from './src/hls-loader.js'
+
+export default defineConfig({
+  // 生产更新包可使用独立、不可变的 CDN 发布目录；本地开发仍使用本站路径。
+  base: process.env.VITE_ASSET_BASE || '/',
+  plugins: [vue(), {
+    name: 'frontend-brand',
+    transformIndexHtml(html) {
+      const name = (process.env.VITE_SITE_NAME || 'NOVA').trim() || 'NOVA'
+      const escaped = name.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]))
+      return html.replace(/\bNOVA\b/g, escaped)
+    }
+  }, {
+    name: 'first-episode-landing',
+    apply: 'build',
+    async transformIndexHtml(html, { bundle }) {
+      const chunks = Object.values(bundle).filter(file => file.type === 'chunk')
+      // Rollup may inline the async entry into a shared chunk without a facade.
+      // Walk static imports only; never fetch checkout, admin or HLS here.
+      const app = chunks.find(file => file.moduleIds.some(id => id.endsWith('/src/App.vue')))
+      if (!app) throw new Error('Missing viewer entry for first episode preloading')
+      const startup = new Set()
+      function collect(chunk) {
+        if (!chunk || chunk.isEntry || startup.has(chunk)) return
+        startup.add(chunk)
+        for (const dependency of chunk.imports) collect(bundle[dependency])
+      }
+      collect(app)
+      const hls = chunks.find(file => file.name === 'hls')
+      const url = file => (process.env.VITE_ASSET_BASE || '/').replace(/\/?$/, '/') + file
+      const files = {
+        sameOriginApi: !process.env.VITE_API_BASE,
+        js: [...startup].map(chunk => url(chunk.fileName)),
+        css: [...new Set([...startup].flatMap(chunk => [...chunk.viteMetadata.importedCss]))].map(url),
+        hls: hls && url(hls.fileName)
+      }
+      const source = `(${startLanding})(${isFirstEpisodeLanding},${JSON.stringify(files)},${isPublicFirstManifest})`
+      const { code } = await transformWithEsbuild(source, 'landing-start.js', { minify: true, target: 'es2018' })
+      if (!html.includes('<!-- first-episode-start -->')) throw new Error('Missing first episode placeholder')
+      return html.replace('<!-- first-episode-start -->', () => `<script id="first-episode-start">${code}</script>`)
+    }
+  }],
+  server: {
+    port: 5173,
+    proxy: {
+      '/api': 'http://localhost:8085',
+      '/oauth2': 'http://localhost:8085',
+      '/login': 'http://localhost:8085'
+    }
+  }
+})

@@ -1,0 +1,183 @@
+/* Shared layer for teleported admin panels and native top-layer dialogs. */
+body:has(.admin-shell) :is(.operator-overlay,.traffic-overlay,.image-library-overlay,.media-preview-overlay,.series-modal-overlay),
+body:has(.admin-shell) dialog::backdrop,.studio-scrim {
+  background:rgb(16 22 38 / 32%);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)
+}
+body:has(.admin-shell) :is(dialog[open],.traffic-dialog,.operator-dialog,.image-library-dialog,.series-modal,.series-preview-modal) {
+  border:1px solid #17213d14;border-radius:20px;box-shadow:0 22px 78px #141e3e30,0 3px 12px #141e3e0b;
+  max-width:calc(100vw - 24px);max-height:calc(100dvh - 36px);overscroll-behavior:contain;scrollbar-width:thin
+}
+body:has(.admin-shell) :is(dialog[open],[role=dialog]) button[aria-label^="关闭"] {min-width:32px;min-height:32px;border-radius:50%}
+.studio-scrim {position:fixed;inset:0;z-index:1000001}
+.studio-popup {
+  box-sizing:border-box;position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1000002;
+  background:var(--night-surface,white);border-radius:21px;padding:22px;max-height:calc(100dvh - 32px);overflow:auto;
+  overscroll-behavior:contain;box-shadow:0 22px 72px #11244430,0 0 0 1px #1822360d;line-height:1.5;color-scheme:light;text-align:left;
+}
+.studio-popup * {box-sizing:border-box}
+.studio-popup h2 {margin:0;font-size:18px;letter-spacing:-.02em;font-weight:650;color:var(--slate-12)}
+.studio-popup button {cursor:pointer;border:0;color:var(--slate-12);background:var(--slate-3);border-radius:10px;padding:0 15px;min-height:36px;font:inherit;font-size:14px;font-weight:550}
+.studio-popup button:hover:not(:disabled) {background:var(--slate-5)}
+.studio-popup button:disabled {opacity:.45;cursor:not-allowed}
+.studio-popup footer {display:flex;align-items:center;gap:10px;justify-content:flex-end;margin-top:20px}
+.studio-popup footer .studio-accept:hover:not(:disabled){background:var(--indigo-10)}
+.studio-popup footer .danger {color:white;background:var(--red-9)}
+.studio-popup footer .danger:hover:not(:disabled){background:var(--red-10)}
+.studio-confirm {width:min(392px,calc(100vw - 28px));padding:26px}
+.studio-confirm p {font-size:14px;color:var(--slate-11);line-height:1.7;margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.studio-confirm footer button {flex:1;min-height:40px}
+.confirm-symbol {display:grid;place-items:center;background:var(--indigo-3);color:var(--indigo-11);width:42px;height:42px;border-radius:14px;margin-bottom:14px}
+.confirm-symbol.danger {background:var(--red-3);color:var(--red-11)}
+.admin-shell .admin-date-range {min-width:min(245px,100%);max-width:100%}
+.admin-date-label {display:flex;align-items:center;gap:8px;font-size:14px;font-weight:550;color:var(--slate-12);margin-bottom:6px}
+.admin-date-label small,.studio-dates header p {font-size:12px;font-weight:500;color:var(--slate-11);margin:0}
+.admin-shell .admin-date-range .admin-date-trigger {display:flex;align-items:center;text-align:left;gap:9px;padding:9px 11px;width:100%;height:auto;min-height:40px;border:1px solid var(--slate-7);border-radius:10px;background:var(--night-surface,white);color:var(--slate-12);font-size:14px;line-height:1.4;white-space:nowrap}
+.admin-date-trigger span {flex:1}
+.admin-date-trigger svg {color:var(--slate-11);flex-shrink:0}
+.admin-shell .admin-date-range .admin-date-trigger:is(:hover,[aria-expanded=true]) {border-color:var(--indigo-8);background:var(--indigo-2)}
+.studio-dates {width:min(688px,calc(100vw - 28px))}
+.studio-dates.one {width:min(370px,calc(100vw - 28px))}
+.studio-dates header,.date-presets,.date-inputs,.date-grid {display:flex;align-items:center;gap:10px}
+.studio-dates header button,.date-grid>button {display:grid;place-items:center;padding:0;width:32px;min-height:32px}
+.studio-dates header button {margin-left:auto;border-radius:50%}
+.date-presets {margin:16px 0 14px;gap:7px;flex-wrap:wrap}
+.date-presets button {font-size:13px;min-height:32px;padding:0 12px}
+.date-presets button:hover:not(:disabled){color:var(--indigo-11);background:var(--indigo-3)}
+.studio-dates .date-inputs label {min-width:0;flex:1;display:flex;align-items:center;gap:7px;padding:8px 10px;border:1px solid var(--slate-6);border-radius:10px;font-size:13px;color:var(--slate-11);flex-wrap:wrap}
+.studio-dates .date-inputs label.current {border-color:var(--indigo-8);background:var(--indigo-2);color:var(--indigo-11)}
+.studio-dates .date-inputs input {flex:1;display:block;min-width:0;max-width:100%;height:auto;padding:0;margin:0;background:transparent;border:0;font:inherit;font-size:15px;color:var(--slate-12)}
+.date-grid {position:relative;gap:24px;margin-top:18px}
+.date-grid>button {position:absolute;top:0;color:var(--slate-12);background:transparent}
+.date-grid>button:first-of-type {left:0}
+.date-grid>button:last-of-type {right:0}
+.date-grid section {flex:1;min-width:0}
+.date-grid strong {display:block;font-size:15px;line-height:32px;text-align:center}
+.studio-dates .date-grid table {width:100%;min-width:0;table-layout:fixed;border-collapse:separate;border-spacing:0 3px;margin:3px 0 0}
+.studio-dates .date-grid :is(th,td) {text-align:center;padding:0;border:0;background:none;height:auto;font-size:14px}
+.studio-dates .date-grid th {font-size:12px;color:var(--slate-11);font-weight:500;line-height:24px}
+.date-grid [role=button] {display:grid;place-items:center;cursor:pointer;min-height:35px;border-radius:10px;outline-offset:-2px}
+.date-grid [role=button].today {box-shadow:inset 0 0 0 1px var(--indigo-8)}
+.date-grid [role=button].between {border-radius:0;background:var(--indigo-3);color:var(--indigo-11)}
+.date-grid [role=button]:hover {background:var(--indigo-5)}
+.date-grid [role=button].edge {background:var(--indigo-9);color:white;font-weight:650}
+.date-grid [data-disabled] {opacity:.4;pointer-events:none}
+.date-grid [data-outside-view] {visibility:hidden}
+.studio-dates footer {border-top:1px solid var(--slate-5);padding-top:14px;margin-top:10px;position:sticky;bottom:-22px;background:var(--night-surface,white);padding-bottom:12px}
+.studio-dates footer span {margin-right:auto;flex:1;font-size:13px;color:var(--slate-11)}
+.studio-dates footer span.invalid {color:var(--red-11)}
+@media(max-width:690px) {
+  .studio-dates {width:min(390px,calc(100vw - 20px));padding:16px}
+  .studio-dates .date-inputs label {display:block;padding:8px}
+  .studio-dates .date-inputs input {width:100%;font-size:14px;margin-top:4px}
+  .date-presets {gap:5px}
+  .date-presets button {padding:0 9px;min-height:36px}
+  .studio-dates footer {bottom:-16px}
+  .date-grid [role=button] {min-height:38px}
+  .studio-popup footer button {padding:0 12px;min-height:40px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .studio-popup,.studio-scrim,body:has(.admin-shell) dialog[open] {animation:studio-reveal .14s ease-out}
+  @keyframes studio-reveal {from{opacity:0}to{opacity:1}}
+}
+.studio-dates .date-presets button[aria-pressed=true]{background:var(--indigo-4);color:var(--indigo-11);box-shadow:inset 0 0 0 1px var(--indigo-7)}
+.studio-dates .date-presets {gap:6px}
+.studio-dates .date-presets button{padding-inline:10px}
+.studio-dates .date-inputs input{min-width:106px}
+
+/* Native modal layering keeps nested details, calendars and confirmations in their owner. */
+@media (hover:hover) and (pointer:fine) and (min-width:821px){html:has(.admin-shell){scrollbar-gutter:stable}}
+html:has(.admin-shell):has(dialog:modal,.series-modal-overlay,.image-library-overlay,.media-preview-overlay){overflow:hidden;overscroll-behavior:none}
+body:has(.admin-shell) dialog[open]{overscroll-behavior:contain}
+body:has(.admin-shell) .studio-dialog[open]{border-radius:16px;border:1px solid var(--ui-line);box-shadow:0 22px 80px #08163533,0 2px 12px #08163509}
+body:has(.admin-shell) .studio-dialog[open]::backdrop{background:rgb(15 24 42 / 38%);backdrop-filter:blur(3px)}
+body:has(.admin-shell) .studio-dialog[open]:has(~ .studio-dialog[open])::backdrop{backdrop-filter:none}
+.admin-shell .studio-dialog .studio-dialog-body>:first-child:not(dialog){margin-top:0}
+.admin-shell .studio-dialog .studio-dialog-body>:last-child:not(dialog){margin-bottom:0}
+.admin-shell .studio-dialog-body .studio-pairs{display:grid;grid-template-columns:minmax(90px,auto) minmax(0,1fr) minmax(90px,auto) minmax(0,1fr);gap:0;margin:0;font-size:14px;align-items:stretch}
+.admin-shell .studio-dialog-body .studio-pairs :is(dt,dd){margin:0;padding:11px 12px;border-bottom:1px solid var(--ui-line);line-height:1.6;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.admin-shell .studio-dialog-body .studio-pairs dt{color:var(--ui-muted);background:var(--ui-wash);font-weight:500}
+.admin-shell .studio-dialog-body .studio-pairs dd{color:var(--ui-ink)}
+.admin-shell .studio-dialog-body .studio-form{display:grid;gap:16px;min-width:0;padding:0;margin:0;background:none;border:0}
+.admin-shell .studio-form label{font-size:14px;line-height:1.55;min-width:0;color:var(--ui-ink)}
+.admin-shell .studio-form :is(input:not([type=checkbox],[type=radio]),select,textarea){width:100%;max-width:100%;min-width:0;box-sizing:border-box;background:var(--ui-paper);border:1px solid var(--slate-7);border-radius:9px;color:var(--ui-ink);padding:9px 11px;margin:6px 0 0;font:inherit}
+.admin-shell .studio-form .check-label{display:flex;align-items:center;gap:7px}
+.admin-shell .studio-form input[type=checkbox]{display:inline-block;width:16px;height:16px;min-height:16px;margin:0;padding:0}
+.admin-shell .studio-dialog .studio-form-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px;padding-top:14px;border-top:1px solid var(--ui-line)}
+.admin-shell .studio-dialog-body .studio-dialog-note{color:var(--ui-muted);font-size:13px;margin:0;line-height:1.7}
+.admin-shell .studio-dialog .studio-status{margin:0;min-height:120px;display:grid;place-items:center;color:var(--ui-muted);font-size:14px}
+.admin-shell .studio-dialog button:disabled{cursor:default}
+.admin-shell .studio-dialog .table-wrap{overflow:auto;scrollbar-width:thin}
+@media(max-width:790px){
+ .admin-shell .studio-dialog-body .studio-pairs{grid-template-columns:minmax(75px,30%) minmax(0,1fr);font-size:13px}
+ .admin-shell .studio-dialog-body .studio-pairs :is(dt,dd){padding:9px 8px}
+}
+@media(max-width:640px){
+ .admin-shell .studio-dialog .studio-form-actions button{flex:1}
+ .admin-shell .studio-dialog .studio-form :is(input,textarea,select){font-size:16px}
+}
+
+/* Keep read-only detail windows and editors independent of their source row. */
+.admin-shell .studio-dialog .drama-edit-card .form-grid{grid-template-columns:repeat(2,minmax(0,1fr));min-width:0}
+.admin-shell .studio-dialog .drama-edit-card .form-grid .wide{grid-column:1/-1}
+.admin-shell .studio-dialog .drama-edit-card .form-footer{padding:14px 0;margin:14px 0 0;flex-wrap:wrap;gap:10px}
+.admin-shell .studio-dialog .episode-draft{grid-template-columns:minmax(100px,1fr) 3fr}
+.admin-shell .studio-dialog .episode-draft .wide{grid-column:1/-1}
+.admin-shell .studio-dialog .studio-form .check-label{flex-direction:row}
+.admin-shell .catalog-actions{display:flex;gap:8px;flex-wrap:wrap}
+.admin-shell .catalog-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 18px;margin:16px 0}
+.admin-shell .catalog-facts dt{font-size:13px;color:var(--ui-muted)}
+.admin-shell .catalog-facts dd{margin:5px 0 0;font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.admin-shell .catalog-description{font-size:14px;line-height:1.7;margin:8px 0 0;overflow-wrap:anywhere;max-height:180px;overflow:auto;white-space:pre-line}
+.admin-shell .taxonomy-row .taxonomy-name{flex:1;min-width:80px;overflow-wrap:anywhere;font-size:14px;font-weight:550}
+.admin-shell .users-panel .member-cell strong{display:block;font-size:14px;font-weight:600;min-width:100px;max-width:220px;overflow-wrap:anywhere}
+.admin-shell .users-panel span.user-status{display:inline-block;white-space:nowrap;padding:5px 9px;font-size:13px}
+.admin-shell .studio-dialog .series-workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.admin-shell .studio-dialog .series-workspace>:is(section,div){margin-block:0}
+.admin-shell .studio-dialog .series-workspace .admin-card{padding:15px}
+.admin-shell .studio-dialog .series-upload-panel{margin:0;padding:0}
+.admin-shell .studio-dialog .studio-video video{max-height:62dvh;display:block;width:100%;object-fit:contain;background:#101724}
+body:has(.admin-shell) .traffic-order-dialog[open]{height:min(790px,86dvh);margin:auto}
+body:has(.admin-shell) .traffic-order-dialog .od-scroll{flex:1 1 auto}
+body:has(.admin-shell) .catalog-preview[open]{height:min(810px,90dvh);margin:auto}
+body:has(.admin-shell) .spend-dialog[open],body:has(.admin-shell) .permission-dialog[open]{height:min(780px,86dvh);margin:auto}
+body:has(.admin-shell) .spend-dialog header,body:has(.admin-shell) .permission-dialog header{position:sticky;z-index:3;top:-24px;padding-top:12px;margin-top:-12px;background:var(--night-surface,white);border-bottom:1px solid var(--slate-6)}
+body:has(.admin-shell) .image-library-dialog[open]{margin:auto;height:min(780px,86dvh);width:min(980px,100vw - 28px);border-radius:16px}
+body:has(.admin-shell) .image-library-dialog:not([open]){display:none}
+body:has(.admin-shell) .image-library-dialog .image-library-content{flex:1;min-height:0;overflow:auto}
+body:has(.admin-shell) .image-library-dialog h2{font-size:18px}
+body:has(.admin-shell) .image-library-dialog p{font-size:13px}
+.admin-shell .studio-dialog .drama-edit-card .form-footer button{margin-left:auto}
+.admin-shell .studio-dialog .studio-pairs dd:empty::before{content:'—';color:var(--ui-muted)}
+.admin-shell .studio-dialog .studio-form .form-grid .searchable-select-trigger{margin-top:6px}
+body:has(.admin-shell) .image-library-dialog .image-library-choice:focus-visible{outline:2px solid var(--indigo-8)}
+@media(max-width:760px){
+ .admin-shell .studio-dialog .drama-edit-card .form-grid,.admin-shell .studio-dialog .episode-draft{grid-template-columns:minmax(0,1fr)}
+ .admin-shell .catalog-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+ body:has(.admin-shell) .spend-dialog header,body:has(.admin-shell) .permission-dialog header{top:-15px}
+ body:has(.admin-shell) .catalog-preview[open]{padding:15px;width:95vw}
+ body:has(.admin-shell) .catalog-preview .catalog-preview-layout{grid-template-columns:minmax(0,1fr)}
+ body:has(.admin-shell) .catalog-preview header{flex-wrap:wrap;gap:8px}
+ body:has(.admin-shell) .catalog-preview .preview-control{flex-wrap:wrap;gap:8px}
+}
+
+.admin-shell .studio-dialog .drama-edit-card.admin-card{padding:0;border:0;box-shadow:none}
+.admin-shell .studio-dialog .drama-edit-card .form-grid>label{display:block;min-width:0}
+.admin-shell .studio-dialog .drama-edit-card .form-grid :is(input,textarea,select){display:block;width:100%;max-width:100%;min-width:0}
+.admin-shell .studio-dialog .drama-edit-card :is(.form-grid,.image-picker-field,.image-picker-actions,.image-picker-copy,.preview-poster+div){min-width:0}
+.admin-shell .studio-dialog .drama-edit-card .image-picker-actions{flex-wrap:wrap}
+.admin-shell .studio-dialog .drama-edit-card .image-picker-actions button{max-width:100%;white-space:normal}
+.admin-shell .studio-dialog .drama-preview :is(h3,p){overflow-wrap:anywhere}
+.admin-shell .studio-dialog .form-grid label>input[type=color]{height:44px}
+.admin-shell .studio-dialog .drama-edit-card .form-footer{position:sticky;bottom:-20px;z-index:1;background:var(--ui-paper);padding-bottom:14px}
+.admin-shell .studio-dialog :is(.traffic-form-actions,.admin-billing-form-actions){position:sticky;bottom:-20px;z-index:1;padding:14px 0;border-top:1px solid var(--ui-line);background:var(--ui-paper)}
+.admin-shell .studio-dialog input[type=checkbox]{min-height:16px}
+.admin-shell .studio-dialog .table-wrap{max-width:100%;min-width:0}
+.admin-shell .studio-dialog-body .studio-pairs dd>button{vertical-align:middle}
+.admin-shell .studio-dialog .table-wrap th{position:sticky;top:0;z-index:1}
+.admin-shell .studio-dialog .table-wrap:not(:has(.episode-row)){max-height:53dvh}
+@media(max-width:640px),(max-height:540px){
+ .admin-shell .studio-dialog .drama-edit-card .form-footer,.admin-shell .studio-dialog :is(.traffic-form-actions,.admin-billing-form-actions){bottom:-14px;padding-block:10px}
+ .admin-shell .studio-dialog .drama-edit-card .form-footer>span{display:none}
+ .admin-shell .studio-dialog .drama-edit-card .form-footer button{width:100%}
+ .admin-shell .studio-dialog .drama-edit-card .form-grid input,.admin-shell .studio-dialog .drama-edit-card textarea{font-size:16px}
+}

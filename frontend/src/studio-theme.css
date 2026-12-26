@@ -1,0 +1,105 @@
+/* The day palette lives in each component's fallback. Night tokens are active
+   only while the studio is mounted, including its body-level dialogs. */
+html[data-studio-theme="night"] {
+  color-scheme:dark;
+  --night-surface:#161e2b;
+  --night-raised:#1b2636;
+  --night-subtle:#202e41;
+  --night-selected:#2c405a;
+  --night-glass:rgb(22 30 43 / 96%);
+  --night-line:#2c394b;
+  --night-edge:#40516a;
+  --night-ink:#f0f5fd;
+  --night-text:#d7e1f0;
+  --night-muted:#adbdd3;
+  --night-accent:#b6baff;
+  --night-accent-soft:#292e54;
+  --night-accent-border:#626fbb;
+  --night-info:#94caff;
+  --night-info-soft:#1b3552;
+  --night-info-border:#4075a9;
+  --night-success:#6be0b4;
+  --night-success-soft:#143a35;
+  --night-warning:#ffca80;
+  --night-warning-soft:#403121;
+  --night-warning-border:#916a32;
+  --night-danger:#ff94a6;
+  --night-danger-soft:#462533;
+  --night-danger-border:#a75368;
+
+  --slate-1:#0b111b;
+  --slate-2:#0e1521;
+  --slate-3:var(--night-raised);
+  --slate-4:var(--night-subtle);
+  --slate-5:#253347;
+  --slate-6:var(--night-line);
+  --slate-7:var(--night-edge);
+  --slate-8:#536885;
+  --slate-9:#6b809c;
+  --slate-10:#96aac5;
+  --slate-11:var(--night-muted);
+  --slate-12:var(--night-ink);
+  --indigo-2:#171f36;
+  --indigo-3:#1e2e50;
+  --indigo-4:#263c69;
+  --indigo-5:#334e87;
+  --indigo-6:#506bb4;
+  --indigo-7:#7089d7;
+  --indigo-8:#88a4ff;
+  --indigo-9:#445ecb;
+  --indigo-10:#506bda;
+  --indigo-11:#aec5ff;
+  --indigo-12:#e0eaff;
+  --red-3:var(--night-danger-soft);
+  --red-9:#bc3452;
+  --red-10:#cb3856;
+  --red-11:var(--night-danger);
+  background:var(--slate-2);
+  scrollbar-color:var(--slate-7) var(--slate-2);
+}
+html[data-studio-theme="night"] :is(body,.admin-shell,.studio-popup,dialog) {
+  color-scheme:dark;
+  color:var(--night-ink);
+}
+html[data-studio-theme="night"] body {background:var(--slate-2)}
+html[data-studio-theme="night"] .admin-shell .studio-sidebar {background:#111a28}
+html[data-studio-theme="night"] :is(input,textarea)::placeholder {color:#92a3bc;opacity:1}
+html[data-studio-theme="night"] :is(select,select option) {color-scheme:dark}
+html[data-studio-theme="night"] select option {background:var(--night-surface);color:var(--night-ink)}
+html[data-studio-theme="night"] :is(input,textarea):autofill {
+  -webkit-text-fill-color:var(--night-ink); box-shadow:inset 0 0 0 1000px var(--night-raised)
+}
+html[data-studio-theme="night"] :is(.studio-scrim,.operator-overlay,.traffic-overlay,.image-library-overlay,.series-modal-overlay),
+html[data-studio-theme="night"] body dialog::backdrop {background:rgb(3 8 17 / 70%)}
+html[data-studio-theme="night"] .studio-popup {border-color:var(--night-edge);box-shadow:0 24px 72px #04091299}
+html[data-studio-theme="night"] .admin-shell .dr {--accent:var(--indigo-11)}
+html[data-studio-theme="night"] .admin-shell .dr button.dr-main {background:var(--indigo-9);border-color:var(--indigo-9)}
+html[data-studio-theme="night"] .orders-total-cards article:first-child {background:linear-gradient(120deg,#48283a,#7c354a)}
+html[data-studio-theme="night"] .orders-total-cards article:nth-child(2) {background:linear-gradient(120deg,#302e54,#50418b)}
+html[data-studio-theme="night"] .orders-total-cards article:nth-child(3) {background:linear-gradient(120deg,#143937,#135b65)}
+html[data-studio-theme="night"] .quality-panel .cards article:first-child {
+  background:var(--indigo-3);border-color:var(--indigo-5)
+}
+html[data-studio-theme="night"] .quality-panel .health {background:var(--night-success-soft);color:var(--night-success)}
+html[data-studio-theme="night"] .quality-panel .warning {background:var(--night-warning-soft);color:var(--night-warning)}
+html[data-studio-theme="night"] .admin-shell :is(input,select,textarea):not([type=checkbox],[type=radio],[type=range],[type=color]):focus-visible,
+html[data-studio-theme="night"] :is(.studio-popup,.admin-shell) button:focus-visible {outline:2px solid #91b2ff;outline-offset:2px}
+.admin-shell .admin-header .admin-actions {gap:10px}
+.admin-shell .admin-actions .studio-theme-toggle {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  height:38px; padding:0 12px; border-radius:10px; border:1px solid var(--slate-6);
+  background:var(--night-surface,white); color:var(--slate-11); font-size:13px;
+  white-space:nowrap; flex-shrink:0;
+}
+.admin-shell .studio-theme-toggle svg {color:var(--indigo-11)}
+.admin-shell .studio-theme-toggle[aria-pressed=true] svg {color:var(--night-warning)}
+.admin-shell .admin-actions .studio-theme-toggle:hover {background:var(--slate-3);color:var(--slate-12);border-color:var(--slate-8)}
+@media(max-width:820px) {
+  .admin-shell .admin-actions .studio-theme-toggle {width:38px;padding:0}
+  .admin-shell .studio-theme-toggle span {display:none}
+  .admin-shell .admin-header .admin-actions {gap:6px}
+}
+@media(max-width:480px) {
+  .admin-shell .admin-header {flex-wrap:wrap;gap:10px}
+  .admin-shell .admin-actions .studio-theme-toggle {height:36px;width:36px}
+}

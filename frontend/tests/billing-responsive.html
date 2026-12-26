@@ -1,0 +1,12 @@
+<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body class="home-page"><div id="app"></div><script type="module">
+import {createApp,h} from 'vue'
+import BillingModal from '../src/BillingModal.vue'
+import '../src/style.css'
+import '../src/public-theme.css'
+window.fetch=async()=>({ok:true,status:200,json:async()=>({data:{token:'local-fixture'}})})
+const base={kind:'TIME',currency:'USD',enabled:true,display_stage:'PRIMARY',checkout_type:'SUBSCRIPTION',billing_interval:'month',interval_count:1,vip_entitlement_mode:'FIXED_DURATION',cycle_configured:true}
+const products=[{...base,id:'quarter',price_minor:4999,duration_hours:2160,price_display_mode:'DAILY'}, {...base,id:'month',price_minor:2999,duration_hours:720,price_display_mode:'FULL'}, {...base,id:'week',price_minor:999,duration_hours:168,price_display_mode:'DAILY'}, {...base,id:'coins',kind:'COINS',price_minor:2990,coins:4800,bonus_coins:800}, ...['a','b','c'].map((id,i)=>({...base,id:'gift-'+id,kind:'COINS',coins:4800+i*1000,bonus_coins:800,price_minor:2990+i*1000,display_stage:'GIFT'}))]
+const api=async path=>{if(path==='/api/billing/products')return{mode:'stripe_test',items:products};throw Error('Fixture prohibits orders and payments')}
+createApp({render:()=>h(BillingModal,{api,authenticated:true,account:{coins:0}})}).mount('#app')
+window.localBillingFixture=true
+</script></body></html>

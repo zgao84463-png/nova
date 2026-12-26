@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="background:#101010;color:white;max-width:380px;margin:30px auto;font-family:Arial">
+<div id="app"></div><script type="module">
+import { createApp, h } from 'vue'
+import StripeCheckout from '../src/StripeCheckout.vue'
+window.testApp = createApp({ render: () => h(StripeCheckout, {
+  checkout: { publishableKey:'pk_test_fixture',clientSecret:'fixture',test:true,email:'viewer@example.com',emailLocked:false },
+  order: { id:'fixture',checkout_type:'SUBSCRIPTION',price_minor:499,currency:'USD',billing_interval:'week',interval_count:1,...(window.probes?.orderOverrides || {}) },
+  api: async () => { window.probes.verifications++; return { status:window.probes.status, mode:'stripe_test' } },
+  onPaid: () => window.probes.paid++, onBusy: value => window.probes.busy.push(value)
+}) })
+window.testApp.mount('#app')
+</script></body></html>

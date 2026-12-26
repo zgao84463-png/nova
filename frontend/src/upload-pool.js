@@ -1,0 +1,51 @@
+import { adminApiPath, isDemoAdmin, adminSiteHeaders } from './admin-routing.js'
+// 文件顺序与分配集数保持不变，只控制同时进行的请求数。
+export async function runUploadPool(items, concurrency, work, stopped = () => false) {
+  const requested = Number(concurrency)
+  const limit = Number.isFinite(requested) ? Math.max(1, Math.min(4, Math.floor(requested))) : 3
+  let next = 0
+  async function worker() {
+    while (!stopped() && next < items.length) {
+      const item = items[next++]
+      await work(item)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+}
+
+// 0～95% 表示浏览器发送文件，只有服务端确认 R2 保存成功后才显示 100%。
+export function uploadProgress(items) {
+  if (!items.length) return 0
+  const size = items.reduce((sum, item) => sum + item.file.size, 0)
+  if (!size) return 0
+  const percent = Math.round(items.reduce((sum, item) => sum + item.file.size * item.progress, 0) / size)
+  return Math.min(items.every(item => item.status === 'done') ? 100 : 99, percent)
+}
+
+export function sendVideoFile(endpoint, form, item, token, activeRequests) {
+  if (isDemoAdmin()) return Promise.reject(new Error('?????????'))
+  const apiBase = (import.meta.env?.VITE_API_BASE || '').replace(/\/$/, '')
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest(); activeRequests.add(xhr)
+    const fail = (message, status) => { const error = new Error(message); error.status = status; reject(error) }
+    xhr.open('POST', apiBase + adminApiPath(endpoint))
+    xhr.withCredentials = true; xhr.timeout = 30 * 60 * 1000
+    xhr.setRequestHeader('X-XSRF-TOKEN', token)
+    for (const [name, value] of Object.entries(adminSiteHeaders())) xhr.setRequestHeader(name, value)
+    xhr.upload.onprogress = event => {
+      if (!event.lengthComputable) return
+      item.progress = Math.min(95, Math.floor(event.loaded / event.total * 95))
+      item.status = event.loaded >= event.total ? 'saving' : 'uploading'
+    }
+    xhr.onload = () => {
+      let body = {}; try { body = JSON.parse(xhr.responseText) } catch { }
+      if (xhr.status >= 200 && xhr.status < 300 && body.code === 0) resolve(body.data)
+      else fail(body.msg || body.message || `上传失败 (${xhr.status})`, xhr.status)
+    }
+    xhr.onerror = () => fail('网络连接失败，可重新提交未完成文件')
+    xhr.ontimeout = () => fail('上传超时，请刷新列表确认保存状态后重试')
+    xhr.onabort = () => fail('上传已中断')
+    xhr.onloadend = () => activeRequests.delete(xhr)
+    try { xhr.send(form) } catch (e) { activeRequests.delete(xhr); reject(e) }
+  })
+}

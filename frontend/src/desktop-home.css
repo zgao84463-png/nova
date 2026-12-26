@@ -1,0 +1,110 @@
+/* Original covers stay sharp; only the decorative extension is softened. */
+.spotlight-atmosphere{display:none}
+@media(min-width:981px){
+  .home-page:has(.spotlight){--home-width:1440px;--home-gutter:clamp(32px,4.5vw,80px);font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif}
+  .home-page:has(.spotlight) .topbar{height:88px;background:#0b0a12ed;border-bottom:1px solid #ffffff0b;backdrop-filter:blur(18px)}
+  .home-page:has(.spotlight) main{padding-top:88px}
+  .home-page:has(.spotlight) .brand{font-size:24px;letter-spacing:.1em}
+  .home-page:has(.spotlight) .main-nav{gap:36px}
+  .home-page:has(.spotlight) .main-nav a{font-size:14px}
+  .home-page:has(.spotlight) .login-link{padding:10px 22px;border-radius:24px}
+  .home-page .spotlight.hero-section{
+    --stage-height:clamp(610px,43vw,740px);
+    min-height:var(--stage-height);gap:0;padding:66px max(var(--home-gutter),calc((100% - var(--home-width))/2)) 140px;
+    align-items:center;background:#11101a;
+    border-bottom:1px solid #ffffff09;
+  }
+  .home-page .spotlight .spotlight-atmosphere{display:block;position:absolute;inset:-28px;background-size:cover;background-position:center 30%;filter:blur(22px) brightness(.65) saturate(.8);pointer-events:none;z-index:0}
+  .home-page .spotlight.hero-section::before{display:none}
+  .home-page .spotlight .hero-copy{width:58%;max-width:740px;padding:0;z-index:3;text-shadow:0 2px 18px #0006}
+  .home-page .spotlight .hero-copy>.section-eyebrow{display:flex;align-items:center;gap:12px;margin:0 0 22px;font-size:10px;font-weight:650;letter-spacing:.26em;color:#d1afe5}
+  .home-page .spotlight .hero-copy>.section-eyebrow::before{content:'';width:30px;height:1px;background:#c18bea}
+  .home-page .spotlight h1{max-width:720px;margin:0 0 22px;font-size:clamp(38px,3.9vw,64px);line-height:1.08;letter-spacing:-.04em;font-weight:800;text-wrap:balance;color:#fff;background:none;-webkit-text-fill-color:currentColor;overflow-wrap:break-word}
+  .home-page .spotlight-meta{gap:12px;flex-wrap:wrap;margin:0;color:#d1c5db;font-size:13px;letter-spacing:.025em}
+  .home-page .spotlight-meta>span:last-child{border:1px solid #ffffff22;border-radius:5px;padding:3px 10px;font-size:11px;letter-spacing:.04em;color:#c6bacf}
+  .home-page .spotlight-description{max-width:540px;margin:20px 0 28px;font-size:15px;line-height:1.85;color:#ded7e5;-webkit-line-clamp:3}
+  .home-page .spotlight .hero-actions{display:flex;flex-wrap:wrap;gap:12px}
+  .home-page .spotlight .hero-actions button{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:14px 25px;border-radius:9px;font-size:14px;font-weight:700}
+  .home-page .spotlight .hero-actions .primary-button{min-width:170px;color:#18111f;background:#fff;box-shadow:0 8px 32px #0003}
+  .home-page .spotlight .hero-actions .primary-button:hover{background:#ead9f6}
+  .home-page .spotlight .hero-actions .ghost-button{background:#17111e66;border-color:#ffffff55;color:#fff;min-width:128px;backdrop-filter:blur(8px)}
+  .home-page .spotlight .spotlight-stage{position:absolute;display:block;inset:0;isolation:isolate;z-index:1;pointer-events:none}
+  .home-page .spotlight .spotlight-art{position:absolute;inset:0 max(3vw,calc((100% - 1500px)/2)) 0 auto;width:58%;height:100%;transform:none;display:flex;align-items:center;justify-content:center;z-index:1}
+  .home-page .spotlight .spotlight-background{height:100%;width:auto;max-width:100%;object-fit:contain;object-position:center;opacity:1;border-radius:0;filter:none;mask-image:linear-gradient(90deg,transparent 0%,#000 16%,#000 88%,transparent 100%)}
+  .home-page .spotlight .spotlight-peek{position:absolute;display:flex;justify-content:center;top:12%;width:54%;height:76%;opacity:.3;pointer-events:none;z-index:0}
+  .home-page .spotlight .spotlight-peek img{height:100%;max-width:100%;width:auto;object-fit:contain;border-radius:12px;filter:brightness(.7) saturate(.65)}
+  .home-page .spotlight .spotlight-peek-previous{left:0;transform:rotate(-8deg)}
+  .home-page .spotlight .spotlight-peek-next{right:0;transform:rotate(8deg)}
+  .home-page .spotlight-art .spotlight-play{display:grid;place-items:center;left:50%;top:50%;width:66px;height:66px;padding:0;background:#110b1d80;border:1px solid #ffffff9c;backdrop-filter:blur(8px);transform:translate(-50%,-50%);box-shadow:0 8px 24px #0005}
+  .home-page .spotlight-art .spotlight-play:hover{background:#9f69c9a6;transform:translate(-50%,-50%) scale(1.06)}
+  .home-page .spotlight .spotlight-peek,.home-page .spotlight-art .spotlight-play{display:none}
+  .home-page .spotlight .spotlight-shade{display:block;position:absolute;inset:0;background:linear-gradient(90deg,#09080edb 0%,#09080eb5 29%,#09080e55 49%,transparent 67%),linear-gradient(0deg,#09080e 0%,#09080e80 12%,transparent 35%),linear-gradient(180deg,#09080e33,transparent 24%);pointer-events:none;z-index:2}
+  .home-page .spotlight .spotlight-thumbnails{top:auto;bottom:34px;left:max(var(--home-gutter),calc((100% - var(--home-width))/2));right:auto;display:flex;flex-direction:row;gap:12px;transform:none;padding:0;border:0;border-radius:0;background:transparent;backdrop-filter:none}
+  .home-page .spotlight-thumbnails button{width:50px;height:66px;border-radius:6px;opacity:.42;transition:opacity .2s,transform .2s,border-color .2s}
+  .home-page .spotlight-thumbnails button.active{opacity:1;border-color:#d7b6ef;box-shadow:0 0 0 3px #bf92df1a;transform:translateY(-5px)}
+  .home-page .spotlight-thumbnails button:hover{opacity:1}
+  .home-page .spotlight-thumbnails span{font-size:9px;bottom:4px;left:5px}
+  .home-page .spotlight .spotlight-pagination{position:absolute;right:max(var(--home-gutter),calc((100% - var(--home-width))/2));bottom:37px;display:flex;gap:10px;z-index:3}
+  .home-page .spotlight-pagination .spotlight-dots{display:none}
+  .home-page .spotlight-pagination .spotlight-arrow{display:grid;place-items:center;width:44px;height:44px;padding:0;background:#ffffff04;border:1px solid #ffffff26;border-radius:50%;color:#ded2e8;transition:background .2s,border-color .2s}
+  .home-page .spotlight-pagination .spotlight-arrow:hover{background:#bb86df22;border-color:#c49cdd88}
+  .home-page .spotlight-arrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+  .home-page .spotlight-count{bottom:43px;right:calc(max(var(--home-gutter),calc((100% - var(--home-width))/2)) + 124px);font-size:22px;letter-spacing:.02em;font-variant-numeric:tabular-nums;font-weight:500;z-index:3}
+  .home-page .spotlight-count span{font-size:12px;color:#8c7e9b;margin-left:4px}
+  .home-page:has(.spotlight) .showcase-tabs{width:calc(100% - var(--home-gutter)*2);max-width:var(--home-width);margin:0 auto;justify-content:flex-start;gap:26px;padding:18px 0 0;border-bottom:1px solid #ffffff10}
+  .home-page:has(.spotlight) .showcase-tabs button{position:relative;padding:15px 0 19px;font-size:13px;background:transparent;border:0;border-radius:0;color:#958ca3;min-height:54px}
+  .home-page:has(.spotlight) .showcase-tabs button.active{color:#f0e2f8;font-weight:650}
+  .home-page:has(.spotlight) .showcase-tabs button.active::after{content:'';position:absolute;bottom:-1px;left:0;right:0;height:2px;background:#c390e6;border-radius:2px}
+  .home-page:has(.spotlight) .recommendation-section{padding:43px 0 24px}
+  .home-page:has(.spotlight) .recommendation-section+.recommendation-section{padding-top:48px}
+  .home-page:has(.spotlight) .recommendation-section .section-heading{margin-bottom:26px;align-items:center}
+  .home-page:has(.spotlight) .recommendation-section .section-eyebrow{font-size:9px;letter-spacing:.2em;margin-bottom:7px;color:#94819f}
+  .home-page:has(.spotlight) .recommendation-section h2{font-size:29px;font-weight:750;letter-spacing:-.035em;gap:12px}
+  .home-page:has(.spotlight) .heading-spark{font-size:25px}
+  .home-page:has(.spotlight) .more-link{min-height:42px;gap:14px;font-size:12px;margin:0;color:#c8b5d6}
+  .home-page:has(.spotlight) .recommendation-grid{grid-template-columns:repeat(6,minmax(0,1fr));gap:30px 22px}
+  .home-page:has(.spotlight) .showcase-card .poster-wrap{height:auto;border-radius:10px;box-shadow:0 12px 24px #0003}
+  .home-page:has(.spotlight) .showcase-card h3{font-size:14px;line-height:1.55;min-height:44px}
+  .home-page:has(.spotlight) .showcase-card .card-body{padding-top:14px}
+  .home-page:has(.spotlight) .showcase-card .card-category{font-size:11px;margin-top:6px;color:#978ba3}
+  .home-page:has(.spotlight) .details-grid{gap:22px}
+  .home-page:has(.spotlight) .detail-card{grid-template-columns:120px minmax(0,1fr);gap:18px;padding:18px;background:#14111c;border:1px solid #ffffff0a;border-radius:12px}
+  .home-page:has(.spotlight) .detail-card .poster-wrap{box-shadow:none}
+  .home-page:has(.spotlight) .detail-card h3{font-size:16px;min-height:0}
+  .home-page:has(.spotlight) .detail-card .card-body{padding-top:4px}
+  .home-page:has(.spotlight) .detail-card .card-description{font-size:12px;color:#a99bb7}
+  .home-page:has(.spotlight)>footer{max-width:var(--home-width);width:calc(100% - var(--home-gutter)*2);margin-top:62px;padding:38px 0 50px}
+}
+@media(min-width:981px) and (max-width:1199px){
+  .home-page .spotlight.hero-section{padding-top:46px;min-height:610px}
+  .home-page .spotlight .hero-copy{width:62%}
+  .home-page .spotlight h1{font-size:38px}
+  .home-page .spotlight .spotlight-art{width:60%;right:0}
+  .home-page .spotlight-description{max-width:440px;font-size:14px}
+  .home-page:has(.spotlight) .recommendation-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .home-page:has(.spotlight) .details-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(prefers-reduced-motion:reduce){.home-page .spotlight-thumbnails button,.home-page .spotlight-pagination .spotlight-arrow{transition:none}}
+
+@media(min-width:981px) {
+  .home-page .spotlight.hero-section {--stage-height:clamp(460px,60vh,650px);min-height:var(--stage-height);padding-top:40px;padding-bottom:122px}
+  .home-page .spotlight .hero-copy>.section-eyebrow {margin-bottom:16px;color:#ddb4f2}
+  .home-page .spotlight h1 {font-size:clamp(36px,3.75vw,62px);line-height:1.1;margin-bottom:16px;overflow-wrap:anywhere}
+  .home-page .spotlight h1 span {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+  .home-page .spotlight-description {margin:15px 0 21px;line-height:1.7}
+  .home-page .spotlight-thumbnails {bottom:27px}
+  .home-page .spotlight-thumbnails button {height:64px;width:46px}
+  .home-page .spotlight .spotlight-pagination {bottom:33px}
+  .home-page .spotlight-count {bottom:39px}
+  .home-page:has(.spotlight) .showcase-tabs {padding-top:5px}
+  .home-page:has(.spotlight) .showcase-tabs button {font-size:14px;color:#b6a9c7}
+  .home-page:has(.spotlight) .showcase-tabs button.active {color:white}
+  .home-page:has(.spotlight) .recommendation-section {padding-top:25px}
+  .home-page:has(.spotlight) .recommendation-section .section-heading {margin-bottom:17px}
+  .home-page:has(.spotlight) .showcase-card h3 {font-size:15px;line-height:1.45;min-height:0}
+  .home-page:has(.spotlight) .showcase-card .card-category {font-size:12px;color:#b3a4c1}
+  .home-page:has(.spotlight) .detail-card h3 {font-size:17px}
+  .home-page:has(.spotlight) .detail-card {align-items:center}
+  .home-page:has(.spotlight) .detail-card .card-body {height:100%}
+}
+

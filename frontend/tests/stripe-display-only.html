@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body class="home-page">
+<main id="app" inert></main><script type="module">
+import { createApp, h } from 'vue'
+import StripeCheckout from '../src/StripeCheckout.vue'
+import '../src/style.css'
+import '../src/public-theme.css'
+import '../src/billing.css'
+import '../src/billing-retention.css'
+if(window.checkoutPreview?.displayOnly!==true)throw new Error('Display-only fixture required')
+const {checkout,order}=window.checkoutPreview
+createApp({render:()=>h('div',{class:'modal-backdrop billing-backdrop'},[h('section',{class:'billing-modal billing-payment'},[h('h2','Payment'),h(StripeCheckout,{checkout,order,api:async()=>{throw new Error('Display-only fixture cannot verify payments')}})])])}).mount('#app')
+</script></body></html>

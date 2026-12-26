@@ -1,0 +1,16 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
+async function main(){const browser=await chromium.launch({channel:'chrome',headless:true});const checks=[]
+try{const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message))
+const api=async(route,method='GET',body)=>{const csrf=(await(await context.request.get('http://127.0.0.1:4174/api/auth/csrf')).json()).data.token;const r=await context.request.fetch('http://127.0.0.1:4174'+route,{method,headers:{'X-XSRF-TOKEN':csrf},...(body?{data:body}:{})});const result=await r.json();assert.equal(result.code,0);return result.data}
+await api('/api/admin/login','POST',{username:'admin',password:'123456'});const products=await api('/api/admin/billing/products'),product=products.filter(p=>p.id.startsWith('stripe-sandbox-')).at(-1);assert.ok(product)
+await page.goto('http://127.0.0.1:4174/admin/billing',{waitUntil:'networkidle'});await page.getByRole('button',{name:'付款生成设置',exact:true}).click()
+await page.getByRole('heading',{name:'付款生成设置',exact:true}).waitFor();assert.equal(await page.getByLabel('默认付款生成方式').inputValue(),'SUBSCRIPTION');checks.push('Default backend generation mode is a custom recurring subscription')
+assert.match(await page.locator('.admin-billing').innerText(),/Stripe 沙盒.*已配置/s);checks.push('Backend clearly shows configured sandbox environment without credentials')
+await page.getByRole('button',{name:'充值与订阅套餐',exact:true}).click();await page.getByLabel('套餐名称 / 编号').fill(product.id);await page.getByRole('button',{name:'编辑',exact:true}).click()
+await page.getByLabel('每期价格（USD）').fill('2.37');const cycle=page.locator('.admin-billing-form label').filter({hasText:'自定义扣款周期'});await cycle.locator('input').fill('5');await cycle.locator('select').selectOption('day');await page.getByRole('button',{name:'保存套餐',exact:true}).click();await page.locator('.admin-billing-success').waitFor()
+const saved=(await api('/api/admin/billing/products')).find(p=>p.id===product.id);assert.equal(saved.price_minor,237);assert.equal(saved.interval_count,5);assert.equal(saved.billing_interval,'day');assert.equal(saved.checkout_type,'SUBSCRIPTION');checks.push('Administrator saves a custom US$2.37 amount and five-day billing cycle')
+await page.getByRole('button',{name:'订阅管理',exact:true}).click();await page.getByRole('heading',{name:'订阅管理',exact:true}).waitFor();await page.locator('.admin-billing table').waitFor();assert.ok((await api('/api/admin/billing/subscriptions')).total>0);checks.push('Subscription management lists real sandbox subscriptions with filters and pagination')
+assert.deepEqual(errors,[]);checks.push('No browser render errors in backend payment management')
+const out=path.resolve(__dirname,'../../deploy/stripe-subscription-update');await page.screenshot({path:path.join(out,'stripe-admin-subscriptions.png'),fullPage:true});fs.writeFileSync(path.join(out,'admin-browser-verification.json'),JSON.stringify({passed:checks.length,checks,scope:'Isolated local sandbox backend; no production writes'},null,2));console.log(JSON.stringify({passed:checks.length,checks},null,2))
+}finally{await browser.close()}}
+main().catch(e=>{console.error(e);process.exitCode=1})

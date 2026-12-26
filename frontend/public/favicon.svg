@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="nova" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e8c0ff"/>
+      <stop offset="1" stop-color="#9d51ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="48" height="48" rx="12" fill="#08070d"/>
+  <g fill="url(#nova)" transform="translate(8 8) skewX(-12)">
+    <rect x="5" y="15" width="7" height="17" rx="3" opacity=".72"/>
+    <rect x="15" y="2" width="7" height="30" rx="3"/>
+    <rect x="25" y="9" width="7" height="23" rx="3" opacity=".85"/>
+  </g>
+</svg>

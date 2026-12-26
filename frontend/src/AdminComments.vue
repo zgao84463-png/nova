@@ -1,0 +1,100 @@
+<script setup>
+import AdminCopy from './AdminCopy.vue'
+import StudioDialog from './StudioDialog.vue'
+import { MessageSquareText, Search } from '@lucide/vue'
+import AdminDateRange from './AdminDateRange.vue'
+import { adminDate } from './admin-time.js'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import AdminPagination from './AdminPagination.vue'
+import SearchableSelect from './SearchableSelect.vue'
+
+const props = defineProps({ api: Function, dramas: { type: Array, default: () => [] } })
+const defaults = () => ({ status: 'PENDING', type: '', dramaId: '', q: '', from: '', to: '' })
+const filters = reactive(defaults()), applied = ref(defaults())
+const result = ref({ items: [], total: 0, page: 1, size: 20 }), busy = ref(false), saving = ref(false), error = ref(''), message = ref(''), reviewing = ref(null), reason = ref('')
+const commentDetail = ref(null)
+const statuses = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '已拒绝', HIDDEN: '已隐藏' }
+const dramaOptions = computed(() => [{ value: '', label: '全部短剧' }, ...props.dramas.map(d => ({ value: d.id, label: d.title, keywords: `${d.en || ''} ${d.id}` }))])
+let version = 0
+async function load(page = 1, size = result.value.size, query = applied.value) {
+  const generation = ++version; busy.value = true; error.value = ''
+  try {
+    const data = await props.api('/api/admin/comments?' + new URLSearchParams({ ...query, page, size }))
+    if (generation === version) { result.value = data; applied.value = { ...query } }
+  } catch (e) { if (generation === version) error.value = e.message }
+  finally { if (generation === version) busy.value = false }
+}
+function search() {
+  if (filters.from && filters.to && filters.to < filters.from) { error.value = '结束日期不能早于开始日期'; return }
+  message.value = ''; reviewing.value = null; void load(1, result.value.size, { ...filters, q: filters.q.trim() })
+}
+function reset() { Object.assign(filters, defaults()); search() }
+function openReview(item, status) { reviewing.value = { ...item, nextStatus: status }; reason.value = ''; error.value = ''; message.value = '' }
+async function review() {
+  if (!reviewing.value || saving.value) return
+  const item = reviewing.value; saving.value = true; error.value = ''
+  try {
+    await props.api(`/api/admin/comments/${item.id}/review`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedStatus: item.status, status: item.nextStatus, reason: reason.value.trim() }) })
+    message.value = `评论已${statuses[item.nextStatus].slice(1)}${item.nextStatus === 'APPROVED' ? '，现已公开展示' : '，仅评论作者自己可见'}`
+    reviewing.value = null; await load(result.value.page)
+  } catch (e) { error.value = e.message }
+  finally { saving.value = false }
+}
+const date = adminDate
+onMounted(() => load())
+onBeforeUnmount(() => { version++ })
+</script>
+
+<template>
+  <section class="admin-card admin-comments">
+    <div class="section-head"><div><h2 class="studio-panel-title"><MessageSquareText :size="18" aria-hidden="true" />评论审核</h2><p class="admin-hint">发布者可以立即看到自己的评论。审核通过后其他用户才能看到，审核操作会留下记录。</p></div><span class="studio-count">{{ result.total }} 条评论</span></div>
+    <form class="admin-filter-grid" @submit.prevent="search">
+      <label>审核状态<select v-model="filters.status"><option value="">全部状态</option><option v-for="(name, status) in statuses" :key="status" :value="status">{{ name }}</option></select></label>
+      <label>评论类型<select v-model="filters.type"><option value="">全部类型</option><option value="ROOT">主评论</option><option value="REPLY">回复</option></select></label>
+      <label>所属短剧<SearchableSelect drama v-model="filters.dramaId" :options="dramaOptions" placeholder="全部短剧" /></label>
+      <label>内容 / 昵称 / 邮箱 / 评论编号<input v-model="filters.q" maxlength="255" placeholder="输入关键词" /></label>
+      <AdminDateRange v-model:from="filters.from" v-model:to="filters.to" label="提交日期" :disabled="busy" optional @change="search" />
+      <div class="review-controls"><button class="admin-primary" :disabled="busy || saving"><Search :size="15" aria-hidden="true" />查询</button><button type="button" class="admin-secondary" :disabled="busy || saving" @click="reset">重置</button></div>
+    </form>
+    <p v-if="error && !reviewing" class="admin-error" role="alert">{{ error }}</p><p v-if="message" class="admin-hint" role="status">{{ message }}</p>
+    <StudioDialog v-if="commentDetail" title="评论详情" :subtitle="commentDetail.dramaTitle" @close="commentDetail=null">
+      <blockquote v-if="commentDetail.parentId" class="admin-comment-reference">{{ commentDetail.replyToContent || '原评论已删除' }}</blockquote>
+      <blockquote class="review-text">{{ commentDetail.content }}</blockquote>
+      <dl class="studio-pairs">
+        <dt>评论编号</dt><dd>{{ commentDetail.id }} <AdminCopy :value="String(commentDetail.id)" label="评论编号"/></dd>
+        <dt>用户</dt><dd>{{ commentDetail.author || commentDetail.subject }}</dd>
+        <dt>提交时间</dt><dd>{{ date(commentDetail.createdAt) }}</dd>
+        <dt>状态</dt><dd>{{ statuses[commentDetail.status] }}</dd>
+        <dt>审核人</dt><dd>{{ commentDetail.reviewedBy || '—' }}</dd>
+        <dt>审核备注</dt><dd>{{ commentDetail.reviewReason || '—' }}</dd>
+      </dl>
+    </StudioDialog>
+    <StudioDialog v-if="reviewing" :title="statuses[reviewing.nextStatus].slice(1)+'评论'"
+      :subtitle="[reviewing.author,reviewing.dramaTitle].filter(Boolean).join(' · ')" :locked="saving"
+      :error="error" @close="reviewing=null;error=''">
+      <form class="studio-form" @submit.prevent="review">
+        <blockquote class="review-text">{{ reviewing.content }}</blockquote>
+        <label>审核备注（仅后台可见）<textarea v-model="reason" maxlength="500" rows="3" placeholder="可填写通过、拒绝或隐藏的原因" /></label>
+        <div class="studio-form-actions">
+          <button type="button" class="admin-secondary" :disabled="saving" @click="reviewing=null;error=''">取消</button>
+          <button class="admin-primary" :disabled="saving">{{ saving ? '处理中…' : '确认' + statuses[reviewing.nextStatus].slice(1) }}</button>
+        </div>
+      </form>
+    </StudioDialog>
+    <div class="table-wrap" :aria-busy="busy"><table><thead><tr><th>用户</th><th>短剧 / 集数</th><th>评论内容</th><th>状态</th><th>提交时间</th><th>最近审核</th><th>操作</th></tr></thead><tbody>
+      <tr v-for="item in result.items" :key="item.id"><td>{{ item.author }}<small>{{ item.email }}</small><small>{{ item.subject }}</small></td><td>{{ item.dramaTitle }}<small>{{ item.episode ? 'EP.' + item.episode : '整剧评论' }}</small></td><td class="admin-comment-content"><blockquote v-if="item.parentId" class="admin-comment-reference"><strong>回复 {{ item.replyToAuthor || '已删除的评论' }}</strong><p>{{ item.replyToContent || '原评论已删除' }}</p></blockquote><p class="admin-comment-text">{{ item.content }}</p><small>点赞 {{ item.likeCount || 0 }} · {{ item.parentId ? '回复' : '主评论' }}</small><button type="button" class="comment-detail-action" aria-haspopup="dialog" @click="commentDetail=item">评论详情</button></td><td><span class="comment-state" :class="item.status">{{ statuses[item.status] }}</span></td><td>{{ date(item.createdAt) }}</td><td>{{ item.reviewedBy || '—' }}<small>{{ date(item.reviewedAt) }}</small><small>{{ item.reviewReason }}</small></td><td><div class="comment-admin-actions"><button v-if="item.status !== 'APPROVED'" class="admin-secondary" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'APPROVED')">通过</button><button v-if="item.status === 'PENDING'" class="danger-link" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'REJECTED')">拒绝</button><button v-if="item.status === 'APPROVED'" class="danger-link" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'HIDDEN')">隐藏</button></div></td></tr>
+      <tr v-if="!result.items.length"><td colspan="7" class="admin-hint">{{ busy ? '正在查询…' : '没有匹配的评论' }}</td></tr>
+    </tbody></table></div>
+    <AdminPagination :page="result.page" :size="result.size" :total="result.total" :busy="busy || saving" @update:page="load($event)" @update:size="load(1, $event)" />
+  </section>
+</template>
+
+<style scoped>
+.admin-comment-reference{margin:0 0 10px;padding:8px 12px;border-left:3px solid var(--night-accent-border,#bba2db);background:var(--night-subtle,#f6f2fa);max-height:120px;overflow:auto;white-space:pre-wrap;font-size:15px}.admin-comment-reference p{margin:4px 0;color:var(--night-muted,#71647f);overflow-wrap:anywhere}
+.admin-comment-text{margin:0;color:var(--night-ink,#272136);font-size:17px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}.comment-id{margin-top:10px;white-space:normal;color:var(--night-muted,#8a8397);font-size:14px}.comment-id summary{cursor:pointer}
+.admin-comments td{vertical-align:top;max-width:230px;overflow-wrap:anywhere}.admin-comments td small{display:block;margin-top:5px;color:var(--night-muted,#8a8397);font-size:14px}.admin-comment-content{min-width:220px;white-space:pre-wrap;line-height:1.7}.comment-admin-actions{display:flex;gap:12px;align-items:center;white-space:nowrap}.comment-state{display:inline-block;white-space:nowrap;padding:5px 9px;border-radius:20px;background:var(--night-accent-soft,#f3ebff);color:var(--night-accent,#7c45a8);font-size:15px}.comment-state.APPROVED{background:var(--night-subtle,#e8f5ee);color:var(--night-success,#287952)}.comment-state.REJECTED,.comment-state.HIDDEN{background:var(--night-subtle,#f9e9ed);color:var(--night-danger,#a3485c)}.comment-review-box{margin:16px 0;padding:18px;border:1px solid var(--night-line,#e0d7ee);border-radius:12px;background:var(--night-raised,#faf7ff)}.comment-review-box h3{margin:0 0 10px}.comment-review-box p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto}.comment-review-box label{display:block;font-size:16px}.comment-review-box textarea{box-sizing:border-box;display:block;width:100%;margin:8px 0 12px;padding:10px;border:1px solid var(--night-edge,#d9d1e5);border-radius:8px;font:inherit}.comment-review-box>div{display:flex;gap:10px}
+.review-text{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;background:var(--ui-wash);border-radius:10px;padding:14px 16px;color:var(--ui-ink)}
+.admin-comments .comment-detail-action{color:var(--ui-accent);padding:4px 0;margin-top:5px;background:transparent;border:0;font-size:13px}
+.admin-comments .comment-detail-action:hover{text-decoration:underline}
+.admin-comments .review-text+.studio-pairs{margin-top:14px}
+</style>

@@ -1,0 +1,128 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import { readFile } from 'node:fs/promises'
+import { computed, reactive, ref } from 'vue'
+import { adminDate, adminDay, adminRange } from '../src/admin-time.js'
+
+// Exercise the Vue setup state without a browser, including deliberately reversed
+// responses. These tests must never call the real reporting or payments APIs.
+async function fixture(component, props, names) {
+  const source = await readFile(new URL('../src/' + component + '.vue', import.meta.url), 'utf8')
+  const setup = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replaceAll('import.meta.env', '({})')
+  const context = vm.createContext({
+    defineProps: () => props, defineEmits: () => () => {}, ref, computed, reactive,
+    onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, nextTick: async () => {},
+    inject: (_, fallback) => fallback, useDramaTitle: () => row => row.title,
+    useOperatorPermission: () => key => !props.denied?.includes(key),
+    URLSearchParams, adminDate, adminDay, adminRange
+  })
+  vm.runInContext(setup + '\nglobalThis.subject={' + names + '}', context)
+  return context.subject
+}
+function pending() {
+  const requests = []
+  const api = path => new Promise((resolve, reject) => requests.push({ path, resolve, reject }))
+  return { requests, api }
+}
+test('order drilldown reads the exact order and uses the UTC−7 payment day', async () => {
+  const { requests, api } = pending()
+  const subject = await fixture('AdminOrderDetail', {
+    order: { id: 'wanted', paid_at: '2026-12-25T06:59:59Z', currency: 'USD' }, api
+  }, 'load,item,error')
+  const first = subject.load()
+  const p = new URL(requests[0].path, 'https://example.invalid').searchParams
+  assert.equal(p.get('orderId'), 'wanted')
+  assert.equal(p.get('from'), '2026-12-24')
+  assert.equal(p.get('to'), '2026-12-24')
+  assert.equal(p.get('dateField'), 'paid')
+  requests[0].resolve({ items: [{ id: 'wanted-suffix' }] })
+  await first
+  assert.ok(!subject.item.value)
+  assert.match(subject.error.value, /没有找到/)
+  const retry = subject.load()
+  requests[1].resolve({ items: [{ id: 'wanted-suffix' }, { id: 'wanted' }] })
+  await retry
+  assert.equal(subject.item.value.id, 'wanted')
+})
+test('order dialog keeps the parent activity filters and rejects a late result after closing', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('AdminTrafficAnalytics', {
+    api, restricted: true, fixedFilters: { operatorId: '42', initialPaymentsOnly: 'true' }
+  }, 'openOrderDetails,closeOrderDetails,orderDetailsDialog,orderRows,detailType,details,detailId,event,status')
+  s.orderDetailsDialog.value = { showModal() {}, close() {} }
+  s.detailType.value = 'visits'
+  s.details.value = { page: 3, items: [{ id: 'preserved' }], size: 10 }
+  s.detailId.value = 'visitor'
+  const first = s.openOrderDetails(true)
+  await Promise.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  const q = new URL(requests[0].path, 'https://example.invalid').searchParams
+  assert.equal(q.get('operatorId'), '42')
+  assert.equal(q.get('initialPaymentsOnly'), 'true')
+  assert.equal(q.get('dateField'), 'paid')
+  s.closeOrderDetails()
+  requests[0].resolve({ items: [{ id: 'late' }] })
+  await first
+  assert.equal(s.details.value.page, 3)
+  assert.equal(s.details.value.items[0].id, 'preserved')
+  assert.equal(s.detailType.value, 'visits')
+  assert.equal(s.detailId.value, 'visitor')
+  assert.equal(s.orderRows.value.items.length, 0)
+})
+test('missing operator detail permissions cannot issue an order request', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('AdminTrafficAnalytics', {
+    api, restricted: true, denied: ['my-traffic.details'], fixedFilters: {}
+  }, 'openOrderDetails,loadOrders,loadDetails')
+  await s.openOrderDetails(true)
+  await s.loadOrders()
+  await s.loadDetails()
+  assert.equal(requests.length, 0)
+})
+test('late or failed log and archive requests do not replace a newer selection', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('AdminLogs', { api }, 'detail,selected,closeDetail,readArchive,closeArchive,archiveRows,archiveError')
+  const first = s.detail({ id: 1 })
+  s.closeDetail()
+  const second = s.detail({ id: 2 })
+  requests[1].resolve({ id: 2, message: 'correct' })
+  await second
+  requests[0].resolve({ id: 1, message: 'stale' })
+  await first
+  assert.equal(s.selected.value.id, 2)
+  s.closeDetail()
+  const a = s.readArchive({ id: 3 })
+  s.closeArchive()
+  const b = s.readArchive({ id: 4 })
+  requests[3].resolve({ items: [{ id: 4 }] })
+  await b
+  requests[2].reject(new Error('previous archive'))
+  await a
+  assert.equal(s.archiveRows.value.items[0].id, 4)
+  assert.equal(s.archiveError.value, '')
+})
+test('closing a batch invalidates both its chart and the nested receipts request', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('MarketingAnalytics', { api }, 'openBatch,closeBatch,loadPayments,curve,payments,showPayments,data,applied,page')
+  s.data.value = { dimension: 'OPERATOR' }
+  s.applied.value = { from: '2026-12-01', to: '2026-12-25', operatorId: 2 }
+  s.page.value = 2
+  const row = day => ({ operatorId: 2, resourceId: '2', label: '演示', day })
+  s.openBatch(row('2026-12-02'))
+  s.closeBatch()
+  s.openBatch(row('2026-12-03'))
+  requests[1].resolve({ cohortDay: '2026-12-03' })
+  await new Promise(resolve => setImmediate(resolve))
+  requests[0].resolve({ cohortDay: '2026-12-02' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(s.curve.value.cohortDay, '2026-12-03')
+  const pay = s.loadPayments()
+  s.closeBatch()
+  requests[2].resolve({ items: [{ id: 8 }] })
+  await pay
+  assert.equal(s.payments.value, null)
+  assert.equal(s.showPayments.value, false)
+  assert.equal(s.page.value, 2)
+  assert.equal(s.applied.value.from, '2026-12-01')
+})

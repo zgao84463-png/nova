@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.shortdrama.dao.LibraryDao">
+  <insert id="saveUser">
+    INSERT INTO nova_user (subject, display_name, email, avatar, status) VALUES (#{subject}, #{name}, #{email}, #{avatar}, 'ACTIVE')
+    ON DUPLICATE KEY UPDATE email = VALUES(email), avatar = VALUES(avatar)
+  </insert>
+  <select id="userProfile" resultType="map">SELECT display_name AS name, email, avatar FROM nova_user WHERE subject = #{subject}</select>
+  <select id="userStatus" resultType="string">SELECT status FROM nova_user WHERE subject = #{subject}</select>
+  <select id="favorites" resultType="int">SELECT drama_id FROM nova_favorite WHERE subject = #{subject} ORDER BY created_at DESC</select>
+  <insert id="addFavorite">INSERT INTO nova_favorite (subject, drama_id) VALUES (#{subject}, #{id}) ON DUPLICATE KEY UPDATE drama_id = VALUES(drama_id)</insert>
+  <delete id="removeFavorite">DELETE FROM nova_favorite WHERE subject = #{subject} AND drama_id = #{id}</delete>
+  <select id="progress" resultType="map">SELECT drama_id AS dramaId, episode_number AS episode, seconds FROM nova_progress WHERE subject = #{subject} ORDER BY updated_at DESC</select>
+  <insert id="saveProgress">
+    INSERT INTO nova_progress (subject, drama_id, episode_number, seconds) VALUES (#{subject}, #{id}, #{episode}, #{seconds})
+    ON DUPLICATE KEY UPDATE episode_number = VALUES(episode_number), seconds = VALUES(seconds), updated_at = CURRENT_TIMESTAMP
+  </insert>
+</mapper>

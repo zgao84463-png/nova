@@ -1,0 +1,63 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>
+<aside id="submission-probe" style="position:fixed;top:0;left:0;z-index:99999;background:#fff;color:#111;padding:10px;font:13px monospace;max-width:430px" aria-label="Local test status">Local fixture only · no real payment<br><output id="probe-status"></output><br><button id="fail-confirm">Next payment fails</button><button id="hold-confirm">Hold next payment</button><button id="release-confirm">Release payment</button><button id="capture-mode">Use capture mode</button></aside>
+<div id="app"></div><script type="module">
+import { createApp, h, ref } from 'vue'
+import BillingModal from '../src/BillingModal.vue'
+import '../src/style.css'
+import '../src/public-theme.css'
+const probe = { submissions:0, trackingAttempts:0, failTracking:new URLSearchParams(location.search).has('offline'), confirmations:0, verified:0, paid:0, orders:0, failConfirm:false, holdConfirm:false, capture:false }
+const update = () => document.getElementById('probe-status').textContent = `Orders: ${probe.orders} | Submissions: ${probe.submissions} | Attempts: ${probe.trackingAttempts} | Confirm: ${probe.confirmations} | Verify: ${probe.verified} | Paid: ${probe.paid}`
+document.getElementById('fail-confirm').onclick = () => { probe.failConfirm=true }
+document.getElementById('hold-confirm').onclick = () => { probe.holdConfirm=true }
+document.getElementById('release-confirm').onclick = () => probe.release?.()
+document.getElementById('capture-mode').onclick = () => { probe.capture=true }
+const nativeFetch = window.fetch.bind(window)
+window.fetch = async (url, options) => {
+  if (String(url).startsWith('/api/traffic/') || String(url)==='/api/auth/csrf') {
+    if (String(url).endsWith('/checkout')) { probe.trackingAttempts++;update();if(probe.failTracking)throw new Error('Fixture tracking offline') }
+    const response = await nativeFetch(url, options)
+    if (response.ok && String(url).endsWith('/checkout')) { probe.submissions++;update() }
+    return response
+  }
+  throw new Error('Unexpected external request in local test')
+}
+window.Stripe = () => ({ initCheckout:async () => ({
+  createPaymentElement:() => {
+    const handlers={}
+    return {on:(name,handler)=>handlers[name]=handler,mount:element=>{
+      element.innerHTML='<p style="color:#aaa">Local secure-form stub · no card data is collected</p><label>Card number<input placeholder="1234 1234 1234 1234"></label><label>Expiration date<input placeholder="MM / YY"></label><label>Security code<input placeholder="CVC"></label>'
+      queueMicrotask(()=>handlers.ready())
+    },destroy(){}}
+  },
+  createExpressCheckoutElement:() => {
+    const handlers={}
+    return {on:(name,handler)=>handlers[name]=handler,mount:element=>{
+      for(const wallet of ['Apple Pay','Google Pay']) {
+        const button=document.createElement('button');button.type='button';button.textContent=wallet
+        button.onclick=()=>handlers.confirm({paymentFailed(){}})
+        element.appendChild(button)
+      }
+      queueMicrotask(()=>handlers.ready({availablePaymentMethods:{applePay:true,googlePay:true}}))
+    },destroy(){}}
+  },
+  updateEmail:async()=>({}),
+  confirm:async()=>{
+    probe.confirmations++;update()
+    if(probe.holdConfirm){probe.holdConfirm=false;await new Promise(resolve=>probe.release=resolve)}
+    if(probe.failConfirm){probe.failConfirm=false;return {type:'error',error:{message:'Fixture card declined'}}}
+    return {}
+  },destroy(){}
+}) })
+const plan={id:'fixture-main',kind:'COINS',price_minor:2999,coins:3000,bonus_coins:500,currency:'USD',enabled:true,display_stage:'PRIMARY',checkout_type:'SUBSCRIPTION',billing_interval:'day',interval_count:7,first_renewal_days:3,second_renewal_days:7,cycle_configured:true}
+const plans=[plan,{...plan,id:'fixture-other',price_minor:999,sort_order:1},{...plan,id:'fixture-vip',kind:'TIME',duration_hours:168,price_minor:799,display_stage:'GIFT'}]
+const api=async(route,options)=>{
+  if(route==='/api/billing/products')return {mode:'stripe_test',items:plans}
+  if(route==='/api/billing/orders'){const selected=plans.find(p=>p.id===JSON.parse(options.body).productId);probe.orders++;update();return {...selected,id:String(probe.orders),mode:'stripe_test',status:'PENDING'}}
+  if(route.endsWith('/checkout'))return probe.capture?{action:'capture'}:{action:'stripe_elements',publishableKey:'pk_test_local_fixture',clientSecret:route,email:'viewer@example.test',test:true}
+  if(route.endsWith('/cancel'))return {}
+  if(route.endsWith('/pay')){probe.verified++;update();return {status:'PENDING'}}
+  throw new Error('Unexpected local API '+route)
+}
+createApp({render:()=>h(BillingModal,{api,authenticated:true,account:{coins:0},onPaid:()=>{probe.paid++;update()}})}).mount('#app')
+update()
+</script></body></html>

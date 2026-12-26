@@ -1,0 +1,7 @@
+/* 还原原有黑紫配色，保留关闭图标居中和手机弹窗布局优化。 */
+body.public-site{color-scheme:dark}
+.public-site .modal-close,.public-site .billing-close{box-sizing:border-box;display:grid;place-items:center;width:40px;height:40px;padding:0;line-height:1;border:1px solid transparent;border-radius:12px}
+.public-site .modal-close{top:16px;right:16px}
+.public-site .modal-close .close-icon,.public-site .billing-close .close-icon,.public-site .watch-icon-button .close-icon{display:block;width:20px;height:20px;margin:0;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.public-site .modal-close:focus-visible{outline:2px solid #c9aff0;outline-offset:2px}
+@media(max-width:720px){.public-site .login-modal{border-radius:18px;padding:36px 24px 26px}.public-site .login-intro{font-size:13px;line-height:1.65}.public-site .billing-locked-prompt .primary-button{min-height:46px}}

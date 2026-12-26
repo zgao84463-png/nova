@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="background:#101010;color:white">
+<output id="result">Running local mock tests…</output><div id="app" style="max-width:400px;margin:40px auto"></div>
+<script type="module">
+import { createApp, h, ref, nextTick } from 'vue'
+import StripeCheckout from '../src/StripeCheckout.vue'
+import '../src/style.css'
+import '../src/billing.css'
+import '../src/billing-retention.css'
+const state = window.probe = { mounts:0, confirms:0, verifies:0, reports:0, paid:0, walletFailures:0, outcome:'decline', checks:[] }
+let walletConfirm
+window.fetch = () => { throw new Error('External requests prohibited in fixture') }
+window.Stripe = () => ({initCheckout:async()=>({
+  createPaymentElement:()=>{const handlers={};return {on:(n,f)=>handlers[n]=f,mount:el=>{state.mounts++;el.innerHTML='<label>Local card stub <input id="card-stub" value="preserved"></label>';queueMicrotask(()=>handlers.ready())},destroy(){}}},
+  createExpressCheckoutElement:()=>{const handlers={};return {on:(n,f)=>handlers[n]=f,mount:el=>{walletConfirm=()=>handlers.confirm({paymentFailed(){state.walletFailures++}});queueMicrotask(()=>handlers.ready({availablePaymentMethods:{googlePay:true}}))},destroy(){}}},
+  confirm:async()=>{state.confirms++;if(state.outcome==='decline')return {type:'error',error:{code:'card_declined',decline_code:'insufficient_funds',message:'Your card was declined.'}};if(state.outcome==='validation')return {type:'error',error:{code:'incomplete_number',message:'Complete your card number.'}};if(state.outcome==='network')throw Object.assign(new Error('Connection interrupted'),{code:'api_connection_error'});return {}},destroy(){}
+})})
+const order={id:'local-fixture',price_minor:999,currency:'USD',checkout_type:'PAYMENT'}
+const api=async(path)=>{if(path.endsWith('/failures')){state.reports++;return {}};if(path.endsWith('/pay')){state.verifies++;return {status:'PENDING'}};throw new Error('Unexpected mock API '+path)}
+createApp({render:()=>h(StripeCheckout,{checkout:{clientSecret:'local-fixture-secret',publishableKey:'pk_test_fixture',emailLocked:true},order,api,onPaid:()=>state.paid++})}).mount('#app')
+const waitFor=async(fn)=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r=>setTimeout(r,10))}throw new Error('Timed out')}
+const check=(ok,label)=>{if(!ok)throw new Error(label);state.checks.push(label)}
+const submit=()=>document.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+window.showPreview=async()=>{state.outcome='decline';submit();await waitFor(()=>document.querySelector('dialog').open)}
+try {
+  await waitFor(()=>!document.querySelector('button[type=submit]').disabled)
+  if(new URLSearchParams(location.search).has('preview')) {
+    await window.showPreview();document.getElementById('result').textContent='Local preview only · no real payment'
+  } else {
+  const input=document.getElementById('card-stub'),dialog=document.querySelector('dialog')
+  submit();await waitFor(()=>dialog.open)
+  check(dialog.textContent.includes('Try another card'),'card failure opens English change-card dialog')
+  check(dialog.textContent.includes('If you are using a virtual card'),'virtual-card warning remains conditional')
+  check(document.activeElement===dialog.querySelector('button'),'dialog focuses dismissal button')
+  submit();await nextTick();check(state.confirms===1,'modal prevents duplicate submission')
+  dialog.querySelector('button').click();await nextTick()
+  check(!dialog.open && state.mounts===1 && document.getElementById('card-stub')===input && input.value==='preserved','dismiss preserves same payment form and card input')
+  check(state.confirms===1 && state.verifies===0,'dismiss never charges or verifies automatically')
+  await new Promise(r=>setTimeout(r,30))
+  state.outcome='validation';submit();await waitFor(()=>document.querySelector('[role=alert]')?.textContent.includes('Complete'))
+  check(!dialog.open && document.querySelector('[role=alert]').textContent.includes('Complete'),'validation stays inline')
+  state.outcome='network';submit();await waitFor(()=>document.querySelector('[role=alert]')?.textContent.includes('Connection'))
+  check(!dialog.open,'uncertain transport error does not claim card refusal')
+  state.outcome='decline';walletConfirm();await waitFor(()=>dialog.open)
+  check(state.walletFailures===0,'wallet decline uses same failure guidance without repeating SDK completion callback')
+  dialog.querySelector('button').click();await new Promise(r=>setTimeout(r,30));state.outcome='pending';submit();await waitFor(()=>state.verifies===1)
+  check(!dialog.open && document.querySelector('button[type=submit]').disabled,'pending verification blocks another payment')
+  check(state.paid===0 && state.mounts===1,'no false success or recreated checkout')
+  document.getElementById('result').textContent='PASS: '+state.checks.length+' browser checks';state.status='passed'
+  }
+} catch(e){state.status='failed';state.error=e.message;document.getElementById('result').textContent='FAIL: '+e.message}
+</script></body></html>

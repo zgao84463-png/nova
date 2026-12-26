@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body class="home-page">
+<div id="app"></div><script type="module">
+import { createApp, h } from 'vue'
+import BillingModal from '../src/BillingModal.vue'
+import '../src/style.css'
+import '../src/public-theme.css'
+const checkout = window.sandboxCheckout
+if (!checkout?.test || !checkout.publishableKey.startsWith('pk_test_') || !checkout.clientSecret.startsWith('cs_test_')) throw new Error('Only Stripe sandbox sessions are allowed')
+const plan = { id:'sandbox-plan',title:'Sandbox coin bundle',kind:'COINS',price_minor:699,coins:700,currency:'USD',enabled:true,display_stage:'PRIMARY',checkout_type:'SUBSCRIPTION',billing_interval:'day',interval_count:3,cycle_configured:true }
+window.sandboxProbe = { checkoutRequests:0, verificationRequests:0 }
+const api = async route => {
+  if(route==='/api/billing/products')return {mode:'stripe_test',items:[plan]}
+  if(route==='/api/billing/orders')return {...plan,id:'sandbox-only-order',mode:'stripe_test',status:'PENDING',expires_at:new Date(Date.now()+1800000).toISOString()}
+  if(route.endsWith('/checkout')){window.sandboxProbe.checkoutRequests++;return {...checkout,action:'stripe_elements'}}
+  if(route.endsWith('/pay')){window.sandboxProbe.verificationRequests++;return {status:'PENDING'}}
+  if(route.endsWith('/cancel'))return {}
+  throw new Error('Unexpected fixture API')
+}
+createApp({render:()=>h(BillingModal,{api,authenticated:true,account:{coins:0}})}).mount('#app')
+</script></body></html>
