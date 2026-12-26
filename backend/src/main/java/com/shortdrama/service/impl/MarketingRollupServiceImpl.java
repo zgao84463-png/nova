@@ -26,9 +26,12 @@ public class MarketingRollupServiceImpl implements MarketingRollupService {
     private final TransactionTemplate publish;
     private final boolean enabled;
     private final Map<String,State> states=new ConcurrentHashMap<>();
-    private static final class State {
+    // A process may have been stopped for imports or re-attribution. Do not serve a
+    // pre-start generation until a new worker has published one from current orders.
+    private final long processStart=System.currentTimeMillis();
+    private final class State {
         volatile boolean ready;
-        volatile long requested, invalidated;
+        volatile long requested, invalidated=processStart;
     }
     private State state() { return states.computeIfAbsent(SiteWorkspaceContext.current(), k -> new State()); }
 
@@ -58,7 +61,7 @@ public class MarketingRollupServiceImpl implements MarketingRollupService {
     public void refresh() {
         if (!enabled || DemoDataSourceContext.isDemo()) return;
         State state=state();
-        long now=System.currentTimeMillis();
+        long now=Math.max(System.currentTimeMillis(),state.invalidated+1);
         if (state.ready && now-state.requested>30*60_000L) return;
         try {
             if (!state.ready) prepare(state);

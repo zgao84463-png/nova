@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
     "app.traffic.delivery-enabled=false","app.marketing.rollups.start-ms=3600000"})
 class MarketingRollupIntegrationTest {
     @Autowired MarketingRollupService rollups;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Autowired MarketingAnalyticsService reports;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper json;
@@ -99,6 +100,16 @@ class MarketingRollupIntegrationTest {
         assertEquals(599,admin.period);
         assertEquals(210,admin.allActive);
         assertEquals(210,rollups.history(today.minusDays(4),today,"USD",owner,false).period);
+    }
+    @Test void coldStartReconcilesHistoricalImportsEvenIfPreviousGenerationIsFresh() {
+        order(701,"USD",start.minusDays(1),"INITIAL","stripe",true);
+        MarketingRollupService next = new com.shortdrama.service.impl.MarketingRollupServiceImpl(jdbc,transactionManager,true);
+        assertNull(next.history(today.minusDays(3),today,"USD",owner,true));
+        next.refresh();
+        MarketingRollupService.History h=next.history(today.minusDays(3),today,"USD",owner,true);
+        assertNotNull(h);
+        assertEquals(911,h.allActive);
+        assertEquals(1300,h.period);
     }
     @Test void lateHistoryIsAlwaysOnLiveRefreshAndExports() {
         Map<String,String> q=query(-3,0,"USD");
