@@ -6,6 +6,7 @@ import java.util.Map;
 public interface MarketingAnalyticsService {
     Map<String,Object> options(Long scope);
     Map<String,Object> report(Map<String,String> query, Long scope);
+    Map<String,Object> page(Map<String,String> query, Long scope, String session);
     Map<String,Object> roiSummary(Map<String,String> query, Long scope);
     String exportRoiSummary(Map<String,String> query, Long scope);
     Map<String,Object> saveSpend(Map<String,Object> value, Long scope);

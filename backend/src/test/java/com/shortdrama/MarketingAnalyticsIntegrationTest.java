@@ -40,6 +40,32 @@ class MarketingAnalyticsIntegrationTest {
     Map<String,String> q(){Map<String,String> q=new HashMap<>();q.put("from",day.toString());q.put("to",day.toString());q.put("operatorId",String.valueOf(a));q.put("dimension","OPERATOR");return q;}
     JsonNode report(Long scope) throws Exception{return json.valueToTree(service.report(q(),scope));}
     @BeforeEach void setup(){marker="roi"+uuid();a=operator("a");b=operator("b");account="same-"+uuid();drama=TestCatalogFixture.create(catalog,jdbc,uuid(),"ROI drama");other=TestCatalogFixture.create(catalog,jdbc,uuid(),"Foreign drama");linkA=link(a,drama);linkB=link(b,other);user=customer(linkA,AdminTime.utcStart(day).plusMinutes(1));foreign=customer(linkB,AdminTime.utcStart(day).plusMinutes(1));owner=new MockHttpSession();access.login(marker+"a","test-only-password",owner);admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);}
+    @Test void pagesShareOneScopedSnapshotUntilExplicitRefreshOrMutation() throws Exception {
+        Map<String,String> query=q();
+        query.remove("operatorId");query.put("size","1");
+        String session=admin.getId();
+        JsonNode one=json.valueToTree(service.page(query,null,session));
+        assertTrue(one.path("total").asInt()>=2);
+        String snapshot=one.path("snapshot").asText();
+        assertFalse(snapshot.isEmpty());
+        query.put("page","2");query.put("snapshot",snapshot);
+        JsonNode two=json.valueToTree(service.page(query,null,session));
+        assertEquals(snapshot,two.path("snapshot").asText());
+        assertEquals(one.get("summary"),two.get("summary"));
+        assertNotEquals(one.at("/items/0/operatorId"),two.at("/items/0/operatorId"));
+        assertNotEquals(snapshot,service.page(query,null,"other").get("snapshot"));
+        assertNotEquals(snapshot,service.page(query,a,session).get("snapshot"));
+        query.put("currency","CAD");
+        assertNotEquals(snapshot,service.page(query,null,session).get("snapshot"));
+        query.remove("currency");
+        query.remove("snapshot");
+        assertNotEquals(snapshot,service.page(query,null,session).get("snapshot"));
+        query.put("snapshot",snapshot);
+        mvc.perform(post("/api/admin/marketing/spend").session(admin).with(csrf())
+           .contentType("application/json").content(json.writeValueAsString(spend(a,"ACCOUNT","12"))))
+           .andExpect(status().isOk());
+        assertNotEquals(snapshot,service.page(query,null,session).get("snapshot"));
+    }
     @Test void guestCheckoutCorrectsExistingCohortsAndNewCapturesWithoutMovingAttribution() throws Exception {
         jdbc.update("UPDATE nova_user SET account_kind='GUEST',created_at=FROM_UNIXTIME(?) WHERE subject=?",AdminTime.epochStart(day.minusDays(2)),user);
         jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",day.minusDays(2),user);

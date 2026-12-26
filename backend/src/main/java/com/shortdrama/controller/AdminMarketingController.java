@@ -26,7 +26,7 @@ public class AdminMarketingController {
         long owner=operators.requireOperator(session);MarketingMetricAccess.check(query);return owner;
     }
     @GetMapping("/options") public R options(HttpSession s){return R.data(analytics.options(scope(s,Collections.emptyMap())));}
-    @GetMapping("/report") public R report(@RequestParam Map<String,String> q,HttpSession s){return R.data(analytics.report(q,scope(s,q)));}
+    @GetMapping("/report") public R report(@RequestParam Map<String,String> q,HttpSession s){return R.data(analytics.page(q,scope(s,q),s.getId()));}
     @GetMapping("/roi-summary") public R roiSummary(@RequestParam Map<String,String> q,HttpSession s){return R.data(analytics.roiSummary(q,scope(s,q)));}
     @GetMapping("/roi-summary/export") public ResponseEntity<String> exportRoiSummary(@RequestParam Map<String,String> q,HttpSession s){
         return ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv;charset=UTF-8")).header("Content-Disposition","attachment; filename=roi-summary.csv").body(analytics.exportRoiSummary(q,scope(s,q)));
