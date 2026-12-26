@@ -7,7 +7,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  * NOVA 短剧服务的启动入口。
  * 启动 Spring Boot，并扫描当前包及子包中的控制器、业务服务和配置。
  */
-@SpringBootApplication
+@SpringBootApplication(exclude = org.springframework.boot.autoconfigure.session.SessionAutoConfiguration.class)
 public class ShortDramaApplication {
     /**
      * 启动内嵌 Web 容器。
