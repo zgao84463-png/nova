@@ -17,12 +17,15 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 结构化日志持久化与分页搜索；异步入库失败时落盘，业务异常不会被日志故障覆盖。 */
 @Service("systemLogService")
 @DependsOn("databaseSchemaInitializer")
 public class SystemLogServiceImpl implements SystemLogService {
     private final JdbcTemplate jdbc;
+    private final SystemQueryPages pages = new SystemQueryPages();
     private final ObjectMapper json;
     private final boolean enabled;
     private final Path root;
@@ -100,31 +103,91 @@ public class SystemLogServiceImpl implements SystemLogService {
         files.clear();rows.clear();
     }
     @Override
-    public Map<String,Object> search(Map<String,String> values){
-        TrafficAnalyticsService.Filter f=new TrafficAnalyticsService.Filter(values);StringBuilder where=new StringBuilder(" WHERE created_at>=? AND created_at<?");List<Object> args=new ArrayList<>(Arrays.asList(AdminTime.utcStart(f.from),AdminTime.utcStart(f.to.plusDays(1))));
-        for(String k:Arrays.asList("level","category","trace_id","module","path"))if(!f.get(k).isEmpty()){where.append(" AND ").append(k).append("=?");args.add(f.get(k));}
-        if(!f.get("q").isEmpty()){where.append(" AND (message LIKE ? OR reason LIKE ? OR exception_class LIKE ? OR trace_id LIKE ? OR module LIKE ? OR path LIKE ?)");for(int i=0;i<6;i++)args.add("%"+f.get("q")+"%");}
-        List<Map<String,Object>> levels = jdbc.queryForList(
-            "SELECT level,COUNT(*) AS total FROM nova_system_log" + where + " GROUP BY level", args.toArray());
-        long total = levels.stream().mapToLong(level -> ((Number) level.get("total")).longValue()).sum();
-        int current = Pagination.current(f.page, f.size, total);
-        Map<String,Object> out = new LinkedHashMap<>();
-        out.put("total", total);
-        out.put("page", current);
-        out.put("size", f.size);
-        out.put("levels", levels);
-
-        // Sort the matching keys before reading the full rows on the requested page.
-        String pageSql = "SELECT logs.id,logs.created_at,logs.level,logs.category,logs.module,logs.trace_id,"
-            + "logs.method,logs.path,logs.status,logs.duration_ms,logs.actor,logs.message,logs.exception_class,logs.reason"
-            + " FROM (SELECT id,created_at FROM nova_system_log" + where
-            + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?) page_keys"
-            + " JOIN nova_system_log logs ON logs.id=page_keys.id ORDER BY page_keys.created_at DESC,page_keys.id DESC";
-        args.add(f.size);
-        args.add((current - 1) * f.size);
-        out.put("items", AdminTime.utcRows(jdbc.queryForList(pageSql, args.toArray()), "created_at"));
-        return out;
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String,Object> search(Map<String,String> values) {
+        return search(values, null);
     }
+
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String,Object> search(Map<String,String> values, String session) {
+        TrafficAnalyticsService.Filter f = new TrafficAnalyticsService.Filter(values);
+        StringBuilder where = new StringBuilder(" WHERE created_at>=? AND created_at<?");
+        List<Object> args = new ArrayList<>(Arrays.asList(AdminTime.utcStart(f.from), AdminTime.utcStart(f.to.plusDays(1))));
+        for (String field : Arrays.asList("category", "trace_id", "module", "path")) {
+            if (!f.get(field).isEmpty()) {
+                where.append(" AND ").append(field).append("=?");
+                args.add(f.get(field));
+            }
+        }
+        String http = f.get("http");
+        if (!http.isEmpty()) {
+            if (!http.matches("[2345]xx")) throw invalidFilter();
+            int min = (http.charAt(0) - '0') * 100;
+            where.append(" AND status>=? AND status<?");
+            Collections.addAll(args, min, min + 100);
+        }
+        if (!f.get("min_ms").isEmpty()) {
+            if (!f.get("min_ms").matches("[1-9][0-9]{0,7}")) throw invalidFilter();
+            where.append(" AND duration_ms>=?");
+            args.add(Integer.parseInt(f.get("min_ms")));
+        }
+        if (!f.get("q").isEmpty()) {
+            String term = "%" + f.get("q").replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+            StringJoiner keywords = new StringJoiner(" OR ", " AND (", ")");
+            for (String column : Arrays.asList("message","reason","exception_class","trace_id","module","path")) {
+                keywords.add(column + " LIKE ? ESCAPE '!'");
+                args.add(term);
+            }
+            where.append(keywords);
+        }
+        // Keep counts for peer levels so the filters remain meaningful when one is selected.
+        String countWhere = where.toString();
+        Object[] countParams = args.toArray();
+        String level = f.get("level").toUpperCase(Locale.ROOT);
+        if (!level.isEmpty()) {
+            where.append(" AND level=?");
+            args.add(level);
+        }
+        return pages.query(session, f.get("snapshot"), f.page, f.size, where.toString(), args,
+                () -> counts(countWhere, countParams, level), this::pageRows);
+    }
+
+    private SystemQueryPages.Counts counts(String where, Object[] args, String level) {
+        List<Map<String,Object>> groups = jdbc.queryForList(
+                "SELECT level,COUNT(*) AS total FROM nova_system_log" + where + " GROUP BY level", args);
+        Map<String,Long> facets = new LinkedHashMap<>();
+        List<Map<String,Object>> selected = new ArrayList<>();
+        long total = 0;
+        for (Map<String,Object> group : groups) {
+            String name = String.valueOf(group.get("level"));
+            long n = ((Number)group.get("total")).longValue();
+            facets.put(name, n);
+            if (level.isEmpty() || level.equalsIgnoreCase(name)) {
+                selected.add(group);
+                total += n;
+            }
+        }
+        Map<String,Object> metadata = new LinkedHashMap<>();
+        metadata.put("levelCounts", facets);
+        metadata.put("levels", selected);
+        return new SystemQueryPages.Counts(total, metadata);
+    }
+
+    private List<Map<String,Object>> pageRows(String where, Object[] args) {
+        // Sort the matching keys before reading the full rows on the requested page.
+        String sql = "SELECT logs.id,logs.created_at,logs.level,logs.category,logs.module,logs.trace_id,"
+                + "logs.method,logs.path,logs.status,logs.duration_ms,logs.actor,logs.message,logs.exception_class,logs.reason"
+                + " FROM (SELECT id,created_at FROM nova_system_log" + where
+                + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?) page_keys"
+                + " JOIN nova_system_log logs ON logs.id=page_keys.id ORDER BY page_keys.created_at DESC,page_keys.id DESC";
+        return jdbc.queryForList(sql, args);
+    }
+
+    private static org.springframework.web.server.ResponseStatusException invalidFilter() {
+        return new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "状态码或耗时筛选条件无效");
+    }
+
     @Override
     public Map<String,Object> detail(String id){List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM nova_system_log WHERE id=?",id);if(rows.isEmpty())throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND,"日志不存在或已归档，请查看 R2 归档列表");AdminTime.utcRows(rows,"created_at");return rows.get(0);}
     @Override

@@ -18,4 +18,9 @@ public interface BotTrafficService {
     Map<String, Object> summary(Map<String, String> filters);
 
     Map<String, Object> search(Map<String, String> filters);
+
+    /** Authenticated, session-scoped pagination. Non-HTTP callers retain the live search contract. */
+    default Map<String,Object> search(Map<String,String> values, String session) {
+        return search(values);
+    }
 }

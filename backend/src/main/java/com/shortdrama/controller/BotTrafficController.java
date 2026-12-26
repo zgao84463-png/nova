@@ -14,5 +14,5 @@ public class BotTrafficController {
     private final BotTrafficService bots;private final AdminAccessService access;
     public BotTrafficController(BotTrafficService bots,AdminAccessService access){this.bots=bots;this.access=access;}
     @GetMapping("/summary") public R summary(HttpSession session,@RequestParam Map<String,String> filters){access.requireAdmin(session);return R.data(bots.summary(filters));}
-    @GetMapping public R list(HttpSession session,@RequestParam Map<String,String> filters){access.requireAdmin(session);return R.data(bots.search(filters));}
+    @GetMapping public R list(HttpSession session,@RequestParam Map<String,String> filters){access.requireAdmin(session);return R.data(bots.search(filters,session.getId()));}
 }

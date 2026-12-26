@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.*;
 public class AdminLogController {
     private final AdminAccessService access;private final SystemLogService logs;private final LogMaintenanceService maintenance;
     public AdminLogController(AdminAccessService access,SystemLogService logs,LogMaintenanceService maintenance){this.access=access;this.logs=logs;this.maintenance=maintenance;}
-    @GetMapping public R list(HttpSession s,@RequestParam Map<String,String> values){access.requireAdmin(s);return R.data(logs.search(values));}
+    @GetMapping public R list(HttpSession s,@RequestParam Map<String,String> values){access.requireAdmin(s);return R.data(logs.search(values,s.getId()));}
     @GetMapping("/status") public R status(HttpSession s){access.requireAdmin(s);return R.data(maintenance.status());}
     @GetMapping("/detail/{id}") public R detail(HttpSession s,@PathVariable String id){access.requireAdmin(s);return R.data(logs.detail(id));}
     @PostMapping("/maintenance") public R maintenance(HttpSession s){access.requireAdmin(s);maintenance.start();return R.ok();}

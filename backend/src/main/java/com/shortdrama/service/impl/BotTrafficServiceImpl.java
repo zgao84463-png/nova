@@ -15,6 +15,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
@@ -23,6 +25,7 @@ public class BotTrafficServiceImpl implements BotTrafficService {
     static final List<String> KINDS = Arrays.asList("AI_AGENT", "CRAWLER_FAKE", "CRAWLER_VERIFIED", "CRAWLER_UNVERIFIED");
     private static final String INSERT = "INSERT INTO nova_bot_traffic(created_at,action,kind,status,ip,country,method,host,path,ua) VALUES (?,?,?,?,?,?,?,?,?,?)";
     private final JdbcTemplate jdbc;
+    private final SystemQueryPages pages = new SystemQueryPages();
     private final int retentionDays;
     private final java.util.concurrent.ConcurrentMap<String,BlockingQueue<Object[]>> queues=new java.util.concurrent.ConcurrentHashMap<>();
     private final int capacity;
@@ -98,7 +101,7 @@ public class BotTrafficServiceImpl implements BotTrafficService {
             to = LocalDate.parse(f.getOrDefault("to", AdminTime.today().toString()));
             from = LocalDate.parse(f.getOrDefault("from", to.minusDays(defaultDays - 1).toString()));
         } catch (Exception e) { throw bad(); }
-        if (to.isBefore(from) || from.plusDays(366).isBefore(to)) throw bad();
+        if (to.isBefore(from) || to.toEpochDay() - from.toEpochDay() > 365) throw bad();
         return new LocalDate[]{from, to};
     }
     private static ResponseStatusException bad() { return new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid bot traffic query."); }
@@ -110,72 +113,143 @@ public class BotTrafficServiceImpl implements BotTrafficService {
         return m;
     }
 
-    private Map<String, Object> counts(LocalDate from, LocalDate to) {
-        Map<String, Object> m = zero();
-        for (Map<String, Object> r : jdbc.queryForList("SELECT kind,action,COUNT(*) c FROM nova_bot_traffic WHERE created_at>=? AND created_at<? GROUP BY kind,action",
-                AdminTime.utcStart(from), AdminTime.utcStart(to.plusDays(1)))) {
-            long c = ((Number) r.get("c")).longValue();
-            String kind = String.valueOf(r.get("kind"));
-            if (m.containsKey(kind)) m.put(kind, (Long) m.get(kind) + c);
-            String action = "BLOCKED".equals(r.get("action")) ? "blocked" : "allowed";
-            m.put(action, (Long) m.get(action) + c); m.put("total", (Long) m.get("total") + c);
-        }
-        return m;
+    private static void add(Map<String,Object> counts, String kind, String action, long n) {
+        if (KINDS.contains(kind)) counts.put(kind, (Long)counts.get(kind) + n);
+        String bucket = "BLOCKED".equals(action) ? "blocked" : "allowed";
+        counts.put(bucket, (Long)counts.get(bucket) + n);
+        counts.put("total", (Long)counts.get("total") + n);
     }
 
-    @Override public Map<String, Object> summary(Map<String, String> f) {
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String,Object> summary(Map<String,String> f) {
         LocalDate[] r = range(f, 30);
         LocalDate today = AdminTime.today();
-        Object start = AdminTime.utcStart(r[0]), end = AdminTime.utcStart(r[1].plusDays(1));
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("today", counts(today, today));
-        out.put("last7", counts(today.minusDays(6), today));
-        out.put("last30", counts(today.minusDays(29), today));
-        out.put("range", counts(r[0], r[1]));
-        Map<String, Map<String, Object>> days = new LinkedHashMap<>();
-        for (LocalDate d = r[0]; !d.isAfter(r[1]); d = d.plusDays(1)) {
-            Map<String, Object> row = zero(); row.put("day", d.toString()); if (d.isAfter(today)) row.put("future", true); days.put(d.toString(), row);
+        LocalDate week = today.minusDays(6), month = today.minusDays(29);
+        LocalDateTime start = AdminTime.utcStart(r[0]), end = AdminTime.utcStart(r[1].plusDays(1));
+        LocalDateTime recent = AdminTime.utcStart(month), tomorrow = AdminTime.utcStart(today.plusDays(1));
+        Map<String,Object> current = zero(), last7 = zero(), last30 = zero(), selected = zero();
+        Map<LocalDate,Map<String,Object>> days = new LinkedHashMap<>();
+        for (LocalDate day = r[0]; !day.isAfter(r[1]); day = day.plusDays(1)) {
+            Map<String,Object> row = zero();
+            row.put("day", day.toString());
+            if (day.isAfter(today)) row.put("future", true);
+            days.put(day, row);
         }
-        for (Map<String, Object> x : jdbc.queryForList("SELECT " + AdminTime.sqlDay("created_at") + " d,kind,action,COUNT(*) c FROM nova_bot_traffic WHERE created_at>=? AND created_at<? GROUP BY d,kind,action", start, end)) {
-            Map<String, Object> row = days.get(String.valueOf(x.get("d")));
-            if (row == null) continue;
-            long c = ((Number) x.get("c")).longValue();
-            String kind = String.valueOf(x.get("kind")), action = "BLOCKED".equals(x.get("action")) ? "blocked" : "allowed";
-            if (row.containsKey(kind)) row.put(kind, (Long) row.get(kind) + c);
-            row.put(action, (Long) row.get(action) + c); row.put("total", (Long) row.get("total") + c);
+
+        // One aggregation for all four cards and the chart. Do not read the gap
+        // when the selected period is disjoint from the latest thirty days.
+        String window = "(created_at>=? AND created_at<?)";
+        Object[] bounds;
+        if (end.isBefore(recent) || start.isAfter(tomorrow)) {
+            window += " OR " + window;
+            bounds = new Object[]{start, end, recent, tomorrow};
+        } else {
+            bounds = new Object[]{start.isBefore(recent) ? start : recent, end.isAfter(tomorrow) ? end : tomorrow};
         }
+        String grouped = "SELECT " + AdminTime.sqlDay("created_at") + " d,kind,action,COUNT(*) c,MAX(id) last_id"
+                + " FROM nova_bot_traffic WHERE " + window + " GROUP BY d,kind,action";
+        long through = 0;
+        for (Map<String,Object> row : jdbc.queryForList(grouped, bounds)) {
+            LocalDate day = LocalDate.parse(row.get("d").toString());
+            String kind = String.valueOf(row.get("kind")), action = String.valueOf(row.get("action"));
+            long n = ((Number)row.get("c")).longValue();
+            if (days.containsKey(day)) {
+                add(days.get(day), kind, action, n);
+                add(selected, kind, action, n);
+                through = Math.max(through, ((Number)row.get("last_id")).longValue());
+            }
+            if (day.isBefore(month) || day.isAfter(today)) continue;
+            add(last30, kind, action, n);
+            if (!day.isBefore(week)) add(last7, kind, action, n);
+            if (day.equals(today)) add(current, kind, action, n);
+        }
+
+        Map<String,Object> out = new LinkedHashMap<>();
+        out.put("today", current);
+        out.put("last7", last7);
+        out.put("last30", last30);
+        out.put("range", selected);
         out.put("trend", new ArrayList<>(days.values()));
-        String top = " COUNT(*) total,SUM(action='BLOCKED') blocked,SUM(action='ALLOWED') allowed,MAX(created_at) last_at FROM nova_bot_traffic WHERE created_at>=? AND created_at<? GROUP BY ";
-        out.put("topIps", AdminTime.utcRows(jdbc.queryForList("SELECT ip,MAX(country) country," + top + "ip ORDER BY total DESC,ip LIMIT 10", start, end), "last_at"));
-        out.put("topUas", AdminTime.utcRows(jdbc.queryForList("SELECT ua," + top + "ua ORDER BY total DESC,ua LIMIT 10", start, end), "last_at"));
-        out.put("topPaths", AdminTime.utcRows(jdbc.queryForList("SELECT path," + top + "path ORDER BY total DESC,path LIMIT 10", start, end), "last_at"));
-        out.put("from", r[0].toString()); out.put("to", r[1].toString());
-        out.put("retentionDays", retentionDays); out.put("pending", queue().size()); out.put("dropped", counters()[0].get()); out.put("writeFailures", counters()[1].get());
+        // Preserve BIGINT precision in the browser. Detail drilldowns can exclude
+        // records inserted after the overview without freezing manual searches.
+        out.put("throughId", Long.toString(through));
+        boolean empty = through == 0;
+        out.put("topIps", empty ? Collections.emptyList() : rank("ip,MAX(country) country", "ip", start, end));
+        out.put("topUas", empty ? Collections.emptyList() : rank("MIN(ua) ua", "CAST(ua AS BINARY)", start, end));
+        out.put("topPaths", empty ? Collections.emptyList() : rank("MIN(path) path", "CAST(path AS BINARY)", start, end));
+        out.put("from", r[0].toString());
+        out.put("to", r[1].toString());
+        out.put("retentionDays", retentionDays);
+        out.put("pending", queue().size());
+        out.put("dropped", counters()[0].get());
+        out.put("writeFailures", counters()[1].get());
         return out;
     }
 
-    @Override public Map<String, Object> search(Map<String, String> f) {
+    // Both SQL fragments are fixed at the three call sites above. Paths and UAs
+    // use byte equality on both sides of a ranking-to-detail lookup.
+    private List<Map<String,Object>> rank(String columns, String group, LocalDateTime from, LocalDateTime until) {
+        String sql = "SELECT " + columns + ", COUNT(*) total, SUM(action='BLOCKED') blocked,"
+                + " SUM(action='ALLOWED') allowed, MAX(created_at) last_at FROM nova_bot_traffic"
+                + " WHERE created_at>=? AND created_at<? GROUP BY " + group
+                + " ORDER BY total DESC," + group + " LIMIT 10";
+        return AdminTime.utcRows(jdbc.queryForList(sql, from, until), "last_at");
+    }
+
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String,Object> search(Map<String,String> f) { return search(f, null); }
+
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String,Object> search(Map<String,String> f, String session) {
         LocalDate[] r = range(f, 1);
         int page, size;
-        try { page = Integer.parseInt(f.getOrDefault("page", "1")); size = Integer.parseInt(f.getOrDefault("size", "20")); } catch (Exception e) { throw bad(); }
-        if (page < 1 || page > 100000 || size < 1 || size > 100) throw bad();
+        try {
+            page = Integer.parseInt(f.getOrDefault("page", "1"));
+            size = Integer.parseInt(f.getOrDefault("size", "20"));
+        } catch (NumberFormatException e) { throw bad(); }
         StringBuilder where = new StringBuilder(" WHERE created_at>=? AND created_at<?");
         List<Object> args = new ArrayList<>(Arrays.asList(AdminTime.utcStart(r[0]), AdminTime.utcStart(r[1].plusDays(1))));
-        String kind = f.getOrDefault("kind", "").trim(), ip = f.getOrDefault("ip", "").trim(), q = f.getOrDefault("q", "").trim(), path = f.getOrDefault("path", "").trim();
-        if (ip.length() > 64 || q.length() > 200 || path.length() > 200) throw bad();
-        if ("BLOCKED".equals(kind) || "ALLOWED".equals(kind)) { where.append(" AND action=?"); args.add(kind); }
-        else if (KINDS.contains(kind)) { where.append(" AND kind=?"); args.add(kind); }
-        else if (!kind.isEmpty()) throw bad();
-        if (!ip.isEmpty()) { where.append(" AND ip LIKE ? ESCAPE '!'"); args.add(like(ip) + "%"); }
-        if (!q.isEmpty()) { where.append(" AND ua LIKE ? ESCAPE '!'"); args.add("%" + like(q) + "%"); }
-        if (!path.isEmpty()) { where.append(" AND path LIKE ? ESCAPE '!'"); args.add(like(path) + "%"); }
-        long total = jdbc.queryForObject("SELECT COUNT(*) FROM nova_bot_traffic" + where, Long.class, args.toArray());
-        page = Math.min(page, Math.max(1, (int) ((total + size - 1) / size)));
-        args.add(size); args.add((page - 1) * size);
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id,created_at,action,kind,status,ip,country,method,host,path,ua FROM nova_bot_traffic" + where + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", args.toArray());
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("items", AdminTime.utcRows(rows, "created_at")); out.put("total", total); out.put("page", page); out.put("size", size);
-        return out;
+        String kind = f.getOrDefault("kind", "").trim();
+        if ("BLOCKED".equals(kind) || "ALLOWED".equals(kind)) {
+            where.append(" AND action=?");
+            args.add(kind);
+        } else if (KINDS.contains(kind)) {
+            where.append(" AND kind=?");
+            args.add(kind);
+        } else if (!kind.isEmpty()) throw bad();
+
+        String exact = f.getOrDefault("exact", "");
+        if (!Arrays.asList("", "ip", "path", "q").contains(exact)) throw bad();
+        for (String key : Arrays.asList("ip", "path", "q")) {
+            String value = f.getOrDefault(key, "");
+            boolean precise = key.equals(exact);
+            if (!precise) value = value.trim();
+            int max = key.equals("ip") ? 64 : precise ? 512 : 200;
+            if (value.length() > max || (precise && value.isEmpty())) throw bad();
+            if (value.isEmpty()) continue;
+            String column = key.equals("q") ? "ua" : key;
+            if (precise) {
+                where.append(key.equals("ip") ? " AND ip=?" : " AND CAST(" + column + " AS BINARY)=CAST(? AS BINARY)");
+                args.add(value);
+            } else {
+                where.append(" AND ").append(column).append(" LIKE ? ESCAPE '!'");
+                args.add((key.equals("q") ? "%" : "") + like(value) + "%");
+            }
+        }
+        String through = f.getOrDefault("throughId", "");
+        if (!through.isEmpty()) {
+            if (!through.matches("[0-9]{1,19}")) throw bad();
+            try { args.add(Long.parseLong(through)); }
+            catch (NumberFormatException e) { throw bad(); }
+            where.append(" AND id<=?");
+        }
+        return pages.query(session, f.get("snapshot"), page, size, where.toString(), args,
+                () -> new SystemQueryPages.Counts(jdbc.queryForObject("SELECT COUNT(*) FROM nova_bot_traffic" + where, Long.class, args.toArray())),
+                (clause, params) -> jdbc.queryForList("SELECT id,created_at,action,kind,status,ip,country,method,host,path,ua"
+                        + " FROM nova_bot_traffic" + clause + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", params));
     }
 
     private static String like(String value) { return value.replace("!", "!!").replace("%", "!%").replace("_", "!_"); }

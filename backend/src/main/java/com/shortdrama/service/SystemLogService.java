@@ -27,6 +27,11 @@ public interface SystemLogService {
 
     Map<String, Object> search(Map<String, String> values);
 
+    /** Authenticated, session-scoped pagination. Non-HTTP callers retain the live search contract. */
+    default Map<String,Object> search(Map<String,String> values, String session) {
+        return search(values);
+    }
+
     Map<String, Object> detail(String id);
 
     int queued();

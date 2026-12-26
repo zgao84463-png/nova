@@ -35,6 +35,49 @@ class SiteWorkspaceIntegrationTest {
  @Autowired JdbcTemplate jdbc;@Autowired MockMvc mvc;@Autowired BillingService billing;@Autowired SiteBillingService plans;
  @Autowired StripeProperties stripeConfig;@Autowired SiteWebhookService webhooks;@Autowired R2StorageService storage;
  @Autowired PlaybackQualityService quality;
+ @Autowired SystemLogService systemLogs;
+ @Test void systemPageBookmarksNeverCrossTheSelectedSite() {
+  String marker="/test-system-scope/"+TrafficValues.uuid();
+  Map<String,String> q=new HashMap<>();
+  q.put("from",AdminTime.today().toString());
+  q.put("to",AdminTime.today().toString());
+  q.put("path",marker);
+  q.put("size","1");
+  String session=TrafficValues.uuid();
+  try {
+   for(String site:Arrays.asList(NOVA,GLOWS)) scoped(site,()->{
+    for(int i=0;i<(NOVA.equals(site)?3:2);i++) {
+     jdbc.update("INSERT INTO nova_bot_traffic(created_at,action,kind,ip,path) VALUES(?,?,?,?,?)",
+             TrafficValues.now(),"BLOCKED","AI_AGENT","192.0.2.9",marker);
+     jdbc.update("INSERT INTO nova_system_log(id,created_at,level,category,module,trace_id,method,path,status,duration_ms,actor,message,exception_class,reason,stack) "+
+             "VALUES(?,?,'INFO','ACCESS','HTTP','','GET',?,200,12,'ADMIN',?,'','','')",
+             TrafficValues.uuid(),TrafficValues.now(),marker,site);
+    }
+   });
+   scoped(NOVA,()->{
+    String logToken=(String)systemLogs.search(q,session).get("snapshot");
+    String botToken=(String)bots.search(q,session).get("snapshot");
+    assertNotNull(logToken);
+    assertNotNull(botToken);
+    scoped(GLOWS,()->{
+     q.put("snapshot",logToken);
+     Map<String,Object> other=systemLogs.search(q,session);
+     assertEquals(2L,other.get("total"));
+     assertNotEquals(logToken,other.get("snapshot"));
+     assertTrue(other.get("items").toString().contains(GLOWS));
+     q.put("snapshot",botToken);
+     other=bots.search(q,session);
+     assertEquals(2L,other.get("total"));
+     assertNotEquals(botToken,other.get("snapshot"));
+    });
+   });
+  } finally {
+   for(String site:Arrays.asList(NOVA,GLOWS)) scoped(site,()->{
+    jdbc.update("DELETE FROM nova_bot_traffic WHERE path=?",marker);
+    jdbc.update("DELETE FROM nova_system_log WHERE path=?",marker);
+   });
+  }
+ }
  @Test void playbackQualityUsesIndependentVisitAndReportingScopes() throws Exception {
   Map<String,Object> link=new HashMap<>();
   link.put("id",7001921L);link.put("drama_id",886);link.put("operator_name","fixture");
