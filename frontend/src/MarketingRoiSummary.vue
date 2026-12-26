@@ -34,7 +34,19 @@ async function load(next = 1) {
     } }
   finally { if (current === version) loading.value = false }
 }
-watch(() => props.query, () => { data.value = null; void load() }, { immediate: true })
+// The main report may replace an expired snapshot while the user is reading a
+// different daily page. Its transport mode and sort do not change the daily filters.
+function sameSelection(next, previous) {
+  if (!previous) return false
+  return ['from','to','currency','dimension','operatorId','accountId','dramaId','resourceId','exactResource']
+    .every(key => String(next[key] ?? '') === String(previous[key] ?? ''))
+}
+watch(() => props.query, (next, previous) => {
+  const keepPage = props.daily && sameSelection(next, previous)
+  if (!keepPage) data.value = null
+  // load() clamps the requested page against the fresh result (including empty days).
+  void load(keepPage ? page.value : 1)
+}, { immediate: true })
 onUnmounted(() => { version++ })
 </script>
 

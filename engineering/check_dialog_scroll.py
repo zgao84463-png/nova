@@ -166,7 +166,17 @@ def test(browser, role="admin"):
                 messages.append("mutation " + p)
                 return r.abort()
             p = p.removeprefix("/api/admin/")
+            fresh_page = (
+                p == "marketing/report" and "snapshot" in q and len(modes) in (3, 4)
+            )
+            if fresh_page:
+                q.pop("hasDaily", None)
             data = respond(p, q, domain, role)
+            if fresh_page:
+                data["snapshot"] = "expired-" + str(len(modes))
+                if len(modes) == 4:
+                    data["roiDaily"]["items"] = data["roiDaily"]["items"][:5]
+                    data["roiDaily"]["total"] = 5
             return r.fulfill(json=dict(code=0, data=data))
         file = (build / site) / (
             "index.html" if p.startswith("/admin") or p == "/" else p[1:]
@@ -280,6 +290,22 @@ def test(browser, role="admin"):
     assert pg.locator(".roi-summary .admin-pagination input").input_value() == "2"
     assert abs(pg.evaluate("scrollY") - original_y) < 3
     assert modes == ["daily", "daily"]
+    # A one-minute snapshot may expire while reading details. Keep the other
+    # table's location when the server issues a fresh snapshot for the same query.
+    pager = pg.locator("#marketing-batches .admin-pagination")
+    pager.get_by_role("button", name="上一页").click()
+    pg.wait_for_function(
+        "document.querySelector('#marketing-batches .admin-pagination input').value==='1'"
+    )
+    assert (
+        pg.locator(".roi-summary .admin-pagination input").input_value() == "2"
+    ), "lost daily page after expiry"
+    pager.get_by_role("button", name="下一页").click()
+    pg.wait_for_function(
+        "document.querySelector('#marketing-batches .admin-pagination input').value==='2'"
+    )
+    assert pg.locator(".roi-summary .admin-pagination input").input_value() == "1"
+    assert pg.locator(".roi-summary tbody tr").count() == 5
     if role == "admin":
         fail_report.append(True)
         click("今天")
