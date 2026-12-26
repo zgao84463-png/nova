@@ -17,6 +17,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -31,8 +33,13 @@ public class StripeBillingServiceImpl implements StripeBillingService {
     /** The deployment timestamps delimit subscriptions using the fixed renewal clock. */
     @Value("${app.stripe.renewal-clock-start-epoch:0}") private long renewalClockStartEpoch;
     @Value("${app.stripe.renewal-clock-end-epoch:9223372036854775807}") private long renewalClockEndEpoch;
-    public StripeBillingServiceImpl(JdbcTemplate jdbc,StripeClient api,StripeProperties config,TrafficService traffic,ObjectMapper json,
-            @Value("${app.frontend-url}") String frontend){this.jdbc=jdbc;this.api=api;this.config=config;this.traffic=traffic;this.json=json;this.frontend=frontend;}
+    private final CheckoutGate checkoutGate=new CheckoutGate();
+    private final TransactionTemplate checkoutCommit;
+    public StripeBillingServiceImpl(PlatformTransactionManager tx,JdbcTemplate jdbc,StripeClient api,StripeProperties config,TrafficService traffic,ObjectMapper json,
+            @Value("${app.frontend-url}") String frontend){
+        checkoutCommit=new TransactionTemplate(tx);
+        checkoutCommit.setIsolationLevel(Isolation.READ_COMMITTED.value());
+        this.jdbc=jdbc;this.api=api;this.config=config;this.traffic=traffic;this.json=json;this.frontend=frontend;}
     private String env(){return com.shortdrama.config.DemoDataSourceContext.paymentEnvironment(config.isTest()?"test":"live");}
     private static String s(Map<String,Object> m,String k){Object v=m.get(k);return v==null?"":v.toString();}
     private static long n(Map<String,Object> m,String k){Object v=m.get(k);return v instanceof Number?((Number)v).longValue():0;}
@@ -60,18 +67,28 @@ public class StripeBillingServiceImpl implements StripeBillingService {
     }
     /** Serialize account mutations before order/invoice locks, including browser/webhook races. */
     private Map<String,Object> lock(Map<String,Object> order){jdbc.queryForMap("SELECT * FROM nova_wallet WHERE subject=? FOR UPDATE",order.get("subject"));return jdbc.queryForMap("SELECT * FROM nova_payment_order WHERE id=? FOR UPDATE",order.get("id"));}
-    // Missing checkout rows must not take REPEATABLE READ gap locks across different wallets.
-    // Wallet/order record locks still serialize retries and protect a single order's session.
-    @Override @Transactional(isolation=Isolation.READ_COMMITTED) public Map<String,Object> checkout(Map<String,Object> value){
-        try(com.shortdrama.service.StripeAccountService.Scope accountScope=config.orderScope(s(value,"id"),true)) {
-        require(available(),"Stripe checkout is not configured.");Map<String,Object> order=lock(original(s(value,"id")));
-        require("PENDING".equals(order.get("status")),"Order is no longer pending.");
-        String oid=s(order,"id"),subject=s(order,"subject");
-        // Wallet and order are already locked. At READ COMMITTED a normal lookup sees the
-        // last committed session without locking the insertion gap of a missing checkout.
-        // A caller that supplied an older snapshot still needs a current locking read.
-        boolean fresh=Integer.valueOf(Isolation.READ_COMMITTED.value()).equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel());
+    @Override public Map<String,Object> checkout(Map<String,Object> value){
+        // The HTTP checkout endpoint suspends transactions. Internal callers already
+        // in a transaction retain the original locking order and their rollback scope.
+        if(TransactionSynchronizationManager.isActualTransactionActive())return prepareCheckout(value,true);
+        return checkoutGate.run(s(value,"id"),()->prepareCheckout(value,false));
+    }
+
+    private void pending(Map<String,Object> order, String subject){
+        require(subject.equals(s(order,"subject"))&&config.mode().equals(s(order,"mode")),"Checkout owner changed.");
+        require("PENDING".equals(order.get("status"))&&time(order.get("expires_at")).isAfter(now()),"Order is no longer pending.");
+    }
+
+    private Map<String,Object> prepareCheckout(Map<String,Object> value,boolean joined){
+        String oid=s(value,"id"),subject=s(value,"subject");
+        try(StripeAccountService.Scope accountScope=config.orderScope(oid,true)) {
+        require(available(),"Stripe checkout is not configured.");
+        Map<String,Object> initial=original(oid);
+        Map<String,Object> order=joined?lock(initial):initial;
+        pending(order,subject);
+        boolean fresh=!joined||Integer.valueOf(Isolation.READ_COMMITTED.value()).equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel());
         List<Map<String,Object>> existing=jdbc.queryForList("SELECT * FROM nova_stripe_checkout WHERE order_id=? AND environment=?"+(fresh?"":" FOR UPDATE"),oid,env());
+        String expectedCustomer=existing.isEmpty()?"":s(existing.get(0),"customer_id");
         Map<String,Object> session;
         if(!existing.isEmpty())session=api.request("GET","/v1/checkout/sessions/"+s(existing.get(0),"session_id"),
                 Collections.singletonMap("expand[]","customer"),null);
@@ -80,8 +97,9 @@ public class StripeBillingServiceImpl implements StripeBillingService {
             String customer;
             if(customers.isEmpty()){
                 Map<String,Object> c=post("/v1/customers",form("metadata[origin]",config.getOrigin(),"metadata[account_ref]",hash(subject)),com.shortdrama.config.SiteWorkspaceContext.namespace("nova-customer-")+env()+"-"+hash(subject));environment(c);customer=s(c,"id");
-                config.accountCustomer(jdbc,subject,env(),customer);
+                require(!customer.isEmpty(),"Stripe customer is unavailable.");
             }else customer=customers.get(0);
+            expectedCustomer=customer;
             Map<String,String> f=form("ui_mode","custom","locale","en","mode","SUBSCRIPTION".equals(order.get("checkout_type"))?"subscription":"payment","customer",customer,
                 "client_reference_id",oid,"metadata[order_id]",oid,"metadata[origin]",config.getOrigin(),
                 "return_url",com.shortdrama.utils.FrontendOrigins.current(frontend).replaceAll("/$","")+"/?payment_order="+oid+"&payment_action=return",
@@ -106,10 +124,13 @@ public class StripeBillingServiceImpl implements StripeBillingService {
                 }
             }else {f.put("payment_intent_data[metadata][order_id]",oid);f.put("payment_intent_data[metadata][origin]",config.getOrigin());}
             session=createCheckoutSession(f,oid);environment(session);
-            jdbc.update("INSERT INTO nova_stripe_checkout(order_id,session_id,customer_id,environment,created_at) VALUES (?,?,?,?,?)",oid,s(session,"id"),customer,env(),now());
-            jdbc.update("UPDATE nova_payment_order SET expires_at=? WHERE id=?",date(n(session,"expires_at")),oid);
         }
-        environment(session);require("open".equals(session.get("status")),"Checkout is complete or expired. Check payment status before creating another order.");
+        environment(session);
+        require("open".equals(session.get("status")),"Checkout is complete or expired. Check payment status before creating another order.");
+        require(!s(session,"id").isEmpty()&&!expectedCustomer.isEmpty()&&expectedCustomer.equals(id(session.get("customer"))),
+            "Checkout customer mismatch.");
+        if(!existing.isEmpty())require(s(session,"id").equals(s(existing.get(0),"session_id")),"Checkout session mismatch.");
+        if(session.containsKey("client_reference_id"))require(oid.equals(s(session,"client_reference_id")),"Checkout order mismatch.");
         Map<String,Object> response=new LinkedHashMap<>();response.put("action","stripe_elements");response.put("clientSecret",sessionSecret(session));response.put("publishableKey",config.getPublishableKey());response.put("test",config.isTest());
         List<Map<String,Object>> profiles=jdbc.queryForList("SELECT email,account_kind FROM nova_user WHERE subject=?",subject);
         Map<String,Object> profile=profiles.isEmpty()?Collections.emptyMap():profiles.get(0);
@@ -129,10 +150,40 @@ public class StripeBillingServiceImpl implements StripeBillingService {
         }
         response.put("email",lockedEmail.isEmpty()?accountEmail:lockedEmail);
         response.put("emailLocked",!lockedEmail.isEmpty());
+        if(joined)commitCheckout(order,session,existing.isEmpty(),fresh);
+        else checkoutCommit.execute(status->{commitCheckout(order,session,existing.isEmpty(),true);return null;});
         return response;
     
         }
     }
+    // The normal checkout path holds wallet/order locks only during this local commit.
+    // Never expose a client secret before the payment mapping has been committed.
+    private void commitCheckout(Map<String,Object> initial,Map<String,Object> session,boolean creating,boolean fresh){
+        String oid=s(initial,"id"),subject=s(initial,"subject"),customer=id(session.get("customer"));
+        Map<String,Object> current=lock(initial);
+        pending(current,subject);
+        for(String field:Arrays.asList("product_id","price_minor","currency","checkout_type","kind","coins","bonus_coins",
+                "duration_hours","renewal_price_minor","billing_interval","interval_count","first_renewal_days","second_renewal_days"))
+            require(Objects.equals(initial.get(field),current.get(field)),"Checkout order changed.");
+        require(available(),"Stripe checkout is not configured.");
+        List<Map<String,Object>> linked=jdbc.queryForList("SELECT * FROM nova_stripe_checkout WHERE order_id=? AND environment=?"+
+            (fresh?"":" FOR UPDATE"),oid,env());
+        if(!linked.isEmpty()){
+            require(s(session,"id").equals(s(linked.get(0),"session_id"))&&customer.equals(s(linked.get(0),"customer_id")),
+                "A different checkout is already linked.");
+            return;
+        }
+        require(creating,"Checkout is no longer linked.");
+        List<String> customers=config.accountCustomers(jdbc,subject,env());
+        if(customers.isEmpty())config.accountCustomer(jdbc,subject,env(),customer);
+        else require(customer.equals(customers.get(0)),"Checkout customer changed.");
+        LocalDateTime expires=date(n(session,"expires_at"));
+        require(expires.isAfter(now()),"Checkout is no longer open.");
+        jdbc.update("INSERT INTO nova_stripe_checkout(order_id,session_id,customer_id,environment,created_at) VALUES (?,?,?,?,?)",
+            oid,s(session,"id"),customer,env(),now());
+        jdbc.update("UPDATE nova_payment_order SET expires_at=? WHERE id=?",expires,oid);
+    }
+
     private String updateCustomerEmail(String customerId,String email){
         require(!customerId.isEmpty(),"Stripe checkout customer is unavailable.");
         Map<String,Object> customer=post("/v1/customers/"+customerId,form("email",email),null);
@@ -339,7 +390,14 @@ public class StripeBillingServiceImpl implements StripeBillingService {
     }
     @Override @Transactional public void expire(Map<String,Object> order){
         try(com.shortdrama.service.StripeAccountService.Scope accountScope=config.orderScope(s(order,"id"),false)) {
-        List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM nova_stripe_checkout WHERE order_id=? AND environment=?",order.get("id"),env());if(rows.isEmpty())return;
+        List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM nova_stripe_checkout WHERE order_id=? AND environment=?",order.get("id"),env());
+        if(rows.isEmpty()){
+            // Serialize the no-session cancel with checkoutCommit. A concurrently
+            // linked session must be explicitly expired, never silently orphaned.
+            jdbc.queryForMap("SELECT id FROM nova_payment_order WHERE id=? FOR UPDATE",order.get("id"));
+            rows=jdbc.queryForList("SELECT * FROM nova_stripe_checkout WHERE order_id=? AND environment=? FOR UPDATE",order.get("id"),env());
+            if(rows.isEmpty())return;
+        }
         String path="/v1/checkout/sessions/"+s(rows.get(0),"session_id");Map<String,Object> session=get(path);environment(session);
         if("open".equals(session.get("status")))post(path+"/expire",Collections.emptyMap(),"nova-expire-"+order.get("id"));
         else require("expired".equals(session.get("status")),"Payment is being processed. Check payment status instead of cancelling.");

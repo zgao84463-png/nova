@@ -63,6 +63,48 @@ class StripeCheckoutConcurrencyIntegrationTest {
             jdbc.update("DELETE FROM nova_wallet WHERE subject=?",users.get(i));
         }
     }
+    @Test void cancellationCanFinishWhileProviderIsSlowAndLateReplyCannotReopenOrder() throws Exception{
+        CountDownLatch started=new CountDownLatch(1),resume=new CountDownLatch(1);
+        String order=orders.get(0),user=users.get(0);
+        doAnswer(call->{
+            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            started.countDown();
+            assertTrue(resume.await(10,TimeUnit.SECONDS));
+            return map("id","cs_delayed","livemode",false,"customer","cus_gap_test_0","status","open",
+                    "client_secret","test_session_secret_1234567890123456","expires_at",Instant.now().plusSeconds(3600).getEpochSecond());
+        }).when(api).request(eq("POST"),eq("/v1/checkout/sessions"),anyMap(),anyString());
+        Future<?> result=pool.submit(()->billing.checkout(user,order));
+        try{
+            assertTrue(started.await(5,TimeUnit.SECONDS));
+            pool.submit(()->{
+                billing.account(user);
+                billing.cancel(user,order);
+            }).get(4,TimeUnit.SECONDS);
+        }finally{resume.countDown();}
+        ExecutionException failed=assertThrows(ExecutionException.class,()->result.get(5,TimeUnit.SECONDS));
+        assertTrue(failed.getCause() instanceof org.springframework.web.server.ResponseStatusException);
+        assertEquals("CANCELLED",billing.order(user,order).get("status"));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_stripe_checkout WHERE order_id=?",Integer.class,order));
+    }
+
+    @Test void simultaneousBrowserClicksOnlyCreateOneProviderSession() throws Exception{
+        String order=orders.get(0),user=users.get(0);
+        CountDownLatch start=new CountDownLatch(1);
+        doAnswer(call->{
+            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            Map<String,Object> result=map("id","cs_reuse","livemode",false,"customer","cus_gap_test_0","status","open",
+                    "client_secret","test_session_secret_1234567890123456","expires_at",Instant.now().plusSeconds(3600).getEpochSecond());
+            sessions.put("cs_reuse",result);
+            return result;
+        }).when(api).request(eq("POST"),eq("/v1/checkout/sessions"),anyMap(),anyString());
+        Callable<Map<String,Object>> click=()->{start.await();return billing.checkout(user,order);};
+        Future<Map<String,Object>> a=pool.submit(click),b=pool.submit(click);
+        start.countDown();
+        assertEquals("stripe_elements",a.get(8,TimeUnit.SECONDS).get("action"));
+        assertEquals("stripe_elements",b.get(8,TimeUnit.SECONDS).get("action"));
+        verify(api,times(1)).request(eq("POST"),eq("/v1/checkout/sessions"),anyMap(),eq("nova-checkout-"+order));
+    }
+
     @RepeatedTest(10) void differentUsersCreateCheckoutsInTheSameIndexGapWithoutDeadlock() throws Exception{
         List<Future<Map<String,Object>>> results=new ArrayList<>();
         for(int i=0;i<2;i++){
