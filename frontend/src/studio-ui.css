@@ -164,7 +164,7 @@
 }
 
 /* Pin a single heading row only. Multi-level reports retain their own column layout. */
-.admin-shell .table-wrap:not(.studio-order-scroll):has(>table>thead>tr:only-child):has(>table>tbody>tr:nth-child(8)){
+.admin-shell .table-wrap:not(.studio-order-scroll,.studio-dialog *):has(>table>thead>tr:only-child):has(>table>tbody>tr:nth-child(8)){
   max-height:clamp(340px,68vh,930px);overflow:auto;scroll-padding-top:56px;isolation:isolate
 }
 .admin-shell .table-wrap:not(.studio-order-scroll)>table>thead>tr:only-child>th{

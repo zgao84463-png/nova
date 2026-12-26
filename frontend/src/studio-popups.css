@@ -174,7 +174,24 @@ body:has(.admin-shell) .image-library-dialog .image-library-choice:focus-visible
 .admin-shell .studio-dialog .table-wrap{max-width:100%;min-width:0}
 .admin-shell .studio-dialog-body .studio-pairs dd>button{vertical-align:middle}
 .admin-shell .studio-dialog .table-wrap th{position:sticky;top:0;z-index:1}
-.admin-shell .studio-dialog .table-wrap:not(:has(.episode-row)){max-height:53dvh}
+/* A dialog owns vertical scrolling unless its only grid can use the remaining space.
+   Short screens and multi-section details flow naturally, including long notes. */
+.admin-shell .studio-dialog-body :is(.report-scroll,.table-wrap,.traffic-payload,.spend-account-history ul),
+.admin-shell .studio-dialog.logs-detail :is(dd,pre){max-height:none;overscroll-behavior-y:auto}
+.admin-shell .studio-dialog .studio-table-viewport{min-width:0;max-width:100%;overflow:auto;scroll-padding-top:48px}
+:where(.admin-shell .studio-dialog) .studio-table-viewport thead th{position:sticky;top:0;background:var(--ui-wash);z-index:1}
+.admin-shell .studio-dialog .studio-table-viewport:focus-visible{outline:2px solid var(--indigo-8);outline-offset:2px}
+.admin-shell .studio-dialog-body>.admin-pagination{margin:0;padding-top:12px}
+@media(min-width:840px) and (min-height:550px),(min-width:350px) and (min-height:660px){
+ .admin-shell .studio-stable:not(:has(>.studio-dialog-error))>.studio-dialog-body:has(>.studio-table-viewport,>.table-wrap,>.batch-curve>.studio-table-viewport):not(:has(>[role=alert])){
+   display:flex;flex-direction:column;
+ }
+ .admin-shell .studio-stable>.studio-dialog-body>*,.admin-shell .studio-stable>.studio-dialog-body>.batch-curve>*{flex-shrink:0}
+ .admin-shell .studio-stable>.studio-dialog-body>:is(.studio-table-viewport,.table-wrap),
+ .admin-shell .studio-stable>.studio-dialog-body>.batch-curve>.studio-table-viewport{
+   flex:0 1 auto;min-height:0;overflow:auto;overscroll-behavior-y:contain
+ }
+}
 @media(max-width:640px),(max-height:540px){
  .admin-shell .studio-dialog .drama-edit-card .form-footer,.admin-shell .studio-dialog :is(.traffic-form-actions,.admin-billing-form-actions){bottom:-14px;padding-block:10px}
  .admin-shell .studio-dialog .drama-edit-card .form-footer>span{display:none}

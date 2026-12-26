@@ -256,7 +256,7 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
         <button v-if="resourceError" class="admin-secondary" @click="loadResource()">重试</button>
         <p v-if="resourceBusy && !resourcePage" class="studio-status" role="status">正在读取资源批次…</p>
         <template v-if="resourcePage">
-          <div class="marketing-table-scroll"><table>
+          <div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table>
             <thead><tr><th>批次日期</th><th>每日消耗</th><th>新增客户</th><th>当日充值</th><th>当日 ROI</th><th v-if="can('marketing.returns')">操作</th></tr></thead>
             <tbody><tr v-for="row in resourcePage.items" :key="row.day+'-'+row.operatorId+'-'+row.resourceId">
               <td>{{ row.day }}</td><td>{{ row.spendRecorded ? money(row.spendMinor) : '—' }}</td>
@@ -292,7 +292,7 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
             </div>
           </div>
           <MarketingChart v-if="!showDaily" :rows="curve.items" :field="curveMode" label="365 天批次回款曲线" :currency="curve.currency" color="var(--ui-teal,#0a9484)" />
-          <template v-else><div class="marketing-table-scroll"><table><thead><tr><th>天数</th><th>日期（UTC−7）</th><th>每日回款</th><th>累计回款</th></tr></thead><tbody><tr v-for="row in curve.items.slice((curvePage - 1) * 20, curvePage * 20)" :key="row.day"><td>第 {{ row.dayIndex }} 天</td><td>{{ row.day }}{{ row.future ? '（尚未发生）' : '' }}</td><td>{{ row.future ? '未到期' : money(row.revenueMinor) }}</td><td>{{ row.future ? '—' : money(row.cumulativeMinor) }}</td></tr></tbody></table></div><AdminPagination :page="curvePage" :size="20" :total="365" @update:page="curvePage = $event" /></template>
+          <template v-else><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>天数</th><th>日期（UTC−7）</th><th>每日回款</th><th>累计回款</th></tr></thead><tbody><tr v-for="row in curve.items.slice((curvePage - 1) * 20, curvePage * 20)" :key="row.day"><td>第 {{ row.dayIndex }} 天</td><td>{{ row.day }}{{ row.future ? '（尚未发生）' : '' }}</td><td>{{ row.future ? '未到期' : money(row.revenueMinor) }}</td><td>{{ row.future ? '—' : money(row.cumulativeMinor) }}</td></tr></tbody></table></div><AdminPagination :page="curvePage" :size="20" :total="365" @update:page="curvePage = $event" /></template>
         </section>
       </StudioDialog>
 
@@ -300,7 +300,7 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
         :subtitle="selectedBatch.label+' · '+selectedBatch.from+' · UTC−7'" size="full" stable :error="paymentError" @close="closePayments">
         <button v-if="paymentError" type="button" class="admin-secondary" @click="loadPayments(paymentPage)">重试</button>
         <p v-if="paymentBusy && !payments" class="studio-status" role="status">正在读取充值明细…</p>
-        <template v-if="payments"><div class="marketing-table-scroll"><table><thead><tr><th>订单</th><th>客户</th><th>金额</th><th>类型</th><th>到账时间（UTC−7）</th><th>广告账户</th></tr></thead><tbody><tr v-for="p in payments.items" :key="p.id"><td><button type="button" class="batch-order-link" aria-haspopup="dialog" @click="order=p">{{ p.id }}</button></td><td>{{ p.subject }}</td><td>{{ money(p.price_minor) }}</td><td>{{ p.charge_type === 'RENEWAL' ? '续费' : '首单 / 复购' }}</td><td>{{ adminDate(p.paid_at) }}</td><td>{{ p.account_id }}</td></tr><tr v-if="!payments.items.length"><td colspan="6" class="marketing-empty">该批次暂无真实支付</td></tr></tbody></table></div><AdminPagination :page="paymentPage" :size="20" :total="payments.total" :busy="paymentBusy" @update:page="loadPayments($event)" /></template>
+        <template v-if="payments"><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>订单</th><th>客户</th><th>金额</th><th>类型</th><th>到账时间（UTC−7）</th><th>广告账户</th></tr></thead><tbody><tr v-for="p in payments.items" :key="p.id"><td><button type="button" class="batch-order-link" aria-haspopup="dialog" @click="order=p">{{ p.id }}</button></td><td>{{ p.subject }}</td><td>{{ money(p.price_minor) }}</td><td>{{ p.charge_type === 'RENEWAL' ? '续费' : '首单 / 复购' }}</td><td>{{ adminDate(p.paid_at) }}</td><td>{{ p.account_id }}</td></tr><tr v-if="!payments.items.length"><td colspan="6" class="marketing-empty">该批次暂无真实支付</td></tr></tbody></table></div><AdminPagination :page="paymentPage" :size="20" :total="payments.total" :busy="paymentBusy" @update:page="loadPayments($event)" /></template>
         <AdminOrderDetail v-if="order" :order="order" :api="api" @close="order=null"/>
       </StudioDialog>
       <footer class="marketing-note marketing-footnote"><p>{{ data.note }}</p><p>{{ data.ledgerNote }} 未关联投流链接的订单计入未分配。新增客户按正式注册来源统计，先以游客结账的客户保留首次结账批次。正式注册人数和实际到账请查看「每日对账」。</p></footer>
@@ -421,6 +421,6 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
 .studio-dialog .rule-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .studio-dialog .batch-order-link{border:0;background:transparent;color:var(--ui-accent);padding:2px;text-decoration:underline;text-underline-offset:3px}
 .studio-dialog .batch-curve{min-width:0}
-.studio-dialog .batch-curve .marketing-table-scroll,.studio-dialog .marketing-table-scroll{max-height:50dvh;overscroll-behavior:contain}
+.studio-dialog .batch-curve:has(>.marketing-table-scroll){display:contents}
 @media(max-width:630px){.studio-dialog .rule-fields{grid-template-columns:1fr}}
 </style>

@@ -103,6 +103,9 @@ watch(rows,()=>{expanded.value='';if(scroller.value)scroller.value.scrollTo?.(0,
 .traffic-order-dialog form .od-submit{background:var(--indigo-9);color:white;border:none;padding-inline:20px}
 .traffic-order-dialog .od-error{padding:8px 22px;color:var(--red-11)}
 .od-scroll{overflow:auto;min-height:130px;overscroll-behavior:contain;border-block:1px solid var(--slate-6)}
+@media(max-height:540px),(max-width:560px) and (max-height:680px){
+ .traffic-order-dialog .od-scroll{flex:none;min-height:0;overscroll-behavior-y:auto}
+}
 .od-scroll table{border-spacing:0;border-collapse:separate;width:100%;min-width:955px;table-layout:fixed;text-align:left;color:var(--slate-12)}
 .od-scroll :is(th,td){height:auto;vertical-align:top;white-space:normal;overflow-wrap:anywhere;word-break:normal;font:inherit;line-height:1.55;border:none;border-bottom:1px solid var(--slate-5);padding:14px 12px}
 .od-scroll th{position:sticky;top:0;z-index:1;font-size:13px;font-weight:600;color:var(--slate-11);background:var(--slate-3);padding-block:10px;text-align:left}

@@ -309,7 +309,7 @@ onMounted(async()=>{
           aria-haspopup="dialog" @click="showForecast=true">回款测算明细</button>
         <StudioDialog v-if="showForecast && payback.curve?.length" title="回款测算明细" size="wide" stable
           :subtitle="paybackLabel+' · '+applied.from+' 至 '+applied.to+' · UTC−7'" @close="showForecast=false">
-          <div class="traffic-payback-scroll"><table>
+          <div class="traffic-payback-scroll studio-table-viewport" tabindex="0"><table>
             <thead><tr><th scope="col">首单后</th><th scope="col">每百笔首单累计成功续费</th><th scope="col">预计累计 ROI</th></tr></thead>
             <tbody><tr v-for="point in payback.curve" :key="point.days"><td>{{ point.days===0?'当日':num(point.days)+' 天' }}{{ point.extrapolated?'（外推）':'' }}</td><td>{{ (point.paidOrdersPerInitialOrder*100).toFixed(1) }} 笔</td><td>{{ ratio(point.roi,1) }}</td></tr></tbody>
           </table></div>
@@ -464,7 +464,7 @@ onMounted(async()=>{
 .traffic-payback dt{color:var(--muted);font-size:14px}
 .traffic-payback dd{margin:5px 0 0;font-size:21px;font-weight:650}
 .traffic-payback summary{width:fit-content;color:var(--accent);font-size:14px;margin-top:8px}
-.traffic-payback-scroll{overflow:auto;max-height:65dvh}
+.traffic-payback-scroll{overflow:auto}
 .traffic-payback .forecast-open{margin-top:12px}
 .traffic-payback table{width:100%;border-collapse:collapse;text-align:right}
 .traffic-payback th,.traffic-payback td{padding:8px 12px;border-bottom:1px solid var(--line)}

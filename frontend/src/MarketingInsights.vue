@@ -9,6 +9,7 @@ import { adminDate } from './admin-time.js'
 const props = defineProps({ api: Function, query: Object, operator: Boolean })
 const heatmap = ref(null), renewals = ref(null), loading = ref(false), error = ref(''), renewalError = ref(''), page = ref(1), size = ref(20) 
 const panel=ref('')
+const showNotes=ref(false)
 const showHeatmap=computed(()=>panel.value==='daily' || panel.value==='batch')
 const showRenewals=computed(()=>panel.value==='renewals' && !props.operator)
 const panelTitle=computed(()=>showRenewals.value?'管理员续订分析':panel.value==='daily'?'每日对账':'365 天批次热力表')
@@ -90,6 +91,7 @@ function openPanel(next){
 }
 function closePanel(){
   closeDetail()
+  showNotes.value=false
   panel.value=''
 }
 onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
@@ -105,35 +107,41 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
     </header>
     <StudioDialog v-if="panel" :title="panelTitle" :subtitle="query.from+' 至 '+query.to+' · UTC−7 · '+(query.currency||'USD')"
       size="full" class="insight-dialog" stable @close="closePanel">
-      <nav class="insight-views" aria-label="切换回款视图">
-        <button type="button" :aria-pressed="panel==='daily'" @click="openPanel('daily')">按日到账</button>
-        <button type="button" :aria-pressed="panel==='batch'" @click="openPanel('batch')">批次热力表</button>
-        <button type="button" v-if="!operator" :aria-pressed="showRenewals" @click="openPanel('renewals')">续订分析</button>
-      </nav>
-      <p v-if="daily">按 UTC−7 到账日核对投手面板。含主动复购，不含自动续订。正式注册按建号日统计，游客结账不计注册。</p>
-      <p v-else-if="operator">按下单时的投流链接统计主动付款，含复购，不含自动续订。</p>
-      <p v-else-if="basis==='ORDER'">按原始订单创建日分批，复购另计，续订归回原订单。</p>
-      <p v-else>按首次有效广告访问日分批，汇总此后创建的订单和关联续订。缺少访问记录的客户不计入。</p>
-    <div v-if="!daily && !operator && (showHeatmap || showRenewals)" class="batch-basis">
-      <label>归批方式
-        <select v-model="basis" aria-label="归批方式">
-          <option value="ORDER">订单创建日</option>
-          <option value="ACQUISITION">首次获客日</option>
-        </select>
-      </label>
-      <span>日期筛选同时应用于热力表和订阅分析，按 UTC−7 统计。</span>
-    </div>
-    <div v-if="showHeatmap">
+      <div class="insight-toolbar">
+        <nav class="insight-views" aria-label="切换回款视图">
+          <button type="button" :aria-pressed="panel==='daily'" @click="openPanel('daily')">按日到账</button>
+          <button type="button" :aria-pressed="panel==='batch'" @click="openPanel('batch')">批次热力表</button>
+          <button type="button" v-if="!operator" :aria-pressed="showRenewals" @click="openPanel('renewals')">续订分析</button>
+        </nav>
+        <div v-if="!daily && !operator" class="batch-basis">
+          <label>归批方式
+            <select v-model="basis" aria-label="归批方式">
+              <option value="ORDER">订单创建日</option>
+              <option value="ACQUISITION">首次获客日</option>
+            </select>
+          </label>
+        </div>
+        <span v-if="panel==='batch' && heatmap && !heatmap.byDrama" class="heat-scale">回款低<i></i>高</span>
+        <button type="button" class="insight-help" aria-haspopup="dialog" @click="showNotes=true">统计说明</button>
+      </div>
+      <StudioDialog v-if="showNotes" title="统计说明" :subtitle="panelTitle+' · UTC−7'" @close="showNotes=false">
+        <p v-if="daily">按 UTC−7 到账日核对投手面板。含主动复购，不含自动续订。正式注册按建号日统计，游客结账不计注册。</p>
+        <p v-else-if="operator">按下单时的投流链接统计主动付款，含复购，不含自动续订。</p>
+        <p v-else-if="basis==='ORDER'">按原始订单创建日分批，复购另计，续订归回原订单。</p>
+        <p v-else>按首次有效广告访问日分批，汇总此后创建的订单和关联续订。缺少访问记录的客户不计入。</p>
+        <p v-if="!daily && !operator">日期筛选同时应用于热力表和订阅分析，按 UTC−7 统计。</p>
+        <template v-if="showHeatmap">
+          <p v-if="!daily && !heatmap?.byDrama">毛回本率 = 总回收 ÷ 批次当日的投放总消耗。首次达到 100% 时记录回本日，D0 为当天。</p>
+          <p v-if="daily" class="basis-note">成交金额仅含主动付款，未扣退款、拒付及手续费。<template v-if="!operator">点击金额查看订单，点击人数核对同一账号的多笔付款。<template v-if="!query.operatorId">当前为全站汇总，包含未分配订单。核对个人面板时请先选择投手。</template></template></p>
+          <p v-else class="basis-note">{{ operator ? "总回收仅含主动付款" : "总回收包含首付和续订" }}，未扣退款、拒付损失和手续费。消耗为零或缺失时，毛回本率显示「—」。</p>
+          <p v-if="heatmap?.note">{{ heatmap.note }}</p>
+        </template>
+      </StudioDialog>
+    <template v-if="showHeatmap">
       <p v-if="error" class="insight-error" role="alert">{{ error }} <button @click="load(page)">重试</button></p>
       <template v-if="heatmap">
-        <div v-if="!daily" class="heat-guide">
-          <span v-if="heatmap.byDrama">单剧无法分摊投放消耗，仅展示回收金额。</span>
-          <span v-else>毛回本率 = 总回收 ÷ 批次当日的投放总消耗。首次达到 100% 时记录回本日，D0 为当天。</span>
-          <span class="heat-scale">回款低<i></i>高</span>
-        </div>
-        <p v-if="daily" class="basis-note">成交金额仅含主动付款，未扣退款、拒付及手续费。<template v-if="!operator">点击金额查看订单，点击人数核对同一账号的多笔付款。<template v-if="!query.operatorId">当前为全站汇总，包含未分配订单。核对个人面板时请先选择投手。</template></template></p>
-        <p v-else class="basis-note">{{ operator ? "总回收仅含主动付款" : "总回收包含首付和续订" }}，未扣退款、拒付损失和手续费。消耗为零或缺失时，毛回本率显示「—」。</p>
-        <div class="heatmap-scroll" role="region" tabindex="0" :class="{'daily-receipts':daily}" :aria-label="daily ? '每日对账' : '365 天批次回款'" :aria-busy="loading"><table>
+        <p v-if="!daily && heatmap.byDrama" class="basis-note">单剧无法分摊投放消耗，仅展示回收金额。</p>
+        <div :key="page" class="heatmap-scroll studio-table-viewport" role="region" tabindex="0" :class="{'daily-receipts':daily}" :aria-label="daily ? '每日对账' : '365 天批次回款'" :aria-busy="loading"><table>
           <thead><tr>
             <th scope="col">{{ basisLabel }}</th><th scope="col">投放消耗</th>
             <th scope="col" :title="daily ? '当日主动付款到账金额' : operator ? 'D0–D364 主动付款合计' : 'D0–D364 已到账回款合计，含关联续订，未扣退款'">{{ daily ? '业务成交金额' : '总回收' }}</th>
@@ -179,10 +187,9 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
           </tbody>
         </table></div>
         <AdminPagination :page="page" :size="size" :sizes="[10,20]" :total="heatmap.total" :busy="loading" @update:page="load($event)" @update:size="size=$event;load()" />
-        <p>{{ heatmap.note }}</p>
       </template>
       <p v-else-if="loading" role="status">正在查询回款…</p>
-    </div>
+    </template>
     <StudioDialog v-if="!operator && selectedDetail" class="renewal-detail" size="full" stable :title="detailTitle"
       :subtitle="basisLabel+' '+selectedDetail.day+' · '+(daily?'主动付款':selectedDetail.window?windowLabel(selectedDetail.window):'365 天内主动付款')+' · UTC−7'"
       @close="closeDetail">
@@ -196,7 +203,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
             <strong>{{ money(detail.summary.revenueMinor) }}</strong> · {{ detail.summary.orders }} 笔 · {{ detail.summary.customers }} 人
           </p>
           <p v-else class="renewal-detail-summary">共 <strong>{{ detail.total }}</strong> 位付款客户 · {{ detail.paidOrders }} 笔主动付款</p>
-          <div v-if="detail.items.length" class="renewal-detail-table" :aria-busy="detailLoading">
+          <div v-if="detail.items.length" :key="detail.page" class="renewal-detail-table studio-table-viewport" tabindex="0" role="region" :aria-label="detailTitle" :aria-busy="detailLoading">
             <table v-if="selectedDetail.window">
               <thead><tr><th>订单</th><th>类型</th><th v-if="daily">投手 / 投流链接 ID</th><th>客户邮箱</th><th>{{ daily ? '订单创建时间' : '原订单首付时间' }}（UTC−7）</th><th>到账时间（UTC−7）</th><th>到账金额</th></tr></thead>
               <tbody>
@@ -272,11 +279,10 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
 .batch-basis select{margin-left:6px;background:var(--night-surface,#fff);color:var(--slate-12);border:1px solid var(--slate-7);border-radius:7px;padding:7px 10px}
 .heatmap-scroll .heat-rate small{display:block;white-space:nowrap}
 .heatmap-scroll .heat-rate small{color:inherit}
-.heat-guide,.heat-scale{display:flex;align-items:center;gap:8px}
-.heat-guide{justify-content:space-between;flex-wrap:wrap;color:var(--slate-11);font-size:13px;line-height:1.6;margin-top:15px}
+.heat-scale{display:flex;align-items:center;gap:8px;color:var(--mk-muted)}
 .heat-scale{font-size:12px}
 .heat-scale i{width:72px;height:8px;border-radius:2px;background:linear-gradient(90deg,var(--night-raised,#f4faf8),var(--night-success-soft,#9bd5c4))}
-.heatmap-scroll{margin-top:10px;border:1px solid var(--slate-6);border-radius:10px;max-height:min(68vh,760px);isolation:isolate}
+.heatmap-scroll{margin-top:10px;border:1px solid var(--slate-6);border-radius:10px;isolation:isolate}
 .heatmap-scroll table{font-size:14px;line-height:1.4}
 .heatmap-scroll :is(td,th){box-sizing:border-box;min-width:96px;padding:9px 12px;border-bottom:1px solid var(--slate-5);vertical-align:middle}
 .heatmap-scroll thead th{position:sticky;top:0;z-index:2;background:var(--slate-3);font-size:13px;font-weight:600;color:var(--slate-11);height:42px}
@@ -321,10 +327,18 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
 .insight-panel .insight-dialog{--dialog-width:1580px}
 .insight-panel .insight-views{display:flex;flex-wrap:wrap;gap:6px}
 .insight-views button[aria-pressed=true]{background:var(--ui-tint);border-color:var(--indigo-6);color:var(--ui-accent);font-weight:600}
-.insight-panel .heatmap-scroll{max-height:48dvh;overscroll-behavior:contain}
-.insight-panel .renewal-detail-table{max-height:56dvh;overscroll-behavior:contain}
 .renewal-detail-table th{position:sticky;top:0;z-index:1}
-.insight-panel .batch-basis{margin-top:8px}
+.insight-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin-bottom:12px}
+.insight-panel .insight-toolbar .batch-basis{margin:0}
+.insight-toolbar .insight-help{margin-left:auto;padding:6px 8px;font-size:13px;color:var(--ui-accent);background:transparent;border:0}
+.insight-toolbar .insight-help:hover{text-decoration:underline}
+.insight-toolbar~.heatmap-scroll{margin-top:0}
+@media(max-width:760px){
+ .insight-toolbar{gap:6px 8px;margin-bottom:8px}
+ .insight-toolbar .heat-scale{display:none}
+ .insight-panel .insight-views{width:100%}
+ .insight-panel .insight-views button{flex:1;white-space:nowrap;padding-inline:4px}
+}
 .insight-views button{font-size:14px}
 @media(max-width:580px){
  .insight-panel .insight-views button{padding:7px;font-size:13px}

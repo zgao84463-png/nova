@@ -1,0 +1,195 @@
+"""Run against engineering/check_frontend.py output. Requests never leave Chromium."""
+
+from pathlib import Path
+import sys, mimetypes
+from urllib.parse import urlparse, parse_qs
+from playwright.sync_api import sync_playwright
+
+build = Path(sys.argv[1]).resolve()
+site = "NOVA"
+domain = "studio.invalid"
+
+
+def respond(p, q, domain, role):
+    page = int(q.get("page", ["1"])[0])
+    common = dict(
+        items=[],
+        total=0,
+        summary={},
+        page=page,
+        pageSize=20,
+        size=20,
+        accounts=[],
+        operators=[],
+        dramas=[],
+        currencies=["USD"],
+        days=[],
+        comparison=[],
+        trend=[],
+        thresholds={},
+        overview={},
+        currency="USD",
+    )
+    if p == "me":
+        if role == "op":
+            return dict(
+                admin=False, role="OPERATOR", operator=dict(id=2, name="测试投手")
+            )
+        return dict(admin=True)
+    if p == "operator/permissions":
+        return dict(granted=["panel.marketing", "marketing.view", "marketing.returns"])
+    if p == "sites":
+        return dict(enabled=False, current=domain, items=[])
+    if p == "marketing/options":
+        common.update(defaultFrom="2026-12-01", defaultTo="2026-12-25")
+    if p == "marketing/report":
+        common.update({"from": "2026-12-01", "to": "2026-12-25"}, dimension="OPERATOR")
+    if p == "marketing/heatmap":
+        windows = [{"from": i, "to": i, "label": "D" + str(i)} for i in range(12)]
+        days = [
+            dict(
+                day=f"2026-12-{i:02}",
+                paidOrders=12,
+                paidCustomers=10,
+                registrations=25,
+                spendMinor=9500,
+                spendRecorded=True,
+                cells=[dict(win, revenueMinor=100, mature=True) for win in windows],
+            )
+            for i in range(25, 0, -1)
+        ]
+        common.update(
+            items=days[(page - 1) * 20 : page * 20], total=25, windows=windows
+        )
+    if p == "marketing/payments":
+        orders = [dict(id="test" + str(i), price_minor=100) for i in range(20)]
+        common.update(
+            items=orders,
+            total=25,
+            summary=dict(revenueMinor=2000, orders=20, customers=10),
+        )
+    if p in ("jobs", "dramas", "operator/library"):
+        return []
+    return common
+
+
+def test(browser, role="admin"):
+    pg = browser.new_page(
+        viewport=dict(width=1650, height=827), service_workers="block"
+    )
+    pg.set_default_timeout(5500)
+    messages = []
+    pg.on("pageerror", lambda e: messages.append(str(e)[:125]))
+
+    def route(r):
+        req = r.request
+        u = urlparse(req.url)
+        p = u.path
+        q = parse_qs(u.query)
+        if u.hostname != domain:
+            return r.abort()
+        if p.startswith("/api/"):
+            if req.method != "GET":
+                messages.append("mutation " + p)
+                return r.abort()
+            p = p.removeprefix("/api/admin/")
+            data = respond(p, q, domain, role)
+            return r.fulfill(json=dict(code=0, data=data))
+        file = (build / site) / (
+            "index.html" if p.startswith("/admin") or p == "/" else p[1:]
+        )
+        if not file.is_file():
+            return r.abort()
+        return r.fulfill(
+            path=str(file),
+            content_type=(
+                "application/javascript"
+                if p.endswith(".js")
+                else mimetypes.guess_type(p)[0]
+            ),
+        )
+
+    pg.route("**/*", route)
+    pg.goto("https://" + domain + "/admin/marketing")
+
+    def click(t):
+        pg.get_by_role("button", name=t, exact=True).first.click()
+
+    click("365 天批次热力表")
+    tbl = pg.locator(".heatmap-scroll")
+    tbl.locator("tbody tr").first.wait_for()
+
+    def inspect(w, h, cls=".heatmap-scroll"):
+        pg.set_viewport_size(dict(width=w, height=h))
+        result = pg.locator(cls).first.evaluate("""e=>{
+    const b=e.closest('.studio-dialog-body'), d=b.parentElement
+    const bars=[d,b,...b.querySelectorAll('*')].filter(x=>x.closest('dialog')===d && x.clientHeight>0 && x.scrollHeight>x.clientHeight+1 && ['auto','scroll'].includes(getComputedStyle(x).overflowY))
+    return {view:[innerWidth,innerHeight],height:e.clientHeight,bars:bars.map(x=>x.className),dx:b.scrollWidth-b.clientWidth,items:e.querySelectorAll("tbody tr").length}
+   }""")
+        print(role, cls, result, flush=True)
+
+        assert (
+            len(result["bars"]) <= 1
+            and result["dx"] <= 1
+            and result["height"] >= 110
+        )
+        if result["items"] > 12 and h < 1000:
+            assert len(result["bars"]) == 1
+        return result
+
+    for w, h in [
+        (1650, 827),
+        (1366, 768),
+        (1280, 720),
+        (840, 550),
+        (820, 640),
+        (768, 1024),
+        (390, 844),
+        (360, 680),
+        (320, 570),
+        (844, 390),
+        (1280, 520),
+        (1024, 600),
+        (1920, 1200),
+    ]:
+        result = inspect(w, h)
+        if len(result["bars"]) and "heatmap-scroll" in result["bars"][0]:
+            tup = tbl.evaluate(
+                """e=>{e.scrollTo(888,360);let r=e.getBoundingClientRect(), th=e.querySelector('th').getBoundingClientRect();return [e.scrollTop,e.scrollLeft,th.y-r.y,th.x-r.x]}"""
+            )
+            assert tup[0] > 0 and abs(tup[2]) <= 2 and abs(tup[3]) <= 2, tup
+            if w < 1350:
+                assert tup[1] > 0, tup
+            tbl.evaluate("e=>e.scrollTo(0,0)")
+    inspect(1440, 900)
+    tbl.evaluate("e=>e.scrollTo(144,332)")
+    click("统计说明")
+    pg.get_by_role("heading", name="统计说明").wait_for()
+    pg.keyboard.press("Escape")
+    assert tbl.evaluate("e=>e.scrollTop") == 332
+    click("下一页")
+    pg.wait_for_function(
+        "document.querySelectorAll('.heatmap-scroll tbody tr').length===5"
+    )
+    assert tbl.evaluate("e=>e.scrollTop") == 0
+    click("按日到账")
+    pg.locator(".daily-receipts tbody tr").first.wait_for()
+    inspect(390, 844)
+    if role == "admin":
+        pg.locator(".daily-receipts .heat-total button").first.click()
+        pg.locator(".renewal-detail-table").wait_for()
+        inspect(390, 844, ".renewal-detail-table")
+        inspect(1440, 828, ".renewal-detail-table")
+        pg.keyboard.press("Escape")
+    pg.keyboard.press("Escape")
+    pg.locator(".heatmap-scroll").wait_for(state="detached")
+    assert not messages, messages
+    pg.close()
+
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(channel="chrome", headless=True)
+    for role in ["admin", "op"]:
+        test(browser, role)
+    browser.close()
+print("pass")
