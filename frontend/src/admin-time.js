@@ -17,13 +17,15 @@ export function adminRange(days = 1, daysAgo = 0, now = Date.now()) {
   const start = new Date(Date.parse(end + 'T00:00:00Z') - (days - 1) * 86400000).toISOString().slice(0, 10)
   return { from: start, to: end }
 }
+let adminClock
 export function adminDate(value) {
   const instant = adminInstant(value)
   if (!instant || Number.isNaN(instant.getTime())) return '—'
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+  adminClock ??= new Intl.DateTimeFormat('en-GB', {
     timeZone: ADMIN_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  }).formatToParts(instant).map(part => [part.type, part.value]))
+  })
+  const parts = Object.fromEntries(adminClock.formatToParts(instant).map(part => [part.type, part.value]))
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
 }
 export const adminExportValue = (key, value) => /(?:_at|At|last_login)$/.test(key) && value != null && value !== '' ? adminDate(value) : value

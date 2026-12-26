@@ -2,27 +2,29 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { startLanding } from '../landing-start.js'
+import { heroSizes, posterCandidates } from '../src/poster-sizes.js'
 import { firstFragmentBytes, isFirstEpisodeLanding, isPublicFirstManifest } from '../src/hls-loader.js'
 
-function landing(search, { native = false, path = '/', fail = false, prerendering = false, session, navigator = {} } = {}) {
-  const links = [], requests = [], currentScript = {}
+function landing(search, { native = false, path = '/', fail = false, prerendering = false, session, navigator = {}, sameOriginApi = true, responsive = true } = {}) {
+  const links = [], requests = [], currentScript = {}, images = []
   const context = {
     performance, navigator,
     location: { pathname: path, search }, AbortSignal, URLSearchParams,
     fetch: async (url, options) => {
       requests.push([url, options.credentials])
       if (fail) throw new Error('network unavailable')
-      return { ok: true, json: () => ({ code: 0, data: url.endsWith('/stream') ? { url: '/test.m3u8' } : session || { authenticated: false } }) }
+      return { ok: true, json: async () => ({ code: 0, data: url.endsWith('/stream') ? { url: '/test.m3u8' } : session || { authenticated: false } }) }
     },
     document: {
       currentScript, prerendering, documentElement: { setAttribute() {} },
-      createElement: () => ({ canPlayType: () => native ? 'maybe' : '' }),
-      head: { appendChild(link) { links.push(link.href) } }
+      createElement: () => ({ ...(responsive ? {imageSrcset:''} : {}), canPlayType: () => native ? 'maybe' : '' }),
+      head: { appendChild(link) { if (link.as === 'image') images.push(link); else links.push(link.href) } }
     }
   }
-  const files = { js: ['app.js'], css: ['app.css'], sameOriginApi: true, hls: 'hls.js' }
-  vm.runInNewContext(`(${startLanding})(${isFirstEpisodeLanding}, ${JSON.stringify(files)},${isPublicFirstManifest})`, context)
-  return { links, requests, session: currentScript.sessionRequest, script: currentScript }
+  const files = { js: ['app.js'], css: ['app.css'], sameOriginApi, hls: 'hls.js', heroSizes,
+    admin: { js: ['admin.js'], css: ['admin.css'] }, catalog: { js: ['catalog.js'], css: ['catalog.css'] } }
+  vm.runInNewContext(`(${startLanding})(${isFirstEpisodeLanding}, ${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates})`, context)
+  return { links, images, requests, session: currentScript.sessionRequest, script: currentScript }
 }
 
 test('direct traffic opens one session and preloads HLS only if needed', async () => {
@@ -38,8 +40,8 @@ test('direct traffic opens one session and preloads HLS only if needed', async (
     assert.equal(result.links.includes('hls.js'), !native)
   }
   assert.equal(await landing(query, { fail: true }).session, null)
-  for (const skipped of [landing(query, { path: '/admin' }), landing(query, { prerendering: true }),
-    landing(query + '&payment_order=order'), landing(query + '&login=success'), landing('', { prerendering: true }), landing('', { path: '/admin' })]) {
+  for (const skipped of [landing(query, { path: '/disputes' }), landing(query, { prerendering: true }),
+    landing(query + '&payment_order=order'), landing(query + '&login=success'), landing('', { prerendering: true }), landing('', { path: '/terms' })]) {
     assert.deepEqual(skipped.links, [])
     assert.deepEqual(skipped.requests, [])
   }
@@ -116,9 +118,58 @@ test('current short first segments use the same safe path checks as legacy CDN r
 
 test('plain home starts one public feed alongside viewer resources only', async () => {
   const home = landing('')
-  assert.deepEqual(home.links, ['app.js', 'app.css'])
+  assert.deepEqual(home.links, ['app.js', 'app.css', 'catalog.js', 'catalog.css'])
   assert.deepEqual(home.requests, [['/api/home', 'include']])
-  assert.equal((await home.script.homeRequest).ok, true)
+  assert.equal((await home.script.homeRequest).response.ok, true)
   assert.equal(await landing('', { fail: true }).script.homeRequest, null)
   assert.equal(home.session, undefined)
+})
+
+test('workspaces preload their own assets only and make no inline requests', () => {
+  for (const path of ['/admin','/admin/marketing','/adminadmin','/adminadmin/marketing']) {
+    const result = landing('?drama=18&episode=1', { path })
+    assert.deepEqual(result.links, ['admin.js','admin.css'])
+    assert.deepEqual(result.requests, [])
+  }
+  assert.deepEqual(landing('', { path: '/admin', prerendering: true }).links, [])
+  assert.deepEqual(landing('', { sameOriginApi: false }).requests, [])
+  assert.ok(!landing('?drama=18&episode=1').links.includes('catalog.js'))
+})
+
+test('the first responsive cover uses the same srcset and sizes as the viewer', async () => {
+  for (const prefix of ['', 'sites/glowsshort.com/']) {
+    const root = 'https://cdn.novadramasshort.com/' + prefix + 'nova/posters/v1/' + 'a'.repeat(64) + '/'
+    const posterSizes = { 128: root+'128.jpg', 384: root+'384.jpg', 576: root+'576.jpg' }
+    const item = { image: root+'original.jpg', posterSizes }
+    const session = { hero: { enabled: true, items: [item, item] } }
+    const result = landing('', { session })
+    const { payload } = await result.script.homeRequest
+    assert.equal((await payload).data, session)
+    assert.equal(result.images.length, 1)
+    const hint = result.images[0]
+    assert.equal(hint.rel, 'preload')
+    assert.equal(hint.imageSrcset, posterCandidates(posterSizes))
+    assert.equal(hint.imageSizes, heroSizes)
+    assert.equal(hint.fetchPriority, 'high')
+    assert.equal(hint.href, undefined)
+    assert.equal(hint.crossOrigin, undefined)
+  }
+})
+
+test('skip speculative cover requests on slow connections, unsupported browsers and untrusted sources', async () => {
+  const cover = 'https://cdn.novadramasshort.com/nova/posters/v1/' + 'b'.repeat(64) + '/384.jpg'
+  const item = { image: 'original', posterSizes: {384: cover} }
+  const session = { hero: { enabled: true, items: [item] } }
+  for (const options of [
+    { navigator: { connection: { saveData: true } } },
+    { navigator: { connection: { effectiveType: 'slow-2g' } } },
+    { responsive: false },
+    { session: { hero: { enabled: false, items: [item] } } },
+    ...[cover + '?signed=demo',cover.replace('cdn.', 'other.'),cover.replace('posters','private')]
+      .map(url => ({ session: { hero: { enabled: true, items: [{ image: 'source', posterSizes: {384:url,576:cover} }] } } }))
+  ]) {
+    const result = landing('', { session, ...options })
+    await (await result.script.homeRequest).payload
+    assert.equal(result.images.length, 0)
+  }
 })

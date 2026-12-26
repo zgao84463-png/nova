@@ -12,7 +12,7 @@ export function startHomeRequest(location, apiBase, fetcher = fetch) {
   }
   pendingHome = fetcher('/api/home', {
     credentials: 'include', signal: AbortSignal.timeout(12000)
-  }).catch(() => null)
+  }).then(response => ({ response })).catch(() => null)
 }
 
 export function takeHomeRequest() {

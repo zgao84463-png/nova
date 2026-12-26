@@ -1,6 +1,7 @@
 import { defineConfig, transformWithEsbuild } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { startLanding } from './landing-start.js'
+import { heroSizes, posterCandidates } from './src/poster-sizes.js'
 import { isFirstEpisodeLanding, isPublicFirstManifest } from './src/hls-loader.js'
 
 export default defineConfig({
@@ -18,26 +19,34 @@ export default defineConfig({
     apply: 'build',
     async transformIndexHtml(html, { bundle }) {
       const chunks = Object.values(bundle).filter(file => file.type === 'chunk')
-      // Rollup may inline the async entry into a shared chunk without a facade.
-      // Walk static imports only; never fetch checkout, admin or HLS here.
-      const app = chunks.find(file => file.moduleIds.some(id => id.endsWith('/src/App.vue')))
-      if (!app) throw new Error('Missing viewer entry for first episode preloading')
-      const startup = new Set()
-      function collect(chunk) {
-        if (!chunk || chunk.isEntry || startup.has(chunk)) return
-        startup.add(chunk)
-        for (const dependency of chunk.imports) collect(bundle[dependency])
-      }
-      collect(app)
-      const hls = chunks.find(file => file.name === 'hls')
+      // Follow static imports only. The viewer, home catalog and admin have
+      // different startup paths. Never pull a lazy panel into another entry.
       const url = file => (process.env.VITE_ASSET_BASE || '/').replace(/\/?$/, '/') + file
+      function resources(component, excluded = []) {
+        const root = chunks.find(file => file.moduleIds.some(id => id.endsWith('/src/' + component + '.vue')))
+        if (!root) throw new Error('Missing preload entry: ' + component)
+        const startup = new Set()
+        function collect(chunk) {
+          if (!chunk || chunk.isEntry || startup.has(chunk) || excluded.includes(url(chunk.fileName))) return
+          startup.add(chunk)
+          for (const dependency of chunk.imports) collect(bundle[dependency])
+        }
+        collect(root)
+        return {
+          js: [...startup].map(chunk => url(chunk.fileName)),
+          css: [...new Set([...startup].flatMap(chunk => [...chunk.viteMetadata.importedCss]))].map(url)
+        }
+      }
+      const app = resources('App')
+      const hls = chunks.find(file => file.name === 'hls')
       const files = {
         sameOriginApi: !process.env.VITE_API_BASE,
-        js: [...startup].map(chunk => url(chunk.fileName)),
-        css: [...new Set([...startup].flatMap(chunk => [...chunk.viteMetadata.importedCss]))].map(url),
+        ...app, heroSizes,
+        catalog: resources('CatalogShowcase', app.js),
+        admin: resources('AdminApp'),
         hls: hls && url(hls.fileName)
       }
-      const source = `(${startLanding})(${isFirstEpisodeLanding},${JSON.stringify(files)},${isPublicFirstManifest})`
+      const source = `(${startLanding})(${isFirstEpisodeLanding},${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates})`
       const { code } = await transformWithEsbuild(source, 'landing-start.js', { minify: true, target: 'es2018' })
       if (!html.includes('<!-- first-episode-start -->')) throw new Error('Missing first episode placeholder')
       return html.replace('<!-- first-episode-start -->', () => `<script id="first-episode-start">${code}</script>`)

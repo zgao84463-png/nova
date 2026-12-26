@@ -19,7 +19,7 @@ def sample(browser, site, width, density, mode):
         service_workers="block",
     )
     page.set_default_timeout(6000)
-    pictures, errors = [], []
+    pictures, errors, paths = [], [], []
     page.on("pageerror", lambda err: errors.append(str(err)[:80]))
     cards = [
         dict(
@@ -35,11 +35,14 @@ def sample(browser, site, width, density, mode):
         )
         for i in range(1, 16)
     ]
+    # All requests are intercepted below, including the production-shaped CDN URLs.
+    prefix = "sites/glowsshort.com/" if site == "GLOWS" else ""
+    root = f"https://cdn.novadramasshort.com/{prefix}nova/posters/v1/"
     if mode != "original":
         for card in cards:
             card["posterSizes"] = {
-                str(w): f"https://pictures.invalid/{card['id']}/{w}.jpg"
-                for w in [128, 384, 576, 864]
+                str(w): f"{root}{card['id']:064x}/{w}.jpg"
+                for w in ([128, 384, 576, 864] if site == "NOVA" else [128, 384])
             }
     home = dict(
         hero=dict(enabled=True, items=cards[:5]),
@@ -50,7 +53,8 @@ def sample(browser, site, width, density, mode):
     def route(r):
         req = r.request
         url = urlparse(req.url)
-        if url.hostname == "pictures.invalid":
+        paths.append(url.path)
+        if url.hostname in ("pictures.invalid", "cdn.novadramasshort.com"):
             pictures.append(url.path)
             if mode == "fail" and not url.path.endswith("source.jpg"):
                 return r.fulfill(status=404, body="")
@@ -95,7 +99,15 @@ def sample(browser, site, width, density, mode):
         )
         print(site, width, density, mode, current, len(pictures), flush=True)
         assert not errors, errors
+        assert paths.count("/api/home") == 1
+        assert not any(p.startswith(("/api/admin/", "/assets/AdminApp-", "/assets/hls-")) for p in paths)
+        hints = page.locator('link[rel="preload"][as="image"]')
+        assert hints.count() == (0 if mode == "original" else 1)
         if mode == "responsive":
+            hero = page.locator(".spotlight-background")
+            assert hints.get_attribute("imagesrcset") == hero.get_attribute("srcset")
+            assert hints.get_attribute("imagesizes") == hero.get_attribute("sizes")
+            assert pictures.count(urlparse(hero.evaluate("e => e.currentSrc")).path) == 1
             assert not any(p.endswith("source.jpg") for p in pictures), pictures
             assert all(
                 value in ["384.jpg", "576.jpg", "864.jpg"] for value in current

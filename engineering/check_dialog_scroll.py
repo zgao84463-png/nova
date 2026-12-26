@@ -117,6 +117,8 @@ def test(browser, role="admin"):
     jobs = []
     requested = []
     fail_report = []
+    fail_once = set()
+    attempts = []
     failed_polls = []
     modes = []
     export_path = "/api/admin/marketing/exports"
@@ -153,6 +155,11 @@ def test(browser, role="admin"):
             return r.fulfill(
                 body="day,amount\n2026-12-12,100", content_type="text/csv;charset=UTF-8"
             )
+        if p.startswith("/api/admin/marketing/"):
+            attempts.append((p.split("/")[-1], q.get("page"), q.get("size")))
+            if p in fail_once:
+                fail_once.remove(p)
+                return r.abort("failed")
         if p == "/api/admin/marketing/report":
             modes.append(q.get("history", ["live"])[0])
             if fail_report:
@@ -248,11 +255,28 @@ def test(browser, role="admin"):
     pg.get_by_role("heading", name="统计说明").wait_for()
     pg.keyboard.press("Escape")
     assert tbl.evaluate("e=>e.scrollTop") == 332
+    # A failed request must not move controls away from the rows being shown.
+    fail_once.add("/api/admin/marketing/heatmap")
     click("下一页")
+    panel = pg.locator("dialog.insight-dialog")
+    panel.get_by_role("alert").first.wait_for()
+    assert panel.locator(".admin-pagination input").input_value() == "1"
+    panel.get_by_role("button", name="重试").click()
     pg.wait_for_function(
         "document.querySelectorAll('.heatmap-scroll tbody tr').length===5"
     )
     assert tbl.evaluate("e=>e.scrollTop") == 0
+    assert [q for q in attempts if q[0] == "heatmap"][-2:] == [("heatmap", ["2"], ["20"])] * 2
+    fail_once.add("/api/admin/marketing/heatmap")
+    panel.locator(".admin-pagination select").select_option("10")
+    panel.get_by_role("alert").first.wait_for()
+    assert panel.locator(".admin-pagination select").input_value() == "20"
+    assert panel.locator(".admin-pagination input").input_value() == "2"
+    panel.get_by_role("button", name="重试").click()
+    pg.wait_for_function("document.querySelector('.insight-dialog .admin-pagination select').value==='10'")
+    assert [q for q in attempts if q[0] == "heatmap"][-2:] == [("heatmap", ["1"], ["10"])] * 2
+    panel.locator(".admin-pagination select").select_option("20")
+    pg.wait_for_function("document.querySelector('.insight-dialog .admin-pagination select').value==='20'")
     click("按日到账")
     pg.locator(".daily-receipts tbody tr").first.wait_for()
     inspect(390, 844)
@@ -261,6 +285,14 @@ def test(browser, role="admin"):
         pg.locator(".renewal-detail-table").wait_for()
         inspect(390, 844, ".renewal-detail-table")
         inspect(1440, 828, ".renewal-detail-table")
+        detail = pg.locator("dialog.renewal-detail")
+        fail_once.add("/api/admin/marketing/payments")
+        detail.get_by_role("button", name="下一页").click()
+        detail.get_by_role("alert").first.wait_for()
+        assert detail.locator(".admin-pagination input").input_value() == "1"
+        detail.get_by_role("button", name="重试").click()
+        pg.wait_for_function("document.querySelector('.renewal-detail .admin-pagination input').value==='2'")
+        assert [q for q in attempts if q[0] == "payments"][-2:] == [("payments", ["2"], ["20"])] * 2
         pg.keyboard.press("Escape")
     pg.keyboard.press("Escape")
     pg.locator(".heatmap-scroll").wait_for(state="detached")
@@ -306,6 +338,34 @@ def test(browser, role="admin"):
     )
     assert pg.locator(".roi-summary .admin-pagination input").input_value() == "1"
     assert pg.locator(".roi-summary tbody tr").count() == 5
+    # Simulate losing the network while paging inside the modal on both layouts.
+    if role == "op":
+        pg.set_viewport_size(dict(width=390, height=844))
+    trigger.click()
+    fail_once.add("/api/admin/marketing/report")
+    d.get_by_role("button", name="上一页").click()
+    d.get_by_role("alert").first.wait_for()
+    assert d.locator(".admin-pagination input").input_value() == "2"
+    assert d.evaluate("""el=>{
+        const body=el.querySelector('.studio-dialog-body')
+        const pager=el.querySelector('.admin-pagination').getBoundingClientRect()
+        return body.scrollHeight<=body.clientHeight+1 && pager.bottom<=innerHeight
+    }""")
+    if role == "op":
+        pg.set_viewport_size(dict(width=350, height=520))
+        assert d.evaluate("""el=>{
+            const body=el.querySelector('.studio-dialog-body')
+            const table=el.querySelector('.report-scroll')
+            return body.scrollHeight>body.clientHeight && table.scrollHeight<=table.clientHeight+1 &&
+                body.scrollWidth<=body.clientWidth+1 && table.clientHeight>table.querySelector('thead').offsetHeight+50
+        }""")
+        pg.set_viewport_size(dict(width=390, height=844))
+    d.get_by_role("button", name="重试").click()
+    pg.wait_for_function("document.querySelector('.studio-table-dialog .admin-pagination input').value==='1'")
+    assert [q for q in attempts if q[0] == "report"][-2:] == [("report", ["1"], ["20"])] * 2
+    assert modes[-1] == "live"
+    pg.keyboard.press("Escape")
+    d.wait_for(state="detached")
     if role == "admin":
         fail_report.append(True)
         click("今天")

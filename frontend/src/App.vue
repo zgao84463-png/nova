@@ -410,7 +410,7 @@ async function api(path, options = {}) {
   })
   return readResponse(response, path)
 }
-async function readResponse(response, path) {
+async function readResponse(response, path, pendingBody) {
   if (!response.ok) {
     const body = await response.json().catch(() => ({}))
     if (response.status === 401 && (novaCheckout || guestCheckoutEnabled) && !currentUser.value && path.startsWith('/api/billing/')) checkoutGuest.value = null
@@ -421,7 +421,7 @@ async function readResponse(response, path) {
     throw failure
   }
   if (response.status === 204) return null
-  const payload = await response.json()
+  const payload = await (pendingBody || response.json())
   if (payload.code !== 0) throw new Error(publicError(payload.msg, payload.code))
   return payload.data ?? null
 }
@@ -496,7 +496,7 @@ async function loadDramas() {
   ensureGenres()
   try {
     const early = await takeHomeRequest()
-    const home = early ? await readResponse(early, '/api/home') : await api('/api/home')
+    const home = early ? await readResponse(early.response, '/api/home', early.payload) : await api('/api/home')
     homeData.value = home
     catalogLoaded([...(home.hero?.items || []), ...home.sections.flatMap(s => s.items)])
     apiOffline.value = false

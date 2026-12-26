@@ -17,7 +17,7 @@ test('only a plain home visit may overlap the public feed with JS loading', asyn
   assert.equal(takeHomeRequest(),undefined)
   startHomeRequest(home,'',fetcher)
   startHomeRequest(home,'',fetcher)
-  assert.equal(await takeHomeRequest(),'home')
+  assert.equal((await takeHomeRequest()).response,'home')
   assert.equal(takeHomeRequest(),undefined)
   assert.equal(calls.length,1)
   assert.equal(calls[0][0],'/api/home')
@@ -35,7 +35,7 @@ test('standalone policy links resolve without eager document content',()=>{
 })
 
 test('the viewer takes the inline feed once without another fetch', async t => {
-  const response = Promise.resolve({ ok: true })
+  const response = Promise.resolve({ response: { ok: true }, payload: Promise.resolve({ code: 0 }) })
   const script = { homeRequest: response }
   globalThis.document = { getElementById: id => id === 'first-episode-start' && script }
   t.after(() => { delete globalThis.document })

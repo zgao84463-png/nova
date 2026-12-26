@@ -6,19 +6,23 @@ import AdminPagination from './AdminPagination.vue'
 import { adminDay, adminDate } from './admin-time.js'
 import { useOperatorPermission } from './operator-permissions.js'
 
-const props = defineProps({ api: Function, query: Object, exporting: Boolean, daily: Object, readOnly: Boolean })
+const props = defineProps({ api: Function, query: Object, exporting: Boolean, daily: Object, readOnly: Boolean, entryDisabled: Boolean })
 const emit = defineEmits(['edit','export'])
 const can = useOperatorPermission()
 const data = ref(null), loading = ref(false), error = ref(''), page = ref(1), size = ref(10)
 let version = 0
 const params = q => new URLSearchParams(Object.entries(q).filter(([, v]) => v !== '' && v != null))
 const percent = value => value == null ? '—' : (Number(value) * 100).toFixed(2) + '%'
-const money = value => new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value || 0) / 100)
+const amounts = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const money = value => amounts.format(Number(value || 0) / 100)
 const label = () => '当日 ROI'
-async function load(next = 1) {
+let target
+async function load(next = 1, limit = size.value) {
+  target = { next, limit }
   const current = ++version; loading.value = true; error.value = ''
   try {
     if (props.daily) {
+      size.value = limit
       const items = props.daily.items
       const currentPage = Math.max(1, Math.min(next, Math.ceil(items.length / size.value)))
       const start = (currentPage - 1) * size.value
@@ -26,8 +30,8 @@ async function load(next = 1) {
       page.value = currentPage
       return
     }
-    const result = await props.api('/api/admin/marketing/roi-summary?' + params({ ...props.query, page: next, size: size.value }))
-    if (current === version) { data.value = result; page.value = result.page }
+    const result = await props.api('/api/admin/marketing/roi-summary?' + params({ ...props.query, page: next, size: limit }))
+    if (current === version) { data.value = result; page.value = result.page; size.value = limit }
   } catch (e) { if (current === version) {
       if ([401,403].includes(e.status)) data.value = null
       error.value = e.status ? e.message : '无法刷新汇总，请检查网络后重试。'
@@ -52,21 +56,21 @@ onUnmounted(() => { version++ })
 
 <template>
   <section class="roi-summary" :aria-busy="loading" aria-label="ROI 汇总数据">
-    <StudioTableFocus title="ROI 汇总数据" :subtitle="data ? data.from+' 至 '+data.to+' · UTC−7 · '+data.currency : ''" :page="page" :error="error" :disabled="!data">
+    <StudioTableFocus title="ROI 汇总数据" :subtitle="data ? data.from+' 至 '+data.to+' · UTC−7 · '+data.currency : ''" :page="page" :disabled="!data">
     <template #heading><div class="roi-heading"><div><h3><ChartColumn :size="18" />ROI 汇总数据</h3><p>按支付日期汇总 · <template v-if="data">{{ data.from }} — {{ data.to }} · {{ data.currency }} · </template>UTC−7<template v-if="data?.historyAsOf"> · 历史到账汇总于 {{ adminDate(data.historyAsOf) }}</template></p></div><button v-if="can('marketing.export')" :disabled="!data || loading || readOnly || !!error || exporting" @click="emit('export')"><Download :size="15" />{{ exporting ? '导出中…' : '导出 ROI 汇总' }}</button></div></template>
-    <p v-if="error" class="roi-error" role="alert">{{ error }} <button @click="load(page)">重试</button></p>
+    <p v-if="error" class="roi-error" role="alert">{{ error }} <button @click="load(target.next, target.limit)">重试</button></p>
     <div v-if="data" class="roi-scroll" :class="{ 'roi-loading': loading }" tabindex="0" role="region" aria-label="ROI 回报率与回款明细，可横向滚动">
       <table>
         <thead><tr><th class="roi-date">统计日期</th><th>账户消耗</th><th>新增客户</th><th v-for="n in data.days" :key="n" :title="'当日实际到账充值（不含自动续订）/ 当日账户消耗'">{{ label(n) }}<small>{{ '不含续订' }}</small></th><th v-if="can('marketing.entry')">修改消耗</th></tr></thead>
         <tbody>
-          <tr v-for="row in data.items" :key="row.day"><th class="roi-date" scope="row">{{ row.day }}</th><td class="roi-spend">{{ row.spendRecorded===false?'—':money(row.spendMinor) }}</td><td>{{ row.customers.toLocaleString() }}</td><td v-for="cell in row.windows" :key="cell.dayIndex"><div class="roi-cell" :class="{ pending: !cell.mature }"><strong class="roi-rate">{{ percent(cell.roi) }}</strong><span class="roi-revenue">{{ money(cell.revenueMinor) }}</span><small v-if="!cell.mature">统计中</small><small v-else-if="cell.roi == null">无消耗</small></div></td><td v-if="can('marketing.entry')"><button :disabled="readOnly || !!error || row.day >= adminDay()" @click="emit('edit', {day:row.day})">{{ row.spendRecorded===false?'补录消耗':'修改消耗' }}</button></td></tr>
+          <tr v-for="row in data.items" :key="row.day"><th class="roi-date" scope="row">{{ row.day }}</th><td class="roi-spend">{{ row.spendRecorded===false?'—':money(row.spendMinor) }}</td><td>{{ row.customers.toLocaleString() }}</td><td v-for="cell in row.windows" :key="cell.dayIndex"><div class="roi-cell" :class="{ pending: !cell.mature }"><strong class="roi-rate">{{ percent(cell.roi) }}</strong><span class="roi-revenue">{{ money(cell.revenueMinor) }}</span><small v-if="!cell.mature">统计中</small><small v-else-if="cell.roi == null">无消耗</small></div></td><td v-if="can('marketing.entry')"><button :disabled="entryDisabled || readOnly || !!error || row.day >= adminDay()" @click="emit('edit', {day:row.day})">{{ row.spendRecorded===false?'补录消耗':'修改消耗' }}</button></td></tr>
           <tr v-if="!data.items.length"><td :colspan="data.days.length + (can('marketing.entry') ? 4 : 3)" class="roi-empty">暂无批次数据，录入消耗后即可查看汇总。</td></tr>
         </tbody>
         <tfoot v-if="data.total"><tr><th class="roi-date" scope="row">筛选合计<small>各列已满周期</small></th><td class="roi-spend">{{ money(data.summary.spendMinor) }}</td><td>{{ data.summary.customers.toLocaleString() }}</td><td v-for="cell in data.summary.windows" :key="cell.dayIndex"><div class="roi-cell" :title="`计算消耗 ${money(cell.spendMinor)} ${data.currency}；已满周期 ${cell.matureBatches} 个日期；统计中 ${cell.pendingBatches} 个日期`"><strong class="roi-rate">{{ percent(cell.roi) }}</strong><span class="roi-revenue">{{ money(cell.revenueMinor) }}</span><small>{{ cell.matureBatches }} 个日期已满</small></div></td><td v-if="can('marketing.entry')">—</td></tr></tfoot>
       </table>
     </div>
     <p v-else-if="loading" class="roi-empty" role="status">正在加载 ROI 汇总…</p>
-    <AdminPagination v-if="data" :page="page" :size="size" :total="data.total" :busy="loading" @update:page="load($event)" @update:size="size = $event; load()" />
+    <AdminPagination v-if="data" :page="page" :size="size" :total="data.total" :busy="loading" @update:page="load($event)" @update:size="load(1, $event)" />
     </StudioTableFocus>
     <p v-if="data" class="roi-note">{{ data.note }}</p>
   </section>

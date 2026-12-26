@@ -16,7 +16,8 @@ const working = computed(() => busy.value || saving.value || !!removingAccount.v
 const blankAccount = () => ({ accountId: '', originalAccountId: '', total: '', previousTotal: '' })
 const blankDrama = () => ({ dramaId: '', accountId: '', amount: '', saved: false })
 const cents = value => Math.round(Number(value || 0) * 100)
-const money = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value / 100)
+const amounts = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+const money = value => amounts.format(value / 100)
 const accountKey = id => String(id).trim().toLowerCase()
 const rowAccountKey = row => accountKey(row.originalAccountId || row.accountId)
 const savedPrevious = row => known.value.get(rowAccountKey(row)) ?? null

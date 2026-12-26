@@ -7,6 +7,7 @@ import { restoreStudioTheme, saveStudioTheme, setStudioTheme } from './admin-the
 import { useAdminConfirm } from './admin-confirm.js'
 const askAdmin = useAdminConfirm()
 import { adminBase, adminApiPath, isDemoAdmin } from './admin-routing.js'
+import { adminReadTimeout, fetchAdminJson } from './admin-read.js'
 import AdminDateRange from './AdminDateRange.vue'
 import { adminDate } from './admin-time.js'
 import AdminPagination from './AdminPagination.vue'
@@ -66,6 +67,7 @@ function switchSite(value){
 }
 const user = ref(null)
 const booting = ref(true)
+const bootFailure = ref('')
 const catalogReady = ref(false)
 const catalogLoading = ref(false)
 const catalogError = ref('')
@@ -249,8 +251,8 @@ async function api(path, options = {}) {
   if (method !== 'GET' && !csrfToken) csrfToken = (await api('/api/auth/csrf')).token
   const useWorkspace = !isDemoAdmin() && path.startsWith('/api/admin/') && path !== '/api/admin/me'
   const headers = { ...(useWorkspace ? { 'X-Nova-Site': selectedSite.value } : {}), ...(isDemoAdmin() ? { 'X-Nova-Demo-Admin': '1' } : {}), ...(method !== 'GET' ? { 'X-XSRF-TOKEN': csrfToken } : {}), ...(options.headers || {}) }
-  const response = await fetch(API_BASE + adminApiPath(path), { ...options, credentials: 'include', headers })
-  const payload = await response.json().catch(() => ({}))
+  const { response, payload } = await fetchAdminJson(API_BASE + adminApiPath(path),
+    { ...options, credentials: 'include', headers }, adminReadTimeout(path, method))
   if (!response.ok || payload.code !== 0) {
     if (response.status === 403) csrfToken = null
     const failure = new Error(payload.msg || payload.message || '请求失败 (' + response.status + ')')
@@ -382,6 +384,8 @@ watch([user,needsCatalog], ([current]) => {
 })
 
 async function load() {
+  booting.value = true
+  bootFailure.value = ''
   error.value = ''
   try {
     const access = await api('/api/admin/me')
@@ -397,8 +401,11 @@ async function load() {
     if(!panels.value.some(p=>p.id===activePanel.value)) selectPanel('library')
     else if(activePanel.value==='users') searchUsers()
     void refreshQualityCount()
-  } catch (e) { error.value = e.message }
-  finally { booting.value=false }
+  } catch (e) {
+    if (!e.status || e.status >= 500 || e.status === 429) {
+      bootFailure.value = '工作台暂时无法加载，请检查网络后重试。'
+    } else error.value = e.message
+  } finally { booting.value = false }
 }
 async function login() {
   if (loginBusy.value) return
@@ -636,6 +643,7 @@ onUnmounted(() => {
     <a :href="'https://'+workspace.key+'/'" aria-label="返回前台" title="返回前台"><span>返回前台</span><ArrowUpRight :size="15" /></a><button v-if="user" class="mobile-logout" aria-label="退出登录" @click="logout"><LogOut :size="18" /></button></div>
 </header>
 <AdminPanelStatus v-if="booting" message="正在打开工作台…" />
+<AdminPanelStatus v-else-if="bootFailure && !user" :error="bootFailure" retryable @retry="load" />
 <section v-else-if="!user" class="login-layout">
       <form class="admin-card admin-empty" @submit.prevent="login"><span class="login-shield"><AdminIcon name="shield" :size="24" /></span><h2>后台登录</h2><p class="studio-access-hint">{{ workspace.name }} · 内容与投放管理</p><label>后台账号<input v-model="adminUsername" autocomplete="username" placeholder="管理员或投手账号" /></label><label>登录密码<input v-model="adminPassword" type="password" autocomplete="current-password" placeholder="请输入登录密码" /></label><button class="admin-primary" :disabled="loginBusy">{{ loginBusy ? '正在登录…' : '登录' }}<AdminIcon name="chevron" :size="17" /></button><p v-if="error" class="admin-error" role="alert">{{ error }}</p><p class="login-footnote"><AdminIcon name="shield" :size="13" /> 仅限授权管理员及投手访问</p></form>
     </section>

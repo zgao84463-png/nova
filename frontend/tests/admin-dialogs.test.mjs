@@ -227,3 +227,118 @@ test('options retry is single-flight and cannot open an incomplete spend form', 
   s.openEntry()
   assert.equal(s.showEntry.value, true)
 })
+
+test('retry a failed page in place, but honor a changed draft on refresh', async () => {
+  const { requests, api } = pending()
+  const s = await marketing(api)
+  const day = s.filter.value.from
+  const first = s.load()
+  requests[0].resolve(sampleReport(day))
+  await first
+  const second = s.load(2, false, true)
+  requests[1].reject(new TypeError('Failed to fetch'))
+  await second
+  assert.equal(s.page.value, 1)
+  const retry = s.refresh()
+  assert.match(requests[2].path, /page=2/)
+  assert.doesNotMatch(requests[2].path, /history=|snapshot=/)
+  requests[2].reject(new TypeError('Failed to fetch'))
+  await retry
+  s.filter.value.sort = 'spend'
+  const changed = s.refresh()
+  assert.match(requests[3].path, /sort=spend/)
+  assert.match(requests[3].path, /page=1/)
+  assert.doesNotMatch(requests[3].path, /history=|snapshot=/)
+  requests[3].resolve(sampleReport(day))
+  await changed
+  assert.equal(s.applied.value.sort, 'spend')
+  assert.equal(s.readOnly.value, false)
+})
+
+test('initial timeout keeps editing locked until a valid result arrives', async () => {
+  const { requests, api } = pending()
+  const s = await marketing(api)
+  const first = s.load()
+  requests[0].reject(Object.assign(new Error('timeout'), { name: 'TimeoutError' }))
+  await first
+  assert.match(s.error.value, /超时/)
+  assert.equal(s.readOnly.value, true)
+  const recover = s.refresh()
+  requests[1].resolve(sampleReport(s.filter.value.from))
+  await recover
+  assert.equal(s.readOnly.value, false)
+  const lost = s.refresh()
+  requests[2].reject(Object.assign(new Error('denied'), { status: 403 }))
+  await lost
+  assert.equal(s.data.value, null)
+  assert.equal(s.readOnly.value, true)
+})
+
+test('a smaller result requests the last valid page with the new snapshot and its daily rows', async () => {
+  const { requests, api } = pending()
+  const s = await marketing(api)
+  const day = s.filter.value.from
+  const first = s.load()
+  requests[0].resolve({ ...sampleReport(day), total: 120 })
+  await first
+  const moved = s.load(6, false, true)
+  requests[1].resolve({ ...sampleReport(day, 6, 'new'), items: [] })
+  await Promise.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests.length, 3)
+  assert.match(requests[2].path, /page=2/)
+  assert.match(requests[2].path, /snapshot=new/)
+  assert.doesNotMatch(requests[2].path, /hasDaily=/)
+  requests[2].resolve(sampleReport(day, 2, 'new'))
+  await moved
+  assert.equal(s.page.value, 2)
+  assert.equal(s.data.value.snapshot, 'new')
+  assert.equal(s.daily.value.items[0].day, day)
+  const empty = s.load(2, false, true)
+  requests[3].resolve({ ...sampleReport(day, 2, null), items: [], total: 0 })
+  await empty
+  assert.equal(s.page.value, 1)
+  assert.equal(requests.length, 4)
+})
+
+test('superseded out-of-range pages cannot schedule a correction or replace new rows', async () => {
+  const { requests, api } = pending()
+  const s = await marketing(api)
+  const old = s.load(5)
+  const current = s.load(1)
+  requests[0].resolve({ ...sampleReport('2026-09-01', 5), items: [] })
+  await old
+  assert.equal(requests.length, 2)
+  requests[1].resolve(sampleReport('2026-09-02', 1))
+  await current
+  assert.equal(s.data.value.from, '2026-09-02')
+})
+
+test('resource detail remembers pageSize returned by the server and drops rows on revocation', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('MarketingAnalytics', { api },
+    'resource,resourcePage,resourceSize,loadResource')
+  s.resource.value = { filters: { dimension: 'ACCOUNT' } }
+  let read = s.loadResource(1, 50)
+  requests[0].resolve({ page: 1, pageSize: 50, total: 85, snapshot: 'details' })
+  await read
+  assert.equal(s.resourceSize.value, 50)
+  read = s.loadResource(2)
+  assert.match(requests[1].path, /size=50/)
+  assert.match(requests[1].path, /snapshot=details/)
+  assert.doesNotMatch(requests[1].path, /dashboard|hasDaily/)
+  requests[1].reject(Object.assign(new Error('denied'), { status: 403 }))
+  await read
+  assert.equal(s.resourcePage.value, null)
+})
+
+test('cached amount formatting tracks the report currency and keeps exact minor-unit display', async () => {
+  const s = await fixture('MarketingAnalytics', {}, 'data,money,moneyFormat')
+  const first = s.moneyFormat.value
+  assert.equal(s.money(123456), '$1,234.56')
+  assert.equal(s.money(-1), '-$0.01')
+  assert.equal(first, s.moneyFormat.value)
+  s.data.value = { currency: 'EUR' }
+  assert.equal(s.money(123456), '€1,234.56')
+  assert.notEqual(first, s.moneyFormat.value)
+})

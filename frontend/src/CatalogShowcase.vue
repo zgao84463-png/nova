@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import DramaCard from './DramaCard.vue'
 import PosterImage from './PosterImage.vue'
+import { heroSizes } from './poster-sizes.js'
 import CatalogPagination from './CatalogPagination.vue'
 import { siteName } from './site-brand.js'
 import { imageUrl } from './image-url.js'
@@ -161,7 +162,7 @@ watch([() => props.activeNav, genre, sort, requestedPage, query, () => myList.va
       <div v-if="heroImage && !heroFailed" class="spotlight-atmosphere" :style="{ backgroundImage: `url(${JSON.stringify(imageUrl(hero?.posterSizes?.[128] || heroImage))})` }" aria-hidden="true"></div>
       <div ref="stage" class="spotlight-stage" @touchstart.passive="startHeroSwipe" @touchend.passive="endHeroSwipe" @touchcancel="cancelHeroSwipe">
         <div class="spotlight-art">
-          <PosterImage v-if="heroImage && !heroFailed" :key="heroImage" class="spotlight-background" :src="heroImage" :variants="hero?.posterSizes" sizes="(max-width: 640px) 49vw, (max-width: 1000px) 42vw, 410px" :alt="hero.en || hero.title" fetchpriority="high" decoding="async" draggable="false" @error="heroFailed = true" />
+          <PosterImage v-if="heroImage && !heroFailed" :key="heroImage" class="spotlight-background" :src="heroImage" :variants="hero?.posterSizes" :sizes="heroSizes" :alt="hero.en || hero.title" fetchpriority="high" decoding="async" draggable="false" @error="heroFailed = true" />
           <div v-else class="spotlight-cover-fallback"><span>{{ siteName }} ORIGINALS</span><strong>{{ hero.en || hero.title }}</strong></div>
           <button class="spotlight-play" :aria-label="`Play ${hero.en || hero.title}`" @click="emit('play', hero)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 20 12 9 19Z" fill="currentColor" /></svg></button>
         </div>

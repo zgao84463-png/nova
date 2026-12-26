@@ -24,15 +24,34 @@ const detail = ref(null), detailLoading = ref(false), detailError = ref('')
 const detailTitle = computed(() => selectedDetail.value?.window ? '回收明细' : '付款客户明细')
 let detailVersion = 0
 const params = v => new URLSearchParams(Object.entries(v).filter(([,v])=>v!==''&&v!=null))
-const money = v => new Intl.NumberFormat('en-US',{style:'currency',currency:heatmap.value?.currency||props.query.currency||'USD'}).format(Number(v||0)/100)
+const moneyFormat = computed(() => new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: heatmap.value?.currency || props.query.currency || 'USD'
+}))
+const money = value => moneyFormat.value.format(Number(value || 0) / 100)
 import { recoveryMetrics } from './marketing-recovery.js'
 const batches = computed(() => (heatmap.value?.items || []).map(row => ({...row, recovery: recoveryMetrics(row)})))
 const max = computed(() => Math.max(1,...(heatmap.value?.items||[]).flatMap(r=>r.cells.map(c=>Number(c.revenueMinor||0)))))
 const shade = cell => cell.future ? {} : {background:`rgba(38,155,119,${.05+Math.sqrt(Number(cell.revenueMinor||0)/max.value)*.42})`}
 const statuses = { active:'生效中',canceled:'已取消',past_due:'逾期',unpaid:'未付款',incomplete:'首款未完成',incomplete_expired:'首款已过期',trialing:'试用中',paused:'已暂停' }
-async function load(next=1) {
-  const v = ++version; loading.value = true; error.value = ''
-  try { const r = await props.api('/api/admin/marketing/heatmap?'+params({...batchQuery.value,page:next,size:size.value})); if(v===version){heatmap.value=r;page.value=r.page} } catch(e){if(v===version)error.value=e.message} finally{if(v===version)loading.value=false}
+let heatTarget, detailTarget
+async function load(next = 1, limit = size.value) {
+  const current = ++version
+  heatTarget = { next, limit }
+  loading.value = true
+  error.value = ''
+  try {
+    const result = await props.api('/api/admin/marketing/heatmap?' + params({
+      ...batchQuery.value, page: next, size: limit
+    }))
+    if (current !== version) return
+    heatmap.value = result
+    page.value = result.page
+    size.value = limit
+  } catch (e) {
+    if (current !== version) return
+    if ([401, 403].includes(e.status)) { closeDetail(); heatmap.value = null }
+    error.value = e.status || e.name === 'TimeoutError' ? e.message : '热力表加载失败，请检查网络后重试。'
+  } finally { if (current === version) loading.value = false }
 }
 async function loadRenewals() {
   const v = ++renewalVersion; renewalError.value = ''
@@ -49,6 +68,7 @@ function openDetail(row, window = null) {
 }
 async function loadDetail(next = 1) {
   const request = ++detailVersion
+  detailTarget = next
   const { day, window } = selectedDetail.value
   detailLoading.value = true
   detailError.value = ''
@@ -59,7 +79,11 @@ async function loadDetail(next = 1) {
     const data = await props.api('/api/admin/marketing/' + endpoint + '?' + params(query))
     if (request === detailVersion) detail.value = data
   } catch (err) {
-    if (request === detailVersion) detailError.value = err.message
+    if (request !== detailVersion) return
+    if ([401, 403].includes(err.status)) {
+      detail.value = selectedCustomer.value = selectedOrder.value = null
+    }
+    detailError.value = err.status || err.name === 'TimeoutError' ? err.message : '明细加载失败，请检查网络后重试。'
   } finally {
     if (request === detailVersion) detailLoading.value = false
   }
@@ -138,10 +162,10 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
         </template>
       </StudioDialog>
     <template v-if="showHeatmap">
-      <p v-if="error" class="insight-error" role="alert">{{ error }} <button @click="load(page)">重试</button></p>
+      <p v-if="error" class="insight-error" role="alert">{{ error }} <button @click="load(heatTarget.next, heatTarget.limit)">重试</button></p>
       <template v-if="heatmap">
         <p v-if="!daily && heatmap.byDrama" class="basis-note">单剧无法分摊投放消耗，仅展示回收金额。</p>
-        <div :key="page" class="heatmap-scroll studio-table-viewport" role="region" tabindex="0" :class="{'daily-receipts':daily}" :aria-label="daily ? '每日对账' : '365 天批次回款'" :aria-busy="loading"><table>
+        <div :key="page + '-' + size" class="heatmap-scroll studio-table-viewport" role="region" tabindex="0" :class="{'daily-receipts':daily}" :aria-label="daily ? '每日对账' : '365 天批次回款'" :aria-busy="loading"><table>
           <thead><tr>
             <th scope="col">{{ basisLabel }}</th><th scope="col">投放消耗</th>
             <th scope="col" :title="daily ? '当日主动付款到账金额' : operator ? 'D0–D364 主动付款合计' : 'D0–D364 已到账回款合计，含关联续订，未扣退款'">{{ daily ? '业务成交金额' : '总回收' }}</th>
@@ -186,14 +210,14 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
             <tr v-if="!heatmap.items.length"><td :colspan="heatmap.windows.length + (operator ? 4 : 6)">暂无投放批次</td></tr>
           </tbody>
         </table></div>
-        <AdminPagination :page="page" :size="size" :sizes="[10,20]" :total="heatmap.total" :busy="loading" @update:page="load($event)" @update:size="size=$event;load()" />
+        <AdminPagination :page="page" :size="size" :sizes="[10,20]" :total="heatmap.total" :busy="loading" @update:page="load($event)" @update:size="load(1, $event)" />
       </template>
       <p v-else-if="loading" role="status">正在查询回款…</p>
     </template>
     <StudioDialog v-if="!operator && selectedDetail" class="renewal-detail" size="full" stable :title="detailTitle"
       :subtitle="basisLabel+' '+selectedDetail.day+' · '+(daily?'主动付款':selectedDetail.window?windowLabel(selectedDetail.window):'365 天内主动付款')+' · UTC−7'"
       @close="closeDetail">
-        <p v-if="detailError" class="insight-error" role="alert">{{ detailError }} <button type="button" @click="loadDetail(detail?.page || 1)">重试</button></p>
+        <p v-if="detailError" class="insight-error" role="alert">{{ detailError }} <button type="button" @click="loadDetail(detailTarget)">重试</button></p>
         <p v-else-if="detailLoading && !detail" role="status">正在查询明细…</p>
         <AdminUserActivity v-if="selectedCustomer" :key="selectedCustomer.subject" :api="api" :user="selectedCustomer"
           @close="selectedCustomer = null" />

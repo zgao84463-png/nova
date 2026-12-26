@@ -6,3 +6,6 @@ export function posterCandidates(variants, thumbnail = false) {
   const selected = thumbnail && widths.includes(128) ? [128] : widths
   return selected.map(width => variants[width] + ' ' + width + 'w').join(', ')
 }
+
+// Used by both the responsive preload and the mounted hero.
+export const heroSizes = '(max-width: 640px) 49vw, (max-width: 1000px) 42vw, 410px'

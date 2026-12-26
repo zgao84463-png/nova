@@ -2,7 +2,10 @@
 import { computed } from 'vue'
 const props = defineProps({ rows: Array, currency: String, threshold: Number, resourceLabel: { type: Function, default: row => row.label } })
 const emit = defineEmits(['select'])
-const money = v => new Intl.NumberFormat('en-US',{style:'currency',currency:props.currency||'USD'}).format(Number(v||0)/100)
+const moneyFormat = computed(() => new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: props.currency || 'USD'
+}))
+const money = value => moneyFormat.value.format(Number(value || 0) / 100)
 const points = computed(() => (props.rows || []).filter(r => r.firstRoi != null))
 const maxSpend = computed(() => Math.max(1,...points.value.map(r=>r.spendMinor)))
 const maxRoi = computed(() => Math.max(1,Number(props.threshold||1)*1.2,...points.value.map(r=>r.firstRoi)))

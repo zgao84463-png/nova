@@ -93,6 +93,7 @@ watch(() => props.page, async () => {
   </div>
   <StudioDialog v-if="visible" class="studio-table-dialog" size="full" stable :title="title" :subtitle="subtitle"
     :error="error" close-label="退出放大查看" @close="close">
+    <slot name="status" />
     <div ref="stage" class="studio-focus-stage"></div>
   </StudioDialog>
 </template>
@@ -113,7 +114,9 @@ watch(() => props.page, async () => {
  max-height:none;min-height:0;min-width:0;max-width:100%;overflow:auto;overscroll-behavior-y:auto
 }
 .admin-shell .studio-table-dialog .studio-table-content .report-tools{margin-top:0;flex:none}
-@media(min-height:520px) and (min-width:350px){
+/* Narrow layouts wrap the toolbar and pager. Allow one scrolling dialog body
+   on short screens so a retry message cannot squeeze the grid down to its header. */
+@media(min-height:520px) and (min-width:641px),(min-height:600px) and (min-width:350px){
  .admin-shell .studio-table-dialog:not(:has(>.studio-dialog-error)) :is(.studio-dialog-body,.studio-focus-stage,.studio-table-content,.report-grid){
    display:flex;flex-flow:column nowrap;min-height:0;min-width:0;flex:1 1 0
  }

@@ -7,7 +7,10 @@ const max = computed(() => Math.max(props.ratio ? 1 : props.count ? 4 : 100, ...
 const x = i => left + i / Math.max(1, data.value.length - 1) * (width - left - right)
 const y = value => height - bottom - (Number(value) || 0) / max.value * (height - bottom - top)
 const segments = computed(() => { let parts = '', active = false; data.value.forEach((row, i) => { if (row[props.field] == null) { active = false; return } parts += `${active ? 'L' : 'M'}${x(i)},${y(row[props.field])} `; active = true }); return parts })
-const format = value => props.ratio ? Number(value).toFixed(2) + '×' : props.count ? new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 }).format(value) : new Intl.NumberFormat('en-US', { style: 'currency', currency: props.currency, maximumFractionDigits: 0 }).format(value / 100)
+const axisFormat = computed(() => props.count
+  ? new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
+  : new Intl.NumberFormat('en-US', { style: 'currency', currency: props.currency, maximumFractionDigits: 0 }))
+const format = value => props.ratio ? Number(value).toFixed(2) + '×' : axisFormat.value.format(props.count ? value : value / 100)
 const singleValue = computed(() => {
   const n = data.value[0]?.[props.field]
   if (n == null) return props.ratio ? '无消耗' : '无数据'
