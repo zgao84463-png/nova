@@ -17,6 +17,9 @@ public interface BotTrafficService {
 
     Map<String, Object> summary(Map<String, String> filters);
 
+    /** One requested ranking, bounded by the already displayed overview. */
+    Map<String, Object> ranking(Map<String, String> filters);
+
     Map<String, Object> search(Map<String, String> filters);
 
     /** Authenticated, session-scoped pagination. Non-HTTP callers retain the live search contract. */

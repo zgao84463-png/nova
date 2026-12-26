@@ -49,10 +49,20 @@ class SiteWorkspaceIntegrationTest {
     for(int i=0;i<(NOVA.equals(site)?3:2);i++) {
      jdbc.update("INSERT INTO nova_bot_traffic(created_at,action,kind,ip,path) VALUES(?,?,?,?,?)",
              TrafficValues.now(),"BLOCKED","AI_AGENT","192.0.2.9",marker);
+     jdbc.update("INSERT INTO nova_bot_traffic(created_at,action,kind,ip,path) VALUES(?,?,?,?,?)",
+             AdminTime.utcStart(AdminTime.today().minusDays(5)),"BLOCKED","AI_AGENT","192.0.2.9",marker);
      jdbc.update("INSERT INTO nova_system_log(id,created_at,level,category,module,trace_id,method,path,status,duration_ms,actor,message,exception_class,reason,stack) "+
              "VALUES(?,?,'INFO','ACCESS','HTTP','','GET',?,200,12,'ADMIN',?,'','','')",
              TrafficValues.uuid(),TrafficValues.now(),marker,site);
     }
+   });
+   Map<String,String> period=new HashMap<>();
+   period.put("view","overview");
+   period.put("from",AdminTime.today().minusDays(5).toString());
+   period.put("to",period.get("from"));
+   for(String site:Arrays.asList(NOVA,GLOWS,NOVA,GLOWS)) scoped(site,()->{
+    Map<?,?> selected=(Map<?,?>)bots.summary(period).get("range");
+    assertEquals(NOVA.equals(site)?3L:2L,selected.get("total"));
    });
    scoped(NOVA,()->{
     String logToken=(String)systemLogs.search(q,session).get("snapshot");

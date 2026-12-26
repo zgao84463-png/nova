@@ -88,6 +88,7 @@ class BotTrafficIntegrationTest {
 
     @Test void recorderFailureNeverChangesTheResponse() throws Exception {
         BotTrafficService broken=new BotTrafficService(){public void record(MetaBotTraffic.Kind k,javax.servlet.http.HttpServletRequest r,int s){throw new IllegalStateException("db down");}
+            public Map<String,Object> ranking(Map<String,String> f){return Collections.emptyMap();}
             public int flush(){return 0;}public int purge(){return 0;}public Map<String,Object> summary(Map<String,String> f){return null;}public Map<String,Object> search(Map<String,String> f){return null;}};
         @SuppressWarnings("unchecked") ObjectProvider<BotTrafficService> provider=org.mockito.Mockito.mock(ObjectProvider.class);
         org.mockito.Mockito.when(provider.getIfAvailable()).thenReturn(broken);

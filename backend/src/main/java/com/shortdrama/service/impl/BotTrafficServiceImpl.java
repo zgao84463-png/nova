@@ -26,6 +26,7 @@ public class BotTrafficServiceImpl implements BotTrafficService {
     private static final String INSERT = "INSERT INTO nova_bot_traffic(created_at,action,kind,status,ip,country,method,host,path,ua) VALUES (?,?,?,?,?,?,?,?,?,?)";
     private final JdbcTemplate jdbc;
     private final SystemQueryPages pages = new SystemQueryPages();
+    private final BotTimeBuckets buckets;
     private final int retentionDays;
     private final java.util.concurrent.ConcurrentMap<String,BlockingQueue<Object[]>> queues=new java.util.concurrent.ConcurrentHashMap<>();
     private final int capacity;
@@ -35,6 +36,7 @@ public class BotTrafficServiceImpl implements BotTrafficService {
 
     public BotTrafficServiceImpl(JdbcTemplate jdbc, @Value("${app.bot-traffic.retention-days:90}") int retentionDays,
                                  @Value("${app.bot-traffic.queue-capacity:20000}") int capacity) {
+        this.buckets = new BotTimeBuckets(jdbc);
         this.jdbc = jdbc; this.retentionDays = Math.max(7, Math.min(retentionDays, 3650));
         this.capacity = Math.max(100, capacity);
     }
@@ -92,13 +94,14 @@ public class BotTrafficServiceImpl implements BotTrafficService {
         } catch (RuntimeException e) {
             log.warn("Bot traffic retention cleanup failed: {}", e.getClass().getSimpleName());
         }
+        if (total > 0) buckets.invalidate();
         return total;
     }
 
-    private static LocalDate[] range(Map<String, String> f, int defaultDays) {
+    private static LocalDate[] range(Map<String, String> f, int defaultDays, LocalDate today) {
         LocalDate from, to;
         try {
-            to = LocalDate.parse(f.getOrDefault("to", AdminTime.today().toString()));
+            to = LocalDate.parse(f.getOrDefault("to", today.toString()));
             from = LocalDate.parse(f.getOrDefault("from", to.minusDays(defaultDays - 1).toString()));
         } catch (Exception e) { throw bad(); }
         if (to.isBefore(from) || to.toEpochDay() - from.toEpochDay() > 365) throw bad();
@@ -113,21 +116,13 @@ public class BotTrafficServiceImpl implements BotTrafficService {
         return m;
     }
 
-    private static void add(Map<String,Object> counts, String kind, String action, long n) {
-        if (KINDS.contains(kind)) counts.put(kind, (Long)counts.get(kind) + n);
-        String bucket = "BLOCKED".equals(action) ? "blocked" : "allowed";
-        counts.put(bucket, (Long)counts.get(bucket) + n);
-        counts.put("total", (Long)counts.get("total") + n);
-    }
-
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String,Object> summary(Map<String,String> f) {
-        LocalDate[] r = range(f, 30);
         LocalDate today = AdminTime.today();
+        LocalDate[] r = range(f, 30, today);
         LocalDate week = today.minusDays(6), month = today.minusDays(29);
         LocalDateTime start = AdminTime.utcStart(r[0]), end = AdminTime.utcStart(r[1].plusDays(1));
-        LocalDateTime recent = AdminTime.utcStart(month), tomorrow = AdminTime.utcStart(today.plusDays(1));
         Map<String,Object> current = zero(), last7 = zero(), last30 = zero(), selected = zero();
         Map<LocalDate,Map<String,Object>> days = new LinkedHashMap<>();
         for (LocalDate day = r[0]; !day.isAfter(r[1]); day = day.plusDays(1)) {
@@ -137,32 +132,19 @@ public class BotTrafficServiceImpl implements BotTrafficService {
             days.put(day, row);
         }
 
-        // One aggregation for all four cards and the chart. Do not read the gap
-        // when the selected period is disjoint from the latest thirty days.
-        String window = "(created_at>=? AND created_at<?)";
-        Object[] bounds;
-        if (end.isBefore(recent) || start.isAfter(tomorrow)) {
-            window += " OR " + window;
-            bounds = new Object[]{start, end, recent, tomorrow};
-        } else {
-            bounds = new Object[]{start.isBefore(recent) ? start : recent, end.isAfter(tomorrow) ? end : tomorrow};
-        }
-        String grouped = "SELECT " + AdminTime.sqlDay("created_at") + " d,kind,action,COUNT(*) c,MAX(id) last_id"
-                + " FROM nova_bot_traffic WHERE " + window + " GROUP BY d,kind,action";
+        boolean deferred = "overview".equals(f.get("view"));
         long through = 0;
-        for (Map<String,Object> row : jdbc.queryForList(grouped, bounds)) {
-            LocalDate day = LocalDate.parse(row.get("d").toString());
-            String kind = String.valueOf(row.get("kind")), action = String.valueOf(row.get("action"));
-            long n = ((Number)row.get("c")).longValue();
+        for (BotTimeBuckets.Bucket bucket : buckets.read(r[0], r[1], today, deferred, "1".equals(f.get("fresh")))) {
+            LocalDate day = bucket.day;
             if (days.containsKey(day)) {
-                add(days.get(day), kind, action, n);
-                add(selected, kind, action, n);
-                through = Math.max(through, ((Number)row.get("last_id")).longValue());
+                bucket.addTo(days.get(day));
+                bucket.addTo(selected);
+                through = Math.max(through, bucket.through);
             }
             if (day.isBefore(month) || day.isAfter(today)) continue;
-            add(last30, kind, action, n);
-            if (!day.isBefore(week)) add(last7, kind, action, n);
-            if (day.equals(today)) add(current, kind, action, n);
+            bucket.addTo(last30);
+            if (!day.isBefore(week)) bucket.addTo(last7);
+            if (day.equals(today)) bucket.addTo(current);
         }
 
         Map<String,Object> out = new LinkedHashMap<>();
@@ -174,10 +156,14 @@ public class BotTrafficServiceImpl implements BotTrafficService {
         // Preserve BIGINT precision in the browser. Detail drilldowns can exclude
         // records inserted after the overview without freezing manual searches.
         out.put("throughId", Long.toString(through));
-        boolean empty = through == 0;
-        out.put("topIps", empty ? Collections.emptyList() : rank("ip,MAX(country) country", "ip", start, end));
-        out.put("topUas", empty ? Collections.emptyList() : rank("MIN(ua) ua", "CAST(ua AS BINARY)", start, end));
-        out.put("topPaths", empty ? Collections.emptyList() : rank("MIN(path) path", "CAST(path AS BINARY)", start, end));
+        if (deferred) {
+            out.put("ranksDeferred", true);
+        } else {
+            // Preserve the original complete response for clients that have not upgraded yet.
+            out.put("topIps", rank("ip", start, end, through));
+            out.put("topUas", rank("ua", start, end, through));
+            out.put("topPaths", rank("path", start, end, through));
+        }
         out.put("from", r[0].toString());
         out.put("to", r[1].toString());
         out.put("retentionDays", retentionDays);
@@ -187,14 +173,40 @@ public class BotTrafficServiceImpl implements BotTrafficService {
         return out;
     }
 
-    // Both SQL fragments are fixed at the three call sites above. Paths and UAs
-    // use byte equality on both sides of a ranking-to-detail lookup.
-    private List<Map<String,Object>> rank(String columns, String group, LocalDateTime from, LocalDateTime until) {
+    private static long limitId(String value) {
+        if (value == null || !value.matches("[0-9]{1,19}")) throw bad();
+        try { return Long.parseLong(value); }
+        catch (NumberFormatException ex) { throw bad(); }
+    }
+
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String,Object> ranking(Map<String,String> f) {
+        LocalDate[] r = range(f, 30, AdminTime.today());
+        long through = limitId(f.get("throughId"));
+        return Collections.singletonMap("items", rank(f.getOrDefault("by",""),
+                AdminTime.utcStart(r[0]), AdminTime.utcStart(r[1].plusDays(1)), through));
+    }
+
+    private List<Map<String,Object>> rank(String dimension, LocalDateTime from, LocalDateTime until, long through) {
+        // Select only a fixed SQL expression. Paths and UAs use the same byte
+        // equality here and in the drilldown. Do not interpolate request values.
+        String columns, group;
+        switch (dimension) {
+            case "ip": columns = "ip,MAX(country) country"; group = "ip"; break;
+            case "ua": columns = "MIN(ua) ua"; group = "CAST(ua AS BINARY)"; break;
+            case "path": columns = "MIN(path) path"; group = "CAST(path AS BINARY)"; break;
+            default: throw bad();
+        }
+        if (through == 0) return Collections.emptyList();
+        // The ID upper bound typically includes almost the entire table. For
+        // IP grouping keep MySQL free to choose the IP/time or time index instead.
+        String hint = "ip".equals(dimension) ? " IGNORE INDEX (PRIMARY)" : "";
         String sql = "SELECT " + columns + ", COUNT(*) total, SUM(action='BLOCKED') blocked,"
-                + " SUM(action='ALLOWED') allowed, MAX(created_at) last_at FROM nova_bot_traffic"
-                + " WHERE created_at>=? AND created_at<? GROUP BY " + group
+                + " SUM(action='ALLOWED') allowed, MAX(created_at) last_at FROM nova_bot_traffic" + hint
+                + " WHERE created_at>=? AND created_at<? AND id<=? GROUP BY " + group
                 + " ORDER BY total DESC," + group + " LIMIT 10";
-        return AdminTime.utcRows(jdbc.queryForList(sql, from, until), "last_at");
+        return AdminTime.utcRows(jdbc.queryForList(sql, from, until, through), "last_at");
     }
 
     @Override
@@ -204,7 +216,7 @@ public class BotTrafficServiceImpl implements BotTrafficService {
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String,Object> search(Map<String,String> f, String session) {
-        LocalDate[] r = range(f, 1);
+        LocalDate[] r = range(f, 1, AdminTime.today());
         int page, size;
         try {
             page = Integer.parseInt(f.getOrDefault("page", "1"));
@@ -241,9 +253,7 @@ public class BotTrafficServiceImpl implements BotTrafficService {
         }
         String through = f.getOrDefault("throughId", "");
         if (!through.isEmpty()) {
-            if (!through.matches("[0-9]{1,19}")) throw bad();
-            try { args.add(Long.parseLong(through)); }
-            catch (NumberFormatException e) { throw bad(); }
+            args.add(limitId(through));
             where.append(" AND id<=?");
         }
         return pages.query(session, f.get("snapshot"), page, size, where.toString(), args,

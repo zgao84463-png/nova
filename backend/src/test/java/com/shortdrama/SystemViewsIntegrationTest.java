@@ -7,6 +7,7 @@ import com.shortdrama.utils.TrafficValues;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Collections;
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -118,6 +119,28 @@ class SystemViewsIntegrationTest {
         mvc.perform(request(BOTS).session(owner).param("exact","unsupported")).andExpect(status().isBadRequest());
         mvc.perform(request(BOTS).session(owner).param("throughId","-1")).andExpect(status().isBadRequest());
         mvc.perform(request(BOTS).session(owner).param("exact","path")).andExpect(status().isBadRequest());
+    }
+    @Test void deferredRanksUseTheOriginalBoundAndNeverExposeOtherDimensions() throws Exception {
+        bot(start,"192.0.2.2","/a","SampleAgent",true);
+        bot(start.plusSeconds(1),"192.0.2.2","/a","SampleAgent",false);
+        JsonNode overview=read(request(BOTS+"/summary").param("view","overview"));
+        assertTrue(overview.path("ranksDeferred").asBoolean());
+        assertFalse(overview.has("topIps") || overview.has("topUas") || overview.has("topPaths"));
+        String limit=overview.get("throughId").asText();
+        bot(start.plusHours(1),"192.0.2.2","/a","SampleAgent",true);
+        for (String key : Arrays.asList("ip","ua","path")) {
+            JsonNode ranked=read(request(BOTS+"/ranking").param("by",key).param("throughId",limit));
+            assertEquals(2, ranked.at("/items/0/total").asInt());
+            assertEquals(1, ranked.at("/items/0/blocked").asInt());
+            assertEquals(1, ranked.at("/items/0/allowed").asInt());
+            for (String column : Arrays.asList("ip","ua","path")) {
+                assertEquals(column.equals(key), ranked.at("/items/0").has(column));
+            }
+        }
+        assertEquals(3,read(request(BOTS+"/summary")).at("/topIps/0/total").asInt());
+        mvc.perform(request(BOTS+"/ranking").session(owner).param("by","other").param("throughId",limit)).andExpect(status().isBadRequest());
+        mvc.perform(request(BOTS+"/ranking").session(owner).param("by","ip")).andExpect(status().isBadRequest());
+        mvc.perform(request(BOTS+"/ranking").param("by","ip").param("throughId",limit)).andExpect(status().isForbidden());
     }
     @Test void botOverviewUsesOneCalendarAndHonorsEmptyPeriods() throws Exception {
         LocalDate today=AdminTime.today();

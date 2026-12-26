@@ -90,10 +90,16 @@ def fixture(endpoint, q):
             retentionDays=90,
             throughId=FENCE,
             trend=[dict(day=q["from"], **counts), dict(day=q["to"], **counts)],
-            topIps=[dict(ip="192.0.2.1", country="US", last_at=now, **counts)],
-            topPaths=[dict(path="/", last_at=now, **counts)],
-            topUas=[dict(ua=UA, last_at=now, **counts)],
+            ranksDeferred=True,
         )
+    if endpoint == "bot-traffic/ranking":
+        assert q["throughId"] == FENCE
+        sample = {
+            "ip": dict(ip="192.0.2.1", country="US"),
+            "path": dict(path="/"),
+            "ua": dict(ua=UA),
+        }[q["by"]]
+        return dict(items=[dict(**sample, last_at=now, **counts)])
     if endpoint == "bot-traffic":
         return page(
             [
@@ -259,6 +265,10 @@ def exercise(browser, site, width):
         pg.locator(".bot-metrics").wait_for()
         dimensions(pg)
         assert not any(x[0] == "bot-traffic" for x in requests)
+        assert last("bot-traffic/summary").get("view") == "overview"
+        assert all(
+            q["by"] == "ip" for name, q in requests if name == "bot-traffic/ranking"
+        )
         chart = pg.get_by_role("slider")
         chart.press("Home")
         assert chart.get_attribute("aria-valuenow") == "1"
@@ -270,8 +280,17 @@ def exercise(browser, site, width):
             ("访问路径", "path", "/"),
             ("User-Agent", "q", UA),
         ]:
+            if field == "path":
+                failures["bot-traffic/ranking"] = 500
             button(pg, option).click()
+            if field == "path":
+                pg.locator(".bot-ranking [role=alert]").wait_for()
+                assert pg.locator(".bot-metrics").is_visible()
+                action(pg.locator(".bot-ranking"), "重试", "bot-traffic/ranking")
             pg.locator(".bot-link").first.click()
+            assert last("bot-traffic/ranking")["by"] == (
+                "ua" if field == "q" else field
+            )
             modal = pg.get_by_role("dialog", name="机器人判定明细")
             modal.locator(".bot-record").first.wait_for()
             assert last("bot-traffic")[field] == expected
@@ -285,11 +304,20 @@ def exercise(browser, site, width):
                 "bot-traffic"
             )
             pg.keyboard.press("Escape")
+        button(pg, "IP 地址").click()
+        pg.locator(".bot-link").first.wait_for()
+        assert [q["by"] for name, q in requests if name == "bot-traffic/ranking"] == [
+            "ip",
+            "path",
+            "path",
+            "ua",
+        ]
         failures["bot-traffic/summary"] = 500
         button(pg, "刷新").click()
         pg.get_by_role("alert").wait_for()
         assert pg.locator(".bot-link").first.is_disabled()
         action(pg, "重试", "bot-traffic/summary")
+        assert last("bot-traffic/summary")["fresh"] == "1"
         pg.get_by_role("alert").wait_for(state="detached")
         action(pg, "判定明细", "bot-traffic")
         pg.locator(".bot-table .bot-record").first.wait_for()

@@ -80,12 +80,12 @@ class SystemQueryPagesTest {
             @Override public List<Map<String,Object>> queryForList(String sql, Object... args) {
                 queries.add(sql);
                 bindings.add(args.length);
-                if (!sql.contains("GROUP BY d,kind,action")) return Collections.emptyList();
+                if (!sql.endsWith(" GROUP BY d")) return Collections.emptyList();
                 Map<String,Object> row = new LinkedHashMap<>();
                 row.put("d", today);
-                row.put("action","BLOCKED");
-                row.put("kind","AI_AGENT");
                 row.put("c", 7L);
+                row.put("blocked", 7L);
+                for (String kind : BotTrafficServiceImpl.KINDS) row.put(kind, kind.equals("AI_AGENT") ? 7L : 0L);
                 row.put("last_id", 9007199254740993L);
                 return Collections.singletonList(row);
             }
@@ -104,5 +104,45 @@ class SystemQueryPagesTest {
         assertEquals(4, bindings.get(4).intValue());
         assertEquals("0", empty.get("throughId"));
         assertEquals(summary.get("today"), empty.get("today"));
+    }
+    @Test void quickOverviewReusesCompletedDaysOnlyAndExplicitRefreshReadsEverything() {
+        List<Object[]> bounds = new ArrayList<>();
+        LocalDate today = AdminTime.today();
+        JdbcTemplate db = new JdbcTemplate() {
+            @Override public List<Map<String,Object>> queryForList(String sql, Object... args) {
+                assertTrue(sql.endsWith(" GROUP BY d"));
+                bounds.add(args);
+                List<Map<String,Object>> result = new ArrayList<>();
+                for (int age : new int[]{29,7,2,1,0}) {
+                    LocalDate d = today.minusDays(age);
+                    if (AdminTime.utcStart(d).isBefore((java.time.LocalDateTime)args[0])) continue;
+                    Map<String,Object> row = new LinkedHashMap<>();
+                    row.put("d", d);
+                    row.put("last_id", 100L - age);
+                    long count = age < 2 ? bounds.size() : 10L;
+                    row.put("c", count);
+                    row.put("blocked", count);
+                    for (String kind : BotTrafficServiceImpl.KINDS) row.put(kind, kind.equals("AI_AGENT") ? count : 0L);
+                    result.add(row);
+                }
+                return result;
+            }
+        };
+        BotTrafficServiceImpl bots = new BotTrafficServiceImpl(db, 90, 200);
+        Map<String,String> query = new HashMap<>();
+        query.put("view", "overview");
+        Map<String,Object> cold = bots.summary(query);
+        assertEquals(1, bounds.size());
+        assertEquals(32L, ((Map<?,?>)cold.get("range")).get("total"));
+        assertEquals(AdminTime.utcStart(today.minusDays(29)), bounds.get(0)[0]);
+        query.put("from", today.minusDays(6).toString());
+        Map<String,Object> warm = bots.summary(query);
+        assertEquals(2, bounds.size());
+        assertEquals(AdminTime.utcStart(today.minusDays(1)), bounds.get(1)[0]);
+        assertEquals(14L, ((Map<?,?>)warm.get("range")).get("total"));
+        assertEquals(34L, ((Map<?,?>)warm.get("last30")).get("total"));
+        query.put("fresh", "1");
+        bots.summary(query);
+        assertEquals(AdminTime.utcStart(today.minusDays(29)), bounds.get(2)[0]);
     }
 }

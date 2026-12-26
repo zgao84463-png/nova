@@ -119,7 +119,7 @@ test('empty and low-volume groups do not imply an incorrect rate', () => {
 })
 test('deadlines cover the two read-only screens but never modify POST behavior', () => {
   assert.equal(adminReadTimeout('/api/admin/logs/archives/example?size=10','GET'), 90000)
-  for (const route of ['logs', 'logs/status', 'logs/detail/example', 'logs/archives', 'bot-traffic', 'bot-traffic/summary']) {
+  for (const route of ['logs', 'logs/status', 'logs/detail/example', 'logs/archives', 'bot-traffic', 'bot-traffic/summary', 'bot-traffic/ranking']) {
     assert.equal(adminReadTimeout('/api/admin/'+route+'?page=1','GET'), 45000)
   }
   assert.equal(adminReadTimeout('/api/admin/logs/maintenance','POST'), 0)

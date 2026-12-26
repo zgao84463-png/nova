@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Activity, ArrowUpRight, ChartNoAxesColumn, CheckCircle2, ChevronRight, CircleHelp, ListFilter, RefreshCw, ShieldBan, ShieldCheck } from '@lucide/vue'
 import AdminDateRange from './AdminDateRange.vue'
 import StudioDialog from './StudioDialog.vue'
@@ -15,7 +15,7 @@ import './system-workspace.css'
 const props = defineProps({ api: Function })
 const tab = ref('overview'), ranking = ref('ip')
 const range = reactive(adminRange(30))
-const summary = createSystemRead(props.api, args => queryUrl('/api/admin/bot-traffic/summary', args))
+const summary = createSystemRead(props.api, args => queryUrl('/api/admin/bot-traffic/summary', { ...args, view: 'overview' }))
 const data = computed(() => summary.data)
 const totals = computed(() => botCard(data.value?.range))
 const stale = computed(() => summary.busy || !!summary.error || changedFilters(range, summary.applied))
@@ -27,14 +27,22 @@ const kinds = [
   ['CRAWLER_UNVERIFIED', '未验证爬虫', 'unverified', 'allowed'],
 ]
 const ranks = { ip: ['IP 地址', 'topIps'], path: ['访问路径', 'topPaths'], q: ['User-Agent', 'topUas'] }
-const rankRows = computed(() => (data.value?.[ranks[ranking.value][1]] || []).map(row => ({
+const rankArea = ref(null), rankVisible = ref(false)
+const rankQueries = Object.fromEntries(Object.keys(ranks).map(key => [
+  key, createSystemRead(props.api, args => queryUrl('/api/admin/bot-traffic/ranking', args))
+]))
+const activeRank = computed(() => rankQueries[ranking.value])
+const rankItems = computed(() => data.value?.ranksDeferred
+  ? activeRank.value.data?.items
+  : data.value?.[ranks[ranking.value][1]])
+const rankRows = computed(() => (rankItems.value || []).map(row => ({
   ...row, value: row[ranking.value === 'q' ? 'ua' : ranking.value] || '',
 })))
 const dropped = computed(() => Number(data.value?.dropped || 0) + Number(data.value?.writeFailures || 0))
 const details = ref(null), initial = ref(null), drilldown = ref(null), rulesOpen = ref(false)
 const loading = computed(() => tab.value === 'overview' ? summary.busy : details.value?.busy)
-function loadSummary() {
-  return summary.run(range)
+function loadSummary(fresh = false) {
+  return summary.run({ ...range, fresh: fresh === true ? 1 : undefined })
 }
 function choosePeriod(days) {
   Object.assign(range, adminRange(days))
@@ -52,21 +60,49 @@ function navigate(next) {
   tab.value = next
 }
 function overviewPeriod() {
-  return { ...summary.applied, throughId: data.value?.throughId }
+  return { from: summary.applied.from, to: summary.applied.to, throughId: data.value?.throughId }
 }
 function openTotal() {
   if (!stale.value) drilldown.value = overviewPeriod()
 }
 function refresh() {
-  if (tab.value === 'overview') void loadSummary()
+  if (tab.value === 'overview') void loadSummary(true)
   else void details.value?.refresh()
 }
 function drill(key, value) {
   if (!summary.applied || stale.value) return
   drilldown.value = botDrill(key, value, overviewPeriod())
 }
+// The summary is immediately usable while only the visible ranking loads.
+// A new overview invalidates all three lists, including in-flight responses.
+let observer
+function clearRanks() {
+  for (const query of Object.values(rankQueries)) query.clear()
+}
+watch(data, clearRanks)
+watch(rankArea, target => {
+  observer?.disconnect()
+  rankVisible.value = false
+  if (!target) return
+  if (typeof IntersectionObserver === 'undefined') { rankVisible.value = true; return }
+  observer = new IntersectionObserver(([entry]) => {
+    if (entry.target === rankArea.value) rankVisible.value = entry.isIntersecting
+  }, { rootMargin: '180px 0px' })
+  observer.observe(target)
+}, { flush: 'post' })
+watch([rankVisible, tab, data, ranking, stale], () => {
+  if (tab.value !== 'overview' || !rankVisible.value || stale.value ||
+      !data.value?.ranksDeferred || !totals.value.total) return
+  const query = activeRank.value
+  if (query.applied || query.busy || query.error) return
+  void query.run({ ...overviewPeriod(), by: ranking.value === 'q' ? 'ua' : ranking.value })
+}, { flush: 'post' })
 onMounted(() => { void loadSummary() })
-onUnmounted(() => summary.clear())
+onUnmounted(() => {
+  observer?.disconnect()
+  clearRanks()
+  summary.clear()
+})
 </script>
 
 <template>
@@ -136,14 +172,15 @@ onUnmounted(() => summary.clear())
             </div>
           </section>
         </div>
-        <section class="admin-card sys-panel bot-ranking">
+        <section ref="rankArea" class="admin-card sys-panel bot-ranking">
           <div class="sys-row">
             <h2 class="sys-title">来源排行 <small>前 10 名</small></h2>
             <div class="sys-switch rank-options" role="group" aria-label="排行维度">
               <button v-for="([name], key) in ranks" :key="key" type="button" :aria-pressed="ranking === key" @click="ranking = key">{{ name }}</button>
             </div>
           </div>
-          <div class="table-wrap sys-table rank-grid" role="region" :aria-label="ranks[ranking][0] + '排行'" tabindex="0">
+          <SystemReadNotice :query="activeRank" :label="ranks[ranking][0] + '排行'"/>
+          <div v-if="!activeRank.error" class="table-wrap sys-table rank-grid" :aria-busy="activeRank.busy" role="region" :aria-label="ranks[ranking][0] + '排行'" tabindex="0">
             <table>
               <thead><tr>
                 <th class="rank-position">排名</th><th>{{ ranks[ranking][0] }}{{ ranking === 'ip' ? ' / 国家' : '' }}</th>
@@ -166,7 +203,10 @@ onUnmounted(() => summary.clear())
                   <td class="rank-value rank-allowed"><small>放行 </small>{{ formatCount(row.allowed) }}</td>
                   <td class="rank-last"><small>最近 </small>{{ adminDate(row.last_at) }}</td>
                 </tr>
-                <tr v-if="!rankRows.length"><td colspan="6" class="sys-empty">所选日期没有排行记录</td></tr>
+                <tr v-if="!rankRows.length"><td colspan="6" class="sys-empty">
+                  <span v-if="data.ranksDeferred && totals.total && !activeRank.applied" role="status">{{ activeRank.busy ? '正在统计' + ranks[ranking][0] + '排行…' : '等待加载排行' }}</span>
+                  <span v-else>所选日期没有排行记录</span>
+                </td></tr>
               </tbody>
             </table>
           </div>
@@ -188,6 +228,7 @@ onUnmounted(() => summary.clear())
         <dt>已拦截</dt><dd>Meta 的 AI 抓取（meta-externalagent）和冒充 Meta 爬虫的请求返回 403。后者自称 Meta 爬虫，但来源不属于已验证的 Meta 网段。</dd>
         <dt>已放行</dt><dd>广告审核和链接预览等已验证爬虫正常放行。网段表不可用时单独标示未验证的爬虫。</dd>
         <dt>统计范围</dt><dd>放行的机器人请求不计入访问、注册和 ROI 统计，不回传像素或 CAPI。Facebook 和 Instagram 内置浏览器的正常用户访问不列在这里。</dd>
+        <dt>统计更新</dt><dd>今天和昨天实时查询。近 30 天内更早日期的汇总最多复用 5 分钟，点击刷新重新统计。各排行按需读取，使用本次概览的记录范围。</dd>
         <dt>时间与国家</dt><dd>日期和时间按 UTC−7 显示。国家信息来自 Cloudflare，仅作参考。</dd>
       </dl>
     </StudioDialog>
