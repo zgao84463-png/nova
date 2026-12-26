@@ -1,0 +1,40 @@
+[Unit]
+Description=Private Grafana monitor for the short drama sites
+After=network-online.target shortdrama-mysql.service
+Wants=network-online.target
+
+[Service]
+StartLimitInterval=300
+StartLimitBurst=3
+Type=simple
+User=nova-obs
+Group=nova-obs
+WorkingDirectory=/opt/shortdrama-monitoring/grafana-13.4.1
+EnvironmentFile=/opt/shortdrama-monitoring/private/runtime.env
+Environment=GF_PATHS_DATA=/opt/shortdrama-monitoring/state
+Environment=GF_PATHS_LOGS=/opt/shortdrama-monitoring/state/log
+Environment=GF_PATHS_PLUGINS=/opt/shortdrama-monitoring/plugins
+Environment=GF_PATHS_PROVISIONING=/opt/shortdrama-monitoring/config/provisioning
+Environment=STUDIO_DASHBOARDS=/opt/shortdrama-monitoring/config/dashboards
+Environment=GOMAXPROCS=2
+Environment=GOMEMLIMIT=384MiB
+ExecStart=/opt/shortdrama-monitoring/grafana-13.4.1/bin/grafana server --homepath /opt/shortdrama-monitoring/grafana-13.4.1 --config /opt/shortdrama-monitoring/config/grafana.ini
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=full
+ProtectHome=true
+CapabilityBoundingSet=
+LimitNOFILE=8192
+Nice=10
+CPUQuota=55%
+MemoryLimit=896M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,636 @@
+apiVersion: 1
+groups:
+- orgId: 1
+  name: NOVA · 每分钟
+  folder: 短剧运行监控
+  interval: 1m
+  rules:
+  - uid: studio-nova-health
+    title: NOVA · 健康检查失败
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 300
+        to: 0
+      datasourceUid: studio-health
+      model:
+        refId: A
+        datasource:
+          type: yesoreyeram-infinity-datasource
+          uid: studio-health
+        parser: jq-backend
+        source: url
+        type: json
+        format: table
+        url: https://novadramasshort.com/api/health
+        url_options:
+          method: GET
+        root_selector: '{"health": (if .code == 0 and .data.status == "ok" then 1 else 0 end)}'
+        columns:
+        - selector: health
+          text: health
+          type: number
+        filters: []
+        intervalMs: 60000
+        maxDataPoints: 300
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 1
+            type: lt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: Alerting
+    execErrState: Alerting
+    annotations:
+      summary: 连续健康检查异常。请区分站点异常和探测端网络错误。
+      __dashboardUid__: studio-ops
+      __panelId__: '10'
+    labels:
+      service: studio
+      site: NOVA
+      signal: health
+    isPaused: false
+    for: 2m
+  - uid: studio-nova-http
+    title: NOVA · HTTP 5xx 偏高
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 300
+        to: 0
+      datasourceUid: studio-nova
+      model:
+        datasource:
+          type: mysql
+          uid: studio-nova
+        refId: A
+        editorMode: code
+        rawQuery: true
+        format: time_series
+        rawSql: SELECT TIMESTAMPDIFF(SECOND,'1970-01-01',observed_at) AS time, IF(http5xx >= 3 AND http5xx * 100 >= requests * 5, 1, 0) AS value FROM studio_obs_window_v1
+        intervalMs: 60000
+        maxDataPoints: 300
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params: []
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - B
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        reducer: last
+        refId: B
+        type: reduce
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: B
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: NoData
+    execErrState: Error
+    annotations:
+      summary: 近 5 分钟内至少 3 次 HTTP 5xx，且占比达到 5%。
+      __dashboardUid__: studio-ops
+      __panelId__: '12'
+    labels:
+      service: studio
+      site: NOVA
+      signal: http
+    isPaused: false
+    for: 1m
+  - uid: studio-nova-slow
+    title: NOVA · 慢请求占比偏高
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 300
+        to: 0
+      datasourceUid: studio-nova
+      model:
+        datasource:
+          type: mysql
+          uid: studio-nova
+        refId: A
+        editorMode: code
+        rawQuery: true
+        format: time_series
+        rawSql: SELECT TIMESTAMPDIFF(SECOND,'1970-01-01',observed_at) AS time, IF(requests >= 20 AND slow_requests * 10 > requests, 1, 0) AS value FROM studio_obs_window_v1
+        intervalMs: 60000
+        maxDataPoints: 300
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params: []
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - B
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        reducer: last
+        refId: B
+        type: reduce
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: B
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: NoData
+    execErrState: Error
+    annotations:
+      summary: 近 5 分钟请求至少 20 次，其中耗时至少 1 秒的占比超过 10%。
+      __dashboardUid__: studio-ops
+      __panelId__: '13'
+    labels:
+      service: studio
+      site: NOVA
+      signal: slow
+    isPaused: false
+    for: 2m
+  - uid: studio-nova-error
+    title: NOVA · 应用错误集中出现
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 300
+        to: 0
+      datasourceUid: studio-nova
+      model:
+        datasource:
+          type: mysql
+          uid: studio-nova
+        refId: A
+        editorMode: code
+        rawQuery: true
+        format: time_series
+        rawSql: SELECT TIMESTAMPDIFF(SECOND,'1970-01-01',observed_at) AS time, error_traces AS value FROM studio_obs_window_v1
+        intervalMs: 60000
+        maxDataPoints: 300
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params: []
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - B
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        reducer: last
+        refId: B
+        type: reduce
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 2
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: B
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: NoData
+    execErrState: Error
+    annotations:
+      summary: 近 5 分钟去重错误至少 3 起，已分离客户端中断。
+      __dashboardUid__: studio-ops
+      __panelId__: '14'
+    labels:
+      service: studio
+      site: NOVA
+      signal: error
+    isPaused: false
+    for: 1m
+- orgId: 1
+  name: GLOWS · 每分钟
+  folder: 短剧运行监控
+  interval: 1m
+  rules:
+  - uid: studio-glows-health
+    title: GLOWS · 健康检查失败
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 300
+        to: 0
+      datasourceUid: studio-health
+      model:
+        refId: A
+        datasource:
+          type: yesoreyeram-infinity-datasource
+          uid: studio-health
+        parser: jq-backend
+        source: url
+        type: json
+        format: table
+        url: https://glowsshort.com/api/health
+        url_options:
+          method: GET
+        root_selector: '{"health": (if .code == 0 and .data.status == "ok" then 1 else 0 end)}'
+        columns:
+        - selector: health
+          text: health
+          type: number
+        filters: []
+        intervalMs: 60000
+        maxDataPoints: 300
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 1
+            type: lt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: Alerting
+    execErrState: Alerting
+    annotations:
+      summary: 连续健康检查异常。请区分站点异常和探测端网络错误。
+      __dashboardUid__: studio-ops
+      __panelId__: '20'
+    labels:
+      service: studio
+      site: GLOWS
+      signal: health
+    isPaused: false
+    for: 2m
+  - uid: studio-glows-http
+    title: GLOWS · HTTP 5xx 偏高
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 300
+        to: 0
+      datasourceUid: studio-glows
+      model:
+        datasource:
+          type: mysql
+          uid: studio-glows
+        refId: A
+        editorMode: code
+        rawQuery: true
+        format: time_series
+        rawSql: SELECT TIMESTAMPDIFF(SECOND,'1970-01-01',observed_at) AS time, IF(http5xx >= 3 AND http5xx * 100 >= requests * 5, 1, 0) AS value FROM studio_obs_window_v1
+        intervalMs: 60000
+        maxDataPoints: 300
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params: []
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - B
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        reducer: last
+        refId: B
+        type: reduce
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: B
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: NoData
+    execErrState: Error
+    annotations:
+      summary: 近 5 分钟内至少 3 次 HTTP 5xx，且占比达到 5%。
+      __dashboardUid__: studio-ops
+      __panelId__: '22'
+    labels:
+      service: studio
+      site: GLOWS
+      signal: http
+    isPaused: false
+    for: 1m
+  - uid: studio-glows-slow
+    title: GLOWS · 慢请求占比偏高
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 300
+        to: 0
+      datasourceUid: studio-glows
+      model:
+        datasource:
+          type: mysql
+          uid: studio-glows
+        refId: A
+        editorMode: code
+        rawQuery: true
+        format: time_series
+        rawSql: SELECT TIMESTAMPDIFF(SECOND,'1970-01-01',observed_at) AS time, IF(requests >= 20 AND slow_requests * 10 > requests, 1, 0) AS value FROM studio_obs_window_v1
+        intervalMs: 60000
+        maxDataPoints: 300
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params: []
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - B
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        reducer: last
+        refId: B
+        type: reduce
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: B
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: NoData
+    execErrState: Error
+    annotations:
+      summary: 近 5 分钟请求至少 20 次，其中耗时至少 1 秒的占比超过 10%。
+      __dashboardUid__: studio-ops
+      __panelId__: '23'
+    labels:
+      service: studio
+      site: GLOWS
+      signal: slow
+    isPaused: false
+    for: 2m
+  - uid: studio-glows-error
+    title: GLOWS · 应用错误集中出现
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 300
+        to: 0
+      datasourceUid: studio-glows
+      model:
+        datasource:
+          type: mysql
+          uid: studio-glows
+        refId: A
+        editorMode: code
+        rawQuery: true
+        format: time_series
+        rawSql: SELECT TIMESTAMPDIFF(SECOND,'1970-01-01',observed_at) AS time, error_traces AS value FROM studio_obs_window_v1
+        intervalMs: 60000
+        maxDataPoints: 300
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params: []
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - B
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        reducer: last
+        refId: B
+        type: reduce
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 2
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: B
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: NoData
+    execErrState: Error
+    annotations:
+      summary: 近 5 分钟去重错误至少 3 起，已分离客户端中断。
+      __dashboardUid__: studio-ops
+      __panelId__: '24'
+    labels:
+      service: studio
+      site: GLOWS
+      signal: error
+    isPaused: false
+    for: 1m

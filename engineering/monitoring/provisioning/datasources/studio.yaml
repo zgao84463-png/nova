@@ -1,0 +1,47 @@
+apiVersion: 1
+datasources:
+  - name: NOVA · 汇总
+    uid: studio-nova
+    type: mysql
+    access: proxy
+    editable: false
+    url: $STUDIO_SQL
+    user: $NOVA_MON_USER
+    jsonData:
+      database: $NOVA_MON_DB
+      timezone: '+00:00'
+      maxOpenConns: 2
+      maxIdleConns: 1
+      maxIdleConnsAuto: false
+      connMaxLifetime: 300
+      timeInterval: 1m
+    secureJsonData:
+      password: $NOVA_MON_PASSWORD
+  - name: GLOWS · 汇总
+    uid: studio-glows
+    type: mysql
+    access: proxy
+    editable: false
+    url: $STUDIO_SQL
+    user: $GLOWS_MON_USER
+    jsonData:
+      database: $GLOWS_MON_DB
+      timezone: '+00:00'
+      maxOpenConns: 2
+      maxIdleConns: 1
+      maxIdleConnsAuto: false
+      connMaxLifetime: 300
+      timeInterval: 1m
+    secureJsonData:
+      password: $GLOWS_MON_PASSWORD
+  - name: 公开健康检查
+    uid: studio-health
+    type: yesoreyeram-infinity-datasource
+    access: proxy
+    editable: false
+    jsonData:
+      auth_method: none
+      allowedHosts:
+        - https://novadramasshort.com/api/health
+        - https://glowsshort.com/api/health
+      timeoutInSeconds: 8

@@ -1,0 +1,17 @@
+# For the dedicated monitoring instance only. Evaluate alerts, do not deliver them.
+apiVersion: 1
+muteTimes:
+  - orgId: 1
+    name: studio-local-only
+    time_intervals:
+      - times:
+          - start_time: '00:00'
+            end_time: '24:00'
+        location: UTC
+policies:
+  - orgId: 1
+    receiver: empty
+    group_by: [site, signal]
+    routes:
+      - receiver: empty
+        mute_time_intervals: [studio-local-only]
