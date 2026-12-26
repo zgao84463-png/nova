@@ -44,6 +44,51 @@ class R2UploadIntegrationTest {
             .content("{\"title\":\"R2上传事务测试\",\"tags\":[]}")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         return json.readTree(response).path("data").path("id").asInt();
     }
+    @Autowired com.shortdrama.dao.TranscodeJobDao jobs;
+    @Autowired org.springframework.transaction.PlatformTransactionManager tx;
+    @Autowired com.shortdrama.service.MediaActivity activity;
+    private long mediaJob(int id,String status) {
+        jdbc.update("INSERT INTO nova_transcode_job(drama_id,episode_number,title,original_name,source_path,status,created_by) "+
+            "VALUES (?,1,'Test','fixture.mp4','r2:nova/fixture.mp4',?,'fixture')",id,status);
+        return jdbc.queryForObject("SELECT MAX(id) FROM nova_transcode_job WHERE drama_id=?",Long.class,id);
+    }
+    @Test void recoverySkipsLiveWorkAndOnlyRecoversAbandonedJobs() throws Exception {
+        long id=mediaJob(drama(admin()),"PROCESSING");
+        com.shortdrama.config.VideoJobRecovery recovery=new com.shortdrama.config.VideoJobRecovery(jdbc,transcode);
+        String query="SELECT status FROM nova_transcode_job WHERE id=?";
+        recovery.recoverStale();
+        assertEquals("PROCESSING",jdbc.queryForObject(query,String.class,id));
+        String age="UPDATE nova_transcode_job SET updated_at=CURRENT_TIMESTAMP - INTERVAL 2 HOUR WHERE id=?";
+        try(com.shortdrama.service.MediaActivity.Scope ignored=activity.watch(()->jdbc.update("UPDATE nova_transcode_job SET updated_at=CURRENT_TIMESTAMP WHERE id=?",id))){
+            jdbc.update(age,id);
+            activity.touch();
+            recovery.recoverStale();
+            assertEquals("PROCESSING",jdbc.queryForObject(query,String.class,id));
+        }
+        jdbc.update(age,id);
+        activity.touch();
+        recovery.recoverStale();
+        assertEquals("FAILED",jdbc.queryForObject(query,String.class,id));
+    }
+    @Test void supersededTranscoderCannotPublishOrFailNewAttempt(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        int dramaId=drama(admin());
+        long id=mediaJob(dramaId,"QUEUED");
+        com.shortdrama.service.HlsTranscoder encoder=mock(com.shortdrama.service.HlsTranscoder.class);
+        com.shortdrama.service.HlsSegmentUploader uploader=mock(com.shortdrama.service.HlsSegmentUploader.class);
+        com.shortdrama.service.impl.VideoTranscodeServiceImpl job=new com.shortdrama.service.impl.VideoTranscodeServiceImpl(
+            activity,jobs,jdbc,storage,root,encoder,uploader,tx);
+        when(storage.put(anyString(),any(),anyString())).thenAnswer(call->{
+            jdbc.update("UPDATE nova_transcode_job SET output_path='r2:new-attempt' WHERE id=?",id);
+            return "https://cdn.example/old/index.m3u8";
+        });
+        job.transcode(id);
+        verify(storage).put(anyString(),any(),anyString());
+        // Read the actual row, not MyBatis' transaction-local pre-claim value.
+        java.util.Map<String,Object> row=jdbc.queryForMap("SELECT status,output_path FROM nova_transcode_job WHERE id=?",id);
+        assertEquals("PROCESSING",row.get("status"));
+        assertEquals("r2:new-attempt",row.get("output_path"));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_episode WHERE drama_id=? AND video_url LIKE '%/old/%'",Integer.class,dramaId));
+    }
     @Test void storageRequiresAdminAndCsrf() throws Exception {
         mvc.perform(get("/api/admin/storage/objects")).andExpect(status().isForbidden());
         mvc.perform(get("/api/admin/storage/config")).andExpect(status().isForbidden());

@@ -20,7 +20,9 @@ public class SeriesBatchServiceImpl implements SeriesBatchService {
     private final R2StorageService storage;
     private final VideoUploadService uploads;
     private final TransactionTemplate transaction;
-    public SeriesBatchServiceImpl(JdbcTemplate jdbc, R2StorageService storage, VideoUploadService uploads, PlatformTransactionManager manager) {
+    private final MediaActivity activity;
+    public SeriesBatchServiceImpl(MediaActivity activity, JdbcTemplate jdbc, R2StorageService storage, VideoUploadService uploads, PlatformTransactionManager manager) {
+        this.activity=activity;
         this.jdbc = jdbc; this.storage = storage; this.uploads = uploads; transaction = new TransactionTemplate(manager);
     }
 
@@ -55,7 +57,10 @@ public class SeriesBatchServiceImpl implements SeriesBatchService {
     public Map<String, Object> delete(String seriesId, BatchRequest request) {
         return batch(seriesId, request, assetId -> {
             DeletePlan plan = transaction.execute(status -> reserveDelete(seriesId, assetId));
-            try {
+            try (MediaActivity.Scope heartbeat=activity.watch(()->{
+                jdbc.update("UPDATE nova_media_asset SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='DELETING'",assetId);
+                jdbc.update("UPDATE nova_transcode_job SET updated_at=CURRENT_TIMESTAMP WHERE source_path LIKE ? AND status='DELETING'","r2:"+plan.originalPrefix+"%");
+            })) {
                 for (String output : plan.outputs) storage.deletePrefix(output);
                 storage.deletePrefix(plan.originalPrefix);
                 transaction.execute(status -> {

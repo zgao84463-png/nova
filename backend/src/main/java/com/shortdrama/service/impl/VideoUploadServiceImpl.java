@@ -31,8 +31,10 @@ public class VideoUploadServiceImpl implements VideoUploadService {
     private final VideoTranscodeService transcoder;
     private final Path mediaRoot;
     private final TransactionTemplate transaction;
-    public VideoUploadServiceImpl(TranscodeJobDao jobs, JdbcTemplate jdbc, R2StorageService storage,
+    private final MediaActivity activity;
+    public VideoUploadServiceImpl(MediaActivity activity, TranscodeJobDao jobs, JdbcTemplate jdbc, R2StorageService storage,
             VideoTranscodeService transcoder, Path mediaRoot, PlatformTransactionManager manager) {
+        this.activity=activity;
         this.jobs = jobs; this.jdbc = jdbc; this.storage = storage; this.transcoder = transcoder;
         this.mediaRoot = mediaRoot; transaction = new TransactionTemplate(manager);
     }
@@ -82,20 +84,25 @@ public class VideoUploadServiceImpl implements VideoUploadService {
         });
         TranscodeJobEntity job = plan.job;
         Path temp = null;
-        try {
+        try (MediaActivity.Scope heartbeat=activity.watch(()->{
+            jdbc.update("UPDATE nova_transcode_job SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='UPLOADING'",job.getId());
+            if(plan.staged)jdbc.update("UPDATE nova_media_asset SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND job_id=? AND status='UPLOADING'",plan.assetId,job.getId());
+        })) {
             temp = Files.createTempFile(Files.createDirectories(com.shortdrama.config.SiteWorkspaceContext.directory(mediaRoot).resolve("original")), "r2-upload-", ".tmp");
             // Servlet 大文件通常可移动到工作目录，避免复制容器已暂存的视频。
             file.transferTo(temp.toAbsolutePath().toFile());
             storage.put(plan.key, temp, contentType(name));
             transaction.execute(status -> {
                 syncFolderAsset(job, file.getSize());
-                jdbc.update("UPDATE nova_transcode_job SET status='QUEUED',progress=5 WHERE id=?", job.getId()); return null;
+                if(jdbc.update("UPDATE nova_transcode_job SET status='QUEUED',progress=5 WHERE id=? AND status='UPLOADING'", job.getId())!=1)
+                    conflict("上传任务已失效，请刷新后重试");
+                return null;
             });
             // 原片和文件夹索引提交后才启动转码，文件夹通过同一任务显示进度与 HLS 预览。
             submit(job.getId()); return jobs.selectById(job.getId());
         } catch (Exception e) {
             log.error("视频上传或提交转码任务失败",LogSanitizer.safeThrowable(e));
-            jdbc.update("UPDATE nova_transcode_job SET status='FAILED',progress=0,error_message=? WHERE id=?", "原片上传或任务提交失败，请检查存储后重试", job.getId());
+            jdbc.update("UPDATE nova_transcode_job SET status='FAILED',progress=0,error_message=? WHERE id=? AND status IN ('UPLOADING','QUEUED')", "原片上传或任务提交失败，请检查存储后重试", job.getId());
             if (plan.staged) jdbc.update("UPDATE nova_media_asset SET status='FAILED',error_message='原片上传未完成，请重新上传' WHERE id=? AND job_id=? AND status='UPLOADING'", plan.assetId, job.getId());
             if (e instanceof ResponseStatusException) throw (ResponseStatusException) e;
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "视频上传失败，请检查存储和转码服务",e);

@@ -24,8 +24,10 @@ public class SeriesStorageServiceImpl implements SeriesStorageService {
     private final VideoUploadService uploads;
     private final AdminCatalogService catalog;
     private final TransactionTemplate transaction;
-    public SeriesStorageServiceImpl(JdbcTemplate jdbc, R2StorageService storage, VideoUploadService uploads,
+    private final MediaActivity activity;
+    public SeriesStorageServiceImpl(MediaActivity activity, JdbcTemplate jdbc, R2StorageService storage, VideoUploadService uploads,
             AdminCatalogService catalog, PlatformTransactionManager manager) {
+        this.activity=activity;
         this.jdbc = jdbc; this.storage = storage; this.uploads = uploads; this.catalog = catalog;
         transaction = new TransactionTemplate(manager);
     }
@@ -136,7 +138,8 @@ public class SeriesStorageServiceImpl implements SeriesStorageService {
             jdbc.update("UPDATE nova_media_series SET updated_at=CURRENT_TIMESTAMP WHERE id=?", seriesId); return false;
         });
         if (!alreadySaved) {
-            try {
+            try (MediaActivity.Scope heartbeat=activity.watch(()->jdbc.update(
+                    "UPDATE nova_media_asset SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='UPLOADING'",assetId))) {
                 uploads.uploadObjectToKey(file, key);
                 jdbc.update("UPDATE nova_media_asset SET status='READY',error_message=NULL WHERE id=?", assetId);
             } catch (Exception e) {

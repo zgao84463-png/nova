@@ -30,8 +30,10 @@ public class VideoTranscodeServiceImpl implements VideoTranscodeService {
     private final HlsTranscoder encoder;
     private final HlsSegmentUploader segmentUploader;
     private final TransactionTemplate transaction;
-    public VideoTranscodeServiceImpl(TranscodeJobDao jobs, JdbcTemplate jdbc, R2StorageService storage, Path mediaRoot,
+    private final MediaActivity activity;
+    public VideoTranscodeServiceImpl(MediaActivity activity, TranscodeJobDao jobs, JdbcTemplate jdbc, R2StorageService storage, Path mediaRoot,
             HlsTranscoder encoder, HlsSegmentUploader segmentUploader, PlatformTransactionManager manager) {
+        this.activity=activity;
         this.jobs = jobs; this.jdbc = jdbc; this.storage = storage; this.mediaRoot = mediaRoot;
         this.encoder = encoder; this.segmentUploader = segmentUploader;
         transaction = new TransactionTemplate(manager);
@@ -40,11 +42,18 @@ public class VideoTranscodeServiceImpl implements VideoTranscodeService {
     @Override
     @Async("videoExecutor")
     public void transcode(Long jobId) {
-        if (jdbc.update("UPDATE nova_transcode_job SET status='PROCESSING',progress=10,error_message=NULL WHERE id=? AND status='QUEUED'", jobId) != 1) return;
         TranscodeJobEntity job = jobs.selectById(jobId);
+        if (job == null || !"QUEUED".equals(job.getStatus())) return;
+        // The immutable version path doubles as a fencing token. A late worker
+        // can neither publish nor mark a retried job as failed.
+        String prefix = hlsPrefix(job);
+        String version = "r2:" + prefix + "index.m3u8";
+        if (jdbc.update("UPDATE nova_transcode_job SET status='PROCESSING',progress=10,output_path=?,error_message=NULL WHERE id=? AND status='QUEUED'",
+                version,jobId) != 1) return;
         Path work = null;
         String stage = "创建暂存目录";
-        try {
+        try (MediaActivity.Scope heartbeat=activity.watch(()->jdbc.update(
+                "UPDATE nova_transcode_job SET updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='PROCESSING' AND output_path=?",jobId,version))) {
             work = Files.createTempDirectory(Files.createDirectories(com.shortdrama.config.SiteWorkspaceContext.directory(mediaRoot).resolve("transcoded")), "hls-" + jobId + "-");
             Path source;
             if (job.getSourcePath().startsWith("r2:")) {
@@ -54,15 +63,14 @@ public class VideoTranscodeServiceImpl implements VideoTranscodeService {
             final int[] lastProgress = {10};
             java.util.function.IntConsumer progress = value -> {
                 if (value > lastProgress[0]) {
-                    jdbc.update("UPDATE nova_transcode_job SET progress=? WHERE id=?", value, jobId); lastProgress[0] = value;
+                    if (jdbc.update("UPDATE nova_transcode_job SET progress=? WHERE id=? AND status='PROCESSING' AND output_path=?", value, jobId,version)!=1)
+                        throw new IllegalStateException("转码任务已移交或中止");
+                    lastProgress[0] = value;
                 }
             };
             stage = "FFmpeg 处理";
             if (job.getEpisodeNumber() == 1) encoder.firstEpisode(source, work, progress);
             else encoder.transcode(source, work, progress);
-            String prefix = hlsPrefix(job);
-            // 提前记录准确版本路径，分片上传失败后也能按素材安全清理该版本。
-            jdbc.update("UPDATE nova_transcode_job SET output_path=? WHERE id=?", "r2:" + prefix + "index.m3u8", jobId);
             List<Path> segments = new ArrayList<>();
             try (DirectoryStream<Path> stream = Files.newDirectoryStream(work, "*.ts")) { for (Path part : stream) segments.add(part); }
             stage = "上传 HLS 分片";
@@ -79,6 +87,8 @@ public class VideoTranscodeServiceImpl implements VideoTranscodeService {
             stage = "保存播放地址";
             transaction.execute(status -> {
                 jdbc.queryForList("SELECT id FROM nova_drama WHERE id=? FOR UPDATE", job.getDramaId());
+                if(jdbc.queryForList("SELECT id FROM nova_transcode_job WHERE id=? AND status='PROCESSING' AND output_path=? FOR UPDATE",jobId,version).isEmpty())
+                    throw new IllegalStateException("转码版本已失效，未发布");
                 if(com.shortdrama.config.SharedCatalogContext.enabled()){
                     com.shortdrama.entity.EpisodeEntity episode=new com.shortdrama.entity.EpisodeEntity();episode.setTitle(job.getTitle());episode.setVideoUrl(url);episode.setSample(false);sharedCatalog.episode(job.getDramaId(),job.getEpisodeNumber(),episode);
                 }else jdbc.update("INSERT INTO nova_episode(drama_id,number,title,video_url,sample) VALUES (?,?,?,?,0) ON DUPLICATE KEY UPDATE title=VALUES(title),video_url=VALUES(video_url),sample=0", job.getDramaId(), job.getEpisodeNumber(), job.getTitle(), url);
@@ -92,7 +102,7 @@ public class VideoTranscodeServiceImpl implements VideoTranscodeService {
                 : e instanceof InterruptedException ? "转码被服务关闭中断，请重试"
                 : e instanceof IllegalStateException ? e.getMessage() : "视频处理失败，请检查存储连接和原片";
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            jdbc.update("UPDATE nova_transcode_job SET status='FAILED',progress=0,error_message=? WHERE id=?", reason, jobId);
+            jdbc.update("UPDATE nova_transcode_job SET status='FAILED',progress=0,error_message=? WHERE id=? AND status='PROCESSING' AND output_path=?", reason, jobId,version);
         } finally {
             if (work != null) try (Stream<Path> paths = Files.walk(work)) {
                 paths.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (IOException cleanupError) {log.warn("转码暂存目录清理失败",cleanupError);} });
