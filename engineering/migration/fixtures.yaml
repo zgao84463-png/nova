@@ -1,0 +1,10 @@
+sites:
+  NOVA: novadramasshort.com
+  GLOWS: glowsshort.com
+privateRoutes:
+  - logs
+  - logs/status
+  - logs/archives
+  - bot-traffic
+  - bot-traffic/summary
+  - "bot-traffic/ranking?by=ip&throughId=0"

@@ -1,0 +1,107 @@
+# Only run through validate.sh, inside the disconnected rehearsal guest.
+gossfile:
+  database.yaml: {}
+
+service:
+  shortdrama-mysql:
+    enabled: true
+    running: true
+  shortdrama:
+    enabled: true
+    running: true
+  nova-monitor:
+    enabled: true
+    running: true
+  nginx:
+    enabled: true
+    running: true
+  php8.3-fpm:
+    enabled: true
+    running: true
+
+port:
+  tcp:3307:
+    listening: true
+    ip: [127.0.0.1]
+  tcp:8443:
+    listening: true
+    ip: [127.0.0.1]
+  tcp:19300:
+    listening: true
+    ip: [127.0.0.1]
+
+file:
+  /opt/shortdrama-monitoring/private/runtime.env:
+    exists: true
+    mode: "0600"
+    owner: root
+  /opt/shortdrama/state/studio-session.key:
+    exists: true
+    mode: "0600"
+    owner: shortdrama
+
+http:
+  php-database-extension:
+    url: http://127.0.0.1:18081/check
+    timeout: 10000
+    status: 200
+    no-follow-redirects: true
+    body: [lab-php-ready]
+  grafana-health:
+    url: http://127.0.0.1:19300/api/health
+    timeout: 15000
+    status: 200
+    no-follow-redirects: true
+    body:
+      gjson:
+        database: ok
+  private-dashboard:
+    url: http://127.0.0.1:19300/api/dashboards/uid/studio-ops
+    status: 401
+    no-follow-redirects: true
+    timeout: 15000
+{{range $label, $domain := .Vars.sites}}
+  {{$label}}-health:
+    url: https://127.0.0.1/api/health
+    request-headers: ["Host: {{$domain}}"]
+    ca-file: /opt/rehearsal/cert/lab.crt
+    status: 200
+    no-follow-redirects: true
+    timeout: 20000
+    body:
+      gjson:
+        code: 0
+        data.status: ok
+  {{$label}}-home:
+    url: https://127.0.0.1/api/home
+    request-headers: ["Host: {{$domain}}"]
+    ca-file: /opt/rehearsal/cert/lab.crt
+    status: 200
+    no-follow-redirects: true
+    timeout: 20000
+    body:
+      gjson:
+        code: 0
+        data.sections.0.title: "Rehearsal {{$label}}"
+{{range $index, $route := $.Vars.privateRoutes}}
+  {{$label}}-admin-denied-{{$index}}:
+    url: https://127.0.0.1/api/admin/{{$route}}
+    request-headers: ["Host: {{$domain}}"]
+    ca-file: /opt/rehearsal/cert/lab.crt
+    status: 403
+    no-follow-redirects: true
+    timeout: 15000
+{{end}}
+{{end}}
+
+command:
+  release-files:
+    exec: "cd /opt/shortdrama/sites && sha256sum --quiet -c /opt/rehearsal/sites.sha256"
+    exit-status: 0
+    timeout: 30000
+  dashboard-queries:
+    exec: "python3 -I panels.py"
+    timeout: 150000
+    exit-status: 0
+    stdout:
+      - PASS 18 queries, 1 alert list, 8 healthy rules, 0 contacts

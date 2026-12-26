@@ -1,0 +1,13 @@
+command:
+  database-topology:
+    exec: "mysql --defaults-file=/opt/rehearsal/private/client.cnf --protocol=socket --socket=/opt/shortdrama-mysql/run/mysql.sock -BN < schema.sql"
+    exit-status: 0
+    timeout: 30000
+    stdout:
+      - PASS shared-admin
+      - PASS catalog-views
+      - PASS catalog-aliases
+      - PASS catalog-mappings
+      - PASS distinct-wallets
+      - PASS scoped-monitoring
+      - PASS database
