@@ -112,6 +112,21 @@ class SiteWorkspaceIntegrationTest {
   final Runnable[] captured={null};scoped(GLOWS,()->captured[0]=SiteWorkspaceContext.capture(()->{assertEquals(GLOWS,SiteWorkspaceContext.current());throw new IllegalStateException("fixture");}));
   assertThrows(ExecutionException.class,()->worker.submit(captured[0]).get());assertEquals(NOVA,worker.submit(SiteWorkspaceContext::current).get());
  }finally{worker.shutdownNow();}}
+ @Test void blockedDeliveryDoesNotBlockAnotherSiteOrOverlapItsOwnPass() throws Exception {
+  ConversionDispatch dispatch=new ConversionDispatch();
+  CountDownLatch blocked=new CountDownLatch(1),release=new CountDownLatch(1);
+  CompletableFuture<String> other=new CompletableFuture<>();
+  try{
+   scoped(NOVA,()->assertTrue(dispatch.submit(()->{
+    blocked.countDown();
+    try{release.await(8,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+   })));
+   assertTrue(blocked.await(3,TimeUnit.SECONDS));
+   scoped(NOVA,()->assertFalse(dispatch.submit(()->fail("overlap"))));
+   scoped(GLOWS,()->assertTrue(dispatch.submit(()->other.complete(SiteWorkspaceContext.current()))));
+   assertEquals(GLOWS,other.get(3,TimeUnit.SECONDS));
+  }finally{release.countDown();dispatch.stop();}
+ }
  @Test void scheduledPlaybackAlertRequiresTwoDistinctPasses() throws Exception {
   PlaybackQualityService checker=new com.shortdrama.service.impl.PlaybackQualityServiceImpl(jdbc);
   SiteWorkspaceScheduling.SiteScheduler scheduler=new SiteWorkspaceScheduling.SiteScheduler();

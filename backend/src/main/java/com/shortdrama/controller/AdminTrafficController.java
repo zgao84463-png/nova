@@ -13,7 +13,12 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/admin/traffic")
 public class AdminTrafficController {
     private final AdminAccessService access;private final TrafficService traffic;private final ConversionPayloadBuilder builder;
-    public AdminTrafficController(AdminAccessService access,TrafficService traffic,ConversionPayloadBuilder builder){this.access=access;this.traffic=traffic;this.builder=builder;}
+    private final ConversionQueueService queue;
+    @GetMapping("/delivery-health") public R health(HttpSession session){
+        access.requireAdmin(session);
+        return R.data(queue.health());
+    }
+    public AdminTrafficController(ConversionQueueService queue,AdminAccessService access,TrafficService traffic,ConversionPayloadBuilder builder){this.queue=queue;this.access=access;this.traffic=traffic;this.builder=builder;}
     @GetMapping("/options") public R options(HttpSession s){access.requireAdmin(s);return R.data(traffic.options());}
     @GetMapping("/links") public R links(HttpSession s,@RequestParam(required=false) String from,@RequestParam(required=false) String to,@RequestParam(defaultValue="") String platform,@RequestParam(defaultValue="") String q){access.requireAdmin(s);LocalDate date=AdminTime.today();return R.data(traffic.links(from==null?date.minusDays(29).toString():from,to==null?date.toString():to,platform,q));}
     @GetMapping("/links-page") public R linksPage(HttpSession s,@RequestParam Map<String,String> values){access.requireAdmin(s);TrafficAnalyticsService.Filter f=new TrafficAnalyticsService.Filter(values);return R.data(traffic.linksPage(values.getOrDefault("from",AdminTime.today().minusDays(29).toString()),values.getOrDefault("to",AdminTime.today().toString()),values.getOrDefault("platform",""),values.getOrDefault("q",""),Integer.parseInt(values.getOrDefault("page","1")),Integer.parseInt(values.getOrDefault("size","20"))));}

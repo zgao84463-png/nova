@@ -39,6 +39,25 @@ class ConversionDeliveryIntegrationTest {
         when(sender.send(anyMap(),anyMap(),anyMap())).thenReturn(new ConversionSender.Result(true,false,"平台已确认接收"));
         traffic.bindUser("delivery-registration-"+UUID.randomUUID(),true);
     }
+    @Autowired ConversionQueueService queue;
+    @Test void batchesKeepOldestAndPrioritizePurchasesWithoutSendingOrClaimingEarly(){
+        long first=task();
+        jdbc.update("UPDATE nova_ad_delivery SET next_attempt=UTC_TIMESTAMP()-INTERVAL 1 HOUR WHERE id=?",first);
+        String order=livePaidOrder("batch-"+UUID.randomUUID(),TrafficValues.now().minusSeconds(1));
+        long purchase=orderTask(order,"Purchase");
+        jdbc.update("UPDATE nova_ad_delivery SET next_attempt=UTC_TIMESTAMP()-INTERVAL 1 SECOND WHERE id=?",purchase);
+        List<Long> due=queue.due();
+        assertEquals(first,due.get(0).longValue());
+        assertEquals(purchase,due.get(1).longValue());
+        assertEquals(due.size(),new HashSet<>(due).size());
+        Map<String,Object> report=queue.health();
+        assertTrue(((Number)report.get("oldestSeconds")).longValue()>=3599);
+        assertTrue(((Number)report.get("due")).intValue()>=2);
+        jdbc.update("UPDATE nova_ad_delivery SET status='RETRY',next_attempt=UTC_TIMESTAMP()+INTERVAL 1 HOUR WHERE id=?",purchase);
+        assertFalse(queue.due().contains(purchase));
+        assertEquals("PENDING",jdbc.queryForObject("SELECT status FROM nova_ad_delivery WHERE id=?",String.class,first));
+        verifyNoInteractions(sender);
+    }
     @AfterEach void clear(){RequestContextHolder.resetRequestAttributes();}
     private long task(){return jdbc.queryForObject("SELECT d.id FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.link_id=? AND e.dedupe_key LIKE 'first:%' ORDER BY d.id LIMIT 1",Long.class,link);}
     private Map<String,Object> delivery(){return jdbc.queryForMap("SELECT * FROM nova_ad_delivery WHERE id=?",task());}

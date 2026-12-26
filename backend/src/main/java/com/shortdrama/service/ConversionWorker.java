@@ -16,11 +16,19 @@ public class ConversionWorker {
     private final JdbcTemplate jdbc;private final ConversionPayloadBuilder builder;private final TrafficService traffic;private final ConversionSender sender;private final boolean enabled,deliveryEnabled;
     private final BillingProperties billing;
     private final FirstConversionService firstConversion;
-    public ConversionWorker(JdbcTemplate jdbc,ConversionPayloadBuilder builder,TrafficService traffic,ConversionSender sender,@Value("${app.traffic.queue-enabled:true}") boolean enabled,@Value("${app.traffic.delivery-enabled:true}") boolean deliveryEnabled,BillingProperties billing,FirstConversionService firstConversion){this.jdbc=jdbc;this.builder=builder;this.traffic=traffic;this.sender=sender;this.enabled=enabled;this.deliveryEnabled=deliveryEnabled;this.billing=billing;this.firstConversion=firstConversion;}
-    @Scheduled(initialDelay=60000,fixedDelay=5000) public void tick() {
-        if(!enabled)return;
+    private final ConversionDispatch dispatch;
+    private final ConversionQueueService queue;
+    public ConversionWorker(ConversionDispatch dispatch,ConversionQueueService queue,JdbcTemplate jdbc,ConversionPayloadBuilder builder,TrafficService traffic,ConversionSender sender,@Value("${app.traffic.queue-enabled:true}") boolean enabled,@Value("${app.traffic.delivery-enabled:true}") boolean deliveryEnabled,BillingProperties billing,FirstConversionService firstConversion){this.dispatch=dispatch;this.queue=queue;this.jdbc=jdbc;this.builder=builder;this.traffic=traffic;this.sender=sender;this.enabled=enabled;this.deliveryEnabled=deliveryEnabled;this.billing=billing;this.firstConversion=firstConversion;}
+    @Scheduled(initialDelay=60000,fixedDelayString="${app.traffic.poll-ms:2000}") public void tick() {
+        if(enabled)dispatch.submit(this::drain);
+    }
+    private void drain(){
+        long began=System.nanoTime();
         jdbc.update("UPDATE nova_ad_delivery SET status='RETRY',message='工作进程中断，等待恢复' WHERE status='SENDING' AND next_attempt<?",TrafficValues.now());
-        for(Map<String,Object> task:jdbc.queryForList("SELECT id FROM nova_ad_delivery WHERE status IN ('PENDING','RETRY') AND next_attempt<=? ORDER BY id LIMIT 5",TrafficValues.now()))process(((Number)task.get("id")).longValue());
+        for(long id:queue.due()){
+            if(Thread.currentThread().isInterrupted()||System.nanoTime()-began>12_000_000_000L)break;
+            process(id);
+        }
     }
     /** 有界重试和租约保护；停用配置、撤回授权后停止准备。 */
     public void process(long id) {

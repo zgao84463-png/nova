@@ -62,6 +62,16 @@ class TrafficIntegrationTest {
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event WHERE visit_id=?",Integer.class,id));
     }
 
+    @Test void deliveryHealthIsAdminOnlyAndAggregated() throws Exception {
+        String path="/api/admin/traffic/delivery-health";
+        mvc.perform(get(path)).andExpect(status().isForbidden());
+        MockHttpSession admin=new MockHttpSession();
+        admin.setAttribute("NOVA_ADMIN_AUTH",true);
+        mvc.perform(get(path).session(admin)).andExpect(status().isOk())
+           .andExpect(jsonPath("$.data.queued").isNumber())
+           .andExpect(jsonPath("$.data.groups").isArray())
+           .andExpect(jsonPath("$.data.groups[*].event_id").doesNotExist());
+    }
     @Test void qualityAlertsRequireEnoughSamplesAndRepeatThenClear() {
         PlaybackQualityService service=new com.shortdrama.service.impl.PlaybackQualityServiceImpl(jdbc);
         Map<String,Object> l=link(product());

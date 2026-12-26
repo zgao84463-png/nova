@@ -1,5 +1,6 @@
 <script setup>
 import StudioDialog from './StudioDialog.vue'
+import DeliveryHealth from './DeliveryHealth.vue'
 import { useAdminConfirm } from './admin-confirm.js'
 const askAdmin = useAdminConfirm()
 import { useDramaTitle } from './catalog-titles.js'
@@ -177,6 +178,7 @@ onMounted(refresh)
     <component v-if="!operator && (tab==='logs' || linkedLog)" :is="linkedLog ? StudioDialog : 'section'" :class="{'admin-card':!linkedLog}"
       v-bind="linkedLog ? {title:'投流链接日志', size:'full', stable:true, error, locked:busy} : {}" @close="closeLinkLogs">
       <p v-if="linkedLog && message" role="status">{{ message }}</p>
+      <DeliveryHealth v-if="!linkedLog" :api="props.api" :events="eventNames" />
       <div class="section-head"><div><h2>归因与回传日志</h2><p class="admin-hint">有效访问和开播按访问去重，正式注册每账号一次。发起结账按账号和链接每日一次，成交按账号每日首笔主动付款，按 UTC−7 统计。SENT 表示平台已接收，READY 表示发送已暂停。</p></div></div><form class="traffic-filters" @submit.prevent="run(()=>loadLogs())"><label>投流 ID<input v-model="logTraffic" maxlength="40" placeholder="全部链接" /></label><label>状态<SearchableSelect v-model="logStatus" :options="[{ value: '', label: '全部状态' }, ...Object.entries(states).map(([value, label]) => ({ value, label }))]" placeholder="全部状态" search-placeholder="搜索回传状态…" aria-label="状态" /></label><button class="admin-secondary" :disabled="busy">查询</button></form>
       <div class="table-wrap"><table><thead><tr><th>事件 / 链接</th><th>像素</th><th>金额 / 模式</th><th>状态</th><th>结果</th><th>时间 / 操作</th></tr></thead><tbody><tr v-for="(l,i) in logs" :key="l.eventId+'-'+i"><td><strong>{{ eventNames[l.event_name] || l.event_name }}</strong><small>{{ l.event_name }}</small><small>{{ l.link_name }}</small><small class="traffic-code">{{ l.eventId }}</small><small v-if="l.content_id">{{ l.content_id }}</small></td><td>{{ l.pixel_name||'站内归因' }}<small>{{ l.platform?pname(l.platform):'—' }}</small></td><td>{{ format(l.value_minor) }}<small>{{ l.mode==='mock'?'模拟支付':l.mode==='mock_live'?'模拟成交 · 完整回传':l.mode==='intent_mock'?'模拟结账意向（非成交）':'站内事件' }}</small></td><td><span class="traffic-badge" :class="{on:l.status==='SENT',test:l.status==='TEST'}">{{ states[l.status]||l.status }}</span></td><td>{{ l.message || (l.status==='TEST'?'模拟成交不外发':'未启用像素回传') }}<small v-if="l.deliveryId">处理次数 {{ l.attempts }}</small></td><td><small>{{ date(l.created_at) }}</small><button class="admin-secondary" aria-haspopup="dialog" :disabled="busy" @click="selectLog(i)">详情</button><button v-if="canRetry(l)" class="admin-secondary" :disabled="busy" @click="retry(l)">{{ l.status==='READY'?'加入发送':'重新回传' }}</button></td></tr><tr v-if="!logs.length"><td colspan="6" class="traffic-empty">暂无符合条件的事件。</td></tr></tbody></table></div><AdminPagination :page="page" :size="logSize" :total="total" :busy="busy" @update:page="run(()=>loadLogs($event))" @update:size="run(()=>loadLogs(1,$event))" />
       <StudioDialog v-if="chosenLog" class="traffic-event-detail" title="广告路径与协议预览" size="wide" stable
