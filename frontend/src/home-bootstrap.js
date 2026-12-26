@@ -4,6 +4,12 @@ let pendingHome
 export function startHomeRequest(location, apiBase, fetcher = fetch) {
   if (pendingHome || apiBase || location.pathname !== '/' || location.search ||
       typeof globalThis.AbortSignal?.timeout !== 'function') return
+  const script = globalThis.document?.getElementById('first-episode-start')
+  if (script?.homeRequest) {
+    pendingHome = script.homeRequest
+    delete script.homeRequest
+    return
+  }
   pendingHome = fetcher('/api/home', {
     credentials: 'include', signal: AbortSignal.timeout(12000)
   }).catch(() => null)

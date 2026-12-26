@@ -42,7 +42,8 @@ const AdminBilling = panel(() => import('./AdminBilling.vue'))
 const AdminOrders = panel(() => import('./AdminOrders.vue'))
 const AdminComments = panel(() => import('./AdminComments.vue'))
 const AdminWatchAnalytics = panel(() => import('./AdminWatchAnalytics.vue'))
-const MarketingAnalytics = panel(() => import('./MarketingAnalytics.vue'))
+const loadMarketing = () => import('./MarketingAnalytics.vue')
+const MarketingAnalytics = panel(loadMarketing)
 const AdminTraffic = panel(() => import('./AdminTraffic.vue'))
 const AdminOperators = panel(() => import('./AdminOperators.vue'))
 const OperatorDashboard = panel(() => import('./OperatorDashboard.vue'))
@@ -583,6 +584,10 @@ onMounted(() => {
   document.addEventListener('visibilitychange', refreshOnReturn)
   qualityTimer = setInterval(refreshQualityCount, 300000)
   load()
+  // Only warm the component. Its data requests still require an authorized mount.
+  if (activePanel.value === 'marketing' && !navigator.connection?.saveData) {
+    void loadMarketing().catch(() => {})
+  }
 })
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', refreshOnReturn)

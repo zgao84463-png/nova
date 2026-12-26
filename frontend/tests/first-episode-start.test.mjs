@@ -39,7 +39,7 @@ test('direct traffic opens one session and preloads HLS only if needed', async (
   }
   assert.equal(await landing(query, { fail: true }).session, null)
   for (const skipped of [landing(query, { path: '/admin' }), landing(query, { prerendering: true }),
-    landing(query + '&payment_order=order'), landing(query + '&login=success'), landing('')]) {
+    landing(query + '&payment_order=order'), landing(query + '&login=success'), landing('', { prerendering: true }), landing('', { path: '/admin' })]) {
     assert.deepEqual(skipped.links, [])
     assert.deepEqual(skipped.requests, [])
   }
@@ -111,4 +111,14 @@ test('current short first segments use the same safe path checks as legacy CDN r
       assert.equal(isPublicFirstManifest(bad),false)
     }
   }
+})
+
+
+test('plain home starts one public feed alongside viewer resources only', async () => {
+  const home = landing('')
+  assert.deepEqual(home.links, ['app.js', 'app.css'])
+  assert.deepEqual(home.requests, [['/api/home', 'include']])
+  assert.equal((await home.script.homeRequest).ok, true)
+  assert.equal(await landing('', { fail: true }).script.homeRequest, null)
+  assert.equal(home.session, undefined)
 })

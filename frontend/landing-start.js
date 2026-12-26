@@ -1,9 +1,19 @@
 // Inlined at build time. Keep this function independent of Vue and module scope.
 export function startLanding(isFirstEpisode, files, isPublicFirstManifest) {
-  if (location.pathname !== '/' || document.prerendering ||
-      !isFirstEpisode(new URLSearchParams(location.search))) return
-
+  if (location.pathname !== '/' || document.prerendering) return
   const script = document.currentScript
+  if (!location.search) {
+    // The viewer consumes this response once. Never start session or playback here.
+    if (files.sameOriginApi && typeof AbortSignal !== 'undefined' && AbortSignal.timeout) {
+      script.homeRequest = fetch('/api/home', {
+        credentials: 'include', signal: AbortSignal.timeout(12000)
+      }).catch(() => null)
+    }
+    for (const url of files.js) hint('modulepreload', url)
+    for (const url of files.css) hint('preload', url, 'style')
+    return
+  }
+  if (!isFirstEpisode(new URLSearchParams(location.search))) return
   const params = new URLSearchParams(location.search)
   const id = Number(params.get('drama'))
   // Only one request may establish the guest cookie. The app consumes it once.

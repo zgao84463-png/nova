@@ -203,3 +203,27 @@ test('an older response cannot erase a more recent successful report', async () 
   assert.equal(s.failed.value,null)
   assert.equal(s.data.value.from,'2026-09-01')
 })
+
+test('options retry is single-flight and cannot open an incomplete spend form', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('MarketingAnalytics', { api },
+    'queryOptions,optionsFailed,optionsLoading,openEntry,showEntry,applied,filter')
+  const first = s.queryOptions()
+  await s.queryOptions()
+  assert.equal(requests.length, 1)
+  assert.equal(s.optionsLoading.value, true)
+  s.openEntry()
+  assert.equal(s.showEntry.value, false)
+  requests[0].reject(Error('offline'))
+  await first
+  assert.equal(s.optionsFailed.value, true)
+  assert.equal(s.optionsLoading.value, false)
+  s.applied.value = { ...s.filter.value }
+  const retry = s.queryOptions()
+  requests[1].resolve({ operators: [], dramas: [], accounts: [] })
+  await retry
+  assert.equal(s.optionsFailed.value, false)
+  assert.equal(requests.length, 2)
+  s.openEntry()
+  assert.equal(s.showEntry.value, true)
+})

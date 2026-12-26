@@ -144,7 +144,7 @@ const operatorOptions = computed(() => [{ value: '', label: '全部投手' }, { 
 const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 const params = value => new URLSearchParams(Object.entries(value).filter(([, v]) => v !== '' && v != null))
 let version = 0, batchVersion = 0
-async function loadOptions() { options.value = await props.api('/api/admin/marketing/options') }
+const optionsLoading = ref(false)
 async function load(next = 1, apply = true, paginate = false, live = false, limit = size.value) {
   const filters = { ...(apply || !applied.value ? filter.value : applied.value) }
   if (apply) { closeBatch(); closeResource() }
@@ -205,13 +205,16 @@ function refresh() {
   return load(1, unconfirmed.value, false, true)
 }
 async function queryOptions() {
+  if (optionsLoading.value) return
+  optionsLoading.value = true
   optionsFailed.value = false
   try {
-    await loadOptions()
+    options.value = await props.api('/api/admin/marketing/options')
     if (disposed || applied.value || loading.value || failed.value) return
     Object.assign(filter.value, { from: options.value.defaultFrom, to: options.value.defaultTo })
-    await load()
+    void load()
   } catch { if (!disposed) optionsFailed.value = true }
+  finally { optionsLoading.value = false }
 }
 const presets = [['今天',1,0],['昨天',1,1],['近 7 天',7,0],['近 30 天',30,0]]
 function matchesRange(days, ago) {
@@ -220,12 +223,12 @@ function matchesRange(days, ago) {
 }
 function quick(days, ago = 0) { Object.assign(filter.value, adminRange(days, ago)); void load() }
 function dimensionChanged() { if (filter.value.dimension === 'ACCOUNT') filter.value.dramaId = ''; void load() }
-function openEntry() { if (readOnly.value || optionsFailed.value) return; entryInitial.value = null; showEntry.value = true }
+function openEntry() { if (readOnly.value || optionsFailed.value || optionsLoading.value) return; entryInitial.value = null; showEntry.value = true }
 async function entrySaved(result) {
   message.value = `${result.message}；账户消耗 ${money(result.accountSpendMinor)}，剧集合计 ${money(result.dramaSpendMinor)}，差额 ${money(result.differenceMinor)}`
   await Promise.all([queryOptions(), load(page.value,false,false,true)])
 }
-function edit(row) { if (readOnly.value || optionsFailed.value) return; entryInitial.value = { operatorId: row.operatorId, day: row.day }; showEntry.value = true }
+function edit(row) { if (readOnly.value || optionsFailed.value || optionsLoading.value) return; entryInitial.value = { operatorId: row.operatorId, day: row.day }; showEntry.value = true }
 function openBatch(row, filters=applied.value) {
   closeBatch()
   const q = { ...filters, from: row.day, to: row.day, operatorId: row.operatorId, exactResource: '1', resourceId: row.resourceId, accountId: data.value.dimension === 'ACCOUNT' ? row.resourceId : filters.accountId, dramaId: data.value.dimension === 'DRAMA' ? row.resourceId : filters.dramaId }
@@ -294,7 +297,7 @@ onMounted(() => {
         <button v-if="!operator" :disabled="!rulesReady" aria-haspopup="dialog" @click="openRules"><SlidersHorizontal :size="15" />指标阈值</button>
         <button :disabled="loading" @click="refresh"><RefreshCw :size="15" />刷新数据</button>
         <button v-if="can('marketing.export')" :disabled="!data || readOnly || exportsPanel?.busy('report')" @click="exportCsv"><Download :size="15" />{{ exportsPanel?.busy('report') ? '生成中…' : '导出表格' }}</button>
-        <button v-if="can('marketing.entry')" class="marketing-primary" :disabled="readOnly || optionsFailed" @click="openEntry"><Plus :size="16" />录入消耗</button>
+        <button v-if="can('marketing.entry')" class="marketing-primary" :disabled="readOnly || optionsFailed || optionsLoading" @click="openEntry"><Plus :size="16" />录入消耗</button>
       </div>
     </div>
     <MarketingExports v-if="can('marketing.export')" ref="exportsPanel" :api="api" />
@@ -309,6 +312,7 @@ onMounted(() => {
       <button v-if="failed" type="button" :disabled="loading" @click="refresh">重试</button>
     </div>
     <div v-else-if="unconfirmed && !loading && data" class="marketing-note" role="status">筛选尚未应用，当前显示上次查询结果。</div>
+    <div v-if="optionsLoading && !data && !loading" class="marketing-note" role="status">正在加载筛选选项…</div>
     <div v-if="optionsFailed" class="marketing-error report-notice" role="alert">筛选选项暂时无法加载。<button @click="queryOptions">重新加载选项</button></div>
     <div v-if="rulesFailed" class="marketing-error report-notice" role="alert">阈值暂时无法加载。<button @click="loadRules">重新加载阈值</button></div>
 

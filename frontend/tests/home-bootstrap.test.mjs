@@ -33,3 +33,14 @@ test('standalone policy links resolve without eager document content',()=>{
   for(const key of legalKeys) assert.equal(legalKeyForPath(legalHref(key)+'/'),key)
   assert.equal(legalKeyForPath('/admin'),undefined)
 })
+
+test('the viewer takes the inline feed once without another fetch', async t => {
+  const response = Promise.resolve({ ok: true })
+  const script = { homeRequest: response }
+  globalThis.document = { getElementById: id => id === 'first-episode-start' && script }
+  t.after(() => { delete globalThis.document })
+  startHomeRequest({pathname:'/', search:''}, '', () => assert.fail('duplicate fetch'))
+  assert.equal(takeHomeRequest(), response)
+  assert.equal(script.homeRequest, undefined)
+  assert.equal(takeHomeRequest(), undefined)
+})
