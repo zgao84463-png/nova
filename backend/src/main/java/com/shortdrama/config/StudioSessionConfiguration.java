@@ -23,6 +23,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.encrypt.*;
+import org.springframework.session.Session;
+import org.springframework.session.SessionRepository;
 import org.springframework.session.web.http.*;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -68,25 +70,28 @@ public class StudioSessionConfiguration {
         CookieHttpSessionIdResolver cookies = new CookieHttpSessionIdResolver();
         cookies.setCookieSerializer(serializer);
 
-        Map<String,Filter> origins = new HashMap<>();
+        Map<String,StudioSessionRepository> origins = new HashMap<>();
         Set<String> hosts = new HashSet<>(BillingSites.keys());
         hosts.addAll(SiteWorkspaceContext.sites());
         hosts.addAll(Arrays.asList("localhost", "127.0.0.1", "0:0:0:0:0:0:0:1", "::1"));
         for (String host : hosts) {
             StudioSessionRepository store = new StudioSessionRepository(jdbc, transactions, host, idle, cipher,
                     adminRevision, System::currentTimeMillis);
-            SessionRepositoryFilter<StudioSessionRepository.Stored> filter = new SessionRepositoryFilter<>(store);
-            filter.setHttpSessionIdResolver(cookies);
-            origins.put(host, filter);
+            origins.put(host, store);
         }
         FilterRegistrationBean<Filter> registration = new FilterRegistrationBean<>();
         registration.setFilter((request, response, chain) -> {
             String host = request.getServerName().toLowerCase(Locale.ROOT);
-            Filter filter = origins.get(host.startsWith("www.") ? host.substring(4) : host);
-            if (filter == null) {
+            StudioSessionRepository store = origins.get(host.startsWith("www.") ? host.substring(4) : host);
+            if (store == null) {
                 ((HttpServletResponse) response).sendError(400, "Unknown website");
                 return;
             }
+            // Spring Session checks the same incoming id again on commit. Keep the lookup
+            // bound to this filter invocation only, never to a pooled thread or a later request.
+            SessionRepositoryFilter<StudioSessionRepository.Stored> filter =
+                    new SessionRepositoryFilter<>(new RequestLookup<>(store));
+            filter.setHttpSessionIdResolver(cookies);
             filter.doFilter(request, response, chain);
         });
         // SiteWorkspaceFilter (+2) authenticates the requested database before routing.
@@ -94,6 +99,28 @@ public class StudioSessionConfiguration {
         registration.setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ASYNC, DispatcherType.ERROR);
         registration.setAsyncSupported(true);
         return registration;
+    }
+
+    static final class RequestLookup<S extends Session> implements SessionRepository<S> {
+        private final SessionRepository<S> store;
+        private S loaded;
+        RequestLookup(SessionRepository<S> store) { this.store=store; }
+        @Override public S createSession() {
+            loaded=null;
+            return store.createSession();
+        }
+        @Override public S findById(String id) {
+            if (loaded==null || !loaded.getId().equals(id) || loaded.isExpired()) loaded=store.findById(id);
+            return loaded;
+        }
+        @Override public void save(S session) {
+            store.save(session);
+            if (session!=loaded) loaded=null;
+        }
+        @Override public void deleteById(String id) {
+            loaded=null;
+            store.deleteById(id);
+        }
     }
 
     @Scheduled(fixedDelay = 60000, initialDelay = 30000)
