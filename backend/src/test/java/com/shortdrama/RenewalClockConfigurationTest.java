@@ -20,6 +20,8 @@ class RenewalClockConfigurationTest {
             context.registerBean("stripeSchemaInitializer",Object.class,()->new Object());
             context.registerBean(JdbcTemplate.class,()->mock(JdbcTemplate.class));
             context.registerBean(StripeClient.class,()->mock(StripeClient.class));
+            context.registerBean(org.springframework.transaction.PlatformTransactionManager.class,
+                ()->mock(org.springframework.transaction.PlatformTransactionManager.class));
             context.registerBean(StripeProperties.class,()->new StripeProperties());
             context.registerBean(TrafficService.class,()->mock(TrafficService.class));
             context.registerBean(PaymentFailureService.class,()->mock(PaymentFailureService.class));

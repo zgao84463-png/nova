@@ -128,7 +128,7 @@ class BillingIntegrationTest {
     }
     /** 实际发布套餐经过服务端下单和重复付款，验证八个充值档位只入账含赠送总量一次。 */
     @Test void referenceCatalogLocksPricesAndCreditsIncludedBonusesOnce() throws Exception {
-        com.fasterxml.jackson.databind.JsonNode plans=json.readTree(new java.io.File("../deploy/payment-reference-update/catalog.json"));
+        com.fasterxml.jackson.databind.JsonNode plans=json.readTree(getClass().getResource("/payment-reference-catalog.json"));
         String user=subject(),prefix="reference-"+UUID.randomUUID().toString().substring(0,8)+"-";
         long expected=0;int index=0;
         for(com.fasterxml.jackson.databind.JsonNode plan:plans) {

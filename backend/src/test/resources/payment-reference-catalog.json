@@ -1,0 +1,13 @@
+[
+  {"id":"coins-3000","title":"3000 + 1800 Bonus Coins","kind":"COINS","priceMinor":2999,"coins":4800,"bonusCoins":1800,"durationHours":0,"enabled":true,"offerOnly":false,"sortOrder":10,"displayStage":"AUTO"},
+  {"id":"coins-1200","title":"2000 + 600 Bonus Coins","kind":"COINS","priceMinor":1999,"coins":2600,"bonusCoins":600,"durationHours":0,"enabled":true,"offerOnly":false,"sortOrder":20,"displayStage":"AUTO"},
+  {"id":"coins-500","title":"1000 + 100 Bonus Coins","kind":"COINS","priceMinor":999,"coins":1100,"bonusCoins":100,"durationHours":0,"enabled":true,"offerOnly":false,"sortOrder":30,"displayStage":"AUTO"},
+  {"id":"gift-coins-10000","title":"10000 + 10000 Bonus Coins","kind":"COINS","priceMinor":9999,"coins":20000,"bonusCoins":10000,"durationHours":0,"enabled":true,"offerOnly":false,"sortOrder":40,"displayStage":"GIFT"},
+  {"id":"gift-coins-6000","title":"6000 + 3000 Bonus Coins","kind":"COINS","priceMinor":5999,"coins":9000,"bonusCoins":3000,"durationHours":0,"enabled":true,"offerOnly":false,"sortOrder":50,"displayStage":"GIFT"},
+  {"id":"bonus-coins-699","title":"699 + 699 Bonus Coins","kind":"COINS","priceMinor":699,"coins":1398,"bonusCoins":699,"durationHours":0,"enabled":true,"offerOnly":false,"sortOrder":60,"displayStage":"BONUS"},
+  {"id":"bonus-coins-599","title":"599 + 180 Bonus Coins","kind":"COINS","priceMinor":599,"coins":779,"bonusCoins":180,"durationHours":0,"enabled":true,"offerOnly":false,"sortOrder":70,"displayStage":"BONUS"},
+  {"id":"bonus-coins-399","title":"399 + 40 Bonus Coins","kind":"COINS","priceMinor":399,"coins":439,"bonusCoins":40,"durationHours":0,"enabled":true,"offerOnly":false,"sortOrder":80,"displayStage":"BONUS"},
+  {"id":"pass-year","title":"Yearly VIP","kind":"TIME","priceMinor":19999,"coins":0,"bonusCoins":0,"durationHours":8760,"enabled":true,"offerOnly":false,"sortOrder":90,"displayStage":"GIFT"},
+  {"id":"pass-month","title":"Monthly VIP","kind":"TIME","priceMinor":4999,"coins":0,"bonusCoins":0,"durationHours":720,"enabled":true,"offerOnly":false,"sortOrder":100,"displayStage":"GIFT"},
+  {"id":"pass-week","title":"Weekly VIP","kind":"TIME","priceMinor":2999,"coins":0,"bonusCoins":0,"durationHours":168,"enabled":true,"offerOnly":false,"sortOrder":110,"displayStage":"GIFT"}
+]
