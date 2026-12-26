@@ -25,6 +25,15 @@ class AdminOrderIntegrationTest {
     @Autowired AdminOrderService service;
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
+    @Test void timingsRequireAdminAndExposeOnlyAggregateValues() throws Exception {
+        String url="/api/admin/orders/checkout-timings";
+        mvc.perform(get(url)).andExpect(status().isForbidden());
+        MockHttpSession session=new MockHttpSession();
+        session.setAttribute("NOVA_ADMIN_AUTH",true);
+        mvc.perform(get(url).session(session)).andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.test").value(false)).andExpect(jsonPath("$.data.total.count").isNumber());
+        mvc.perform(get(url).session(session).param("test","true")).andExpect(jsonPath("$.data.test").value(true));
+    }
     String subject,email;
     final LocalDate day=LocalDate.of(2025,2,15);
     Map<String,String> filter;

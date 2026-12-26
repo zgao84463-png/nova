@@ -26,7 +26,7 @@ class RenewalClockConfigurationTest {
             context.registerBean(TrafficService.class,()->mock(TrafficService.class));
             context.registerBean(PaymentFailureService.class,()->mock(PaymentFailureService.class));
             context.registerBean(ObjectMapper.class,()->new ObjectMapper());
-            context.register(StripeBillingServiceImpl.class);context.refresh();
+            context.register(com.shortdrama.service.CheckoutMetrics.class,StripeBillingServiceImpl.class);context.refresh();
             assertEquals(1794042000L,ReflectionTestUtils.getField(context.getBean(StripeBillingServiceImpl.class),"renewalClockStartEpoch"));
             assertEquals(1796825000L,ReflectionTestUtils.getField(context.getBean(StripeBillingServiceImpl.class),"renewalClockEndEpoch"));
         }

@@ -35,8 +35,10 @@ public class StripeBillingServiceImpl implements StripeBillingService {
     @Value("${app.stripe.renewal-clock-end-epoch:9223372036854775807}") private long renewalClockEndEpoch;
     private final CheckoutGate checkoutGate=new CheckoutGate();
     private final TransactionTemplate checkoutCommit;
-    public StripeBillingServiceImpl(PlatformTransactionManager tx,JdbcTemplate jdbc,StripeClient api,StripeProperties config,TrafficService traffic,ObjectMapper json,
+    private final CheckoutMetrics timings;
+    public StripeBillingServiceImpl(CheckoutMetrics timings,PlatformTransactionManager tx,JdbcTemplate jdbc,StripeClient api,StripeProperties config,TrafficService traffic,ObjectMapper json,
             @Value("${app.frontend-url}") String frontend){
+        this.timings=timings;
         checkoutCommit=new TransactionTemplate(tx);
         checkoutCommit.setIsolationLevel(Isolation.READ_COMMITTED.value());
         this.jdbc=jdbc;this.api=api;this.config=config;this.traffic=traffic;this.json=json;this.frontend=frontend;}
@@ -70,8 +72,12 @@ public class StripeBillingServiceImpl implements StripeBillingService {
     @Override public Map<String,Object> checkout(Map<String,Object> value){
         // The HTTP checkout endpoint suspends transactions. Internal callers already
         // in a transaction retain the original locking order and their rollback scope.
-        if(TransactionSynchronizationManager.isActualTransactionActive())return prepareCheckout(value,true);
-        return checkoutGate.run(s(value,"id"),()->prepareCheckout(value,false));
+        if(TransactionSynchronizationManager.isActualTransactionActive())return prepareCheckout(value,null);
+        try(CheckoutMetrics.Attempt attempt=timings.begin(api,config.isTest())){
+            Map<String,Object> response=checkoutGate.run(s(value,"id"),()->prepareCheckout(value,attempt));
+            attempt.succeeded();
+            return response;
+        }
     }
 
     private void pending(Map<String,Object> order, String subject){
@@ -79,7 +85,9 @@ public class StripeBillingServiceImpl implements StripeBillingService {
         require("PENDING".equals(order.get("status"))&&time(order.get("expires_at")).isAfter(now()),"Order is no longer pending.");
     }
 
-    private Map<String,Object> prepareCheckout(Map<String,Object> value,boolean joined){
+    private Map<String,Object> prepareCheckout(Map<String,Object> value,CheckoutMetrics.Attempt timing){
+        boolean joined=timing==null;
+        StripeClient checkoutApi=joined?api:timing;
         String oid=s(value,"id"),subject=s(value,"subject");
         try(StripeAccountService.Scope accountScope=config.orderScope(oid,true)) {
         require(available(),"Stripe checkout is not configured.");
@@ -90,13 +98,13 @@ public class StripeBillingServiceImpl implements StripeBillingService {
         List<Map<String,Object>> existing=jdbc.queryForList("SELECT * FROM nova_stripe_checkout WHERE order_id=? AND environment=?"+(fresh?"":" FOR UPDATE"),oid,env());
         String expectedCustomer=existing.isEmpty()?"":s(existing.get(0),"customer_id");
         Map<String,Object> session;
-        if(!existing.isEmpty())session=api.request("GET","/v1/checkout/sessions/"+s(existing.get(0),"session_id"),
+        if(!existing.isEmpty())session=checkoutApi.request("GET","/v1/checkout/sessions/"+s(existing.get(0),"session_id"),
                 Collections.singletonMap("expand[]","customer"),null);
         else{
             List<String> customers=config.accountCustomers(jdbc,subject,env());
             String customer;
             if(customers.isEmpty()){
-                Map<String,Object> c=post("/v1/customers",form("metadata[origin]",config.getOrigin(),"metadata[account_ref]",hash(subject)),com.shortdrama.config.SiteWorkspaceContext.namespace("nova-customer-")+env()+"-"+hash(subject));environment(c);customer=s(c,"id");
+                Map<String,Object> c=checkoutApi.request("POST","/v1/customers",form("metadata[origin]",config.getOrigin(),"metadata[account_ref]",hash(subject)),com.shortdrama.config.SiteWorkspaceContext.namespace("nova-customer-")+env()+"-"+hash(subject));environment(c);customer=s(c,"id");
                 require(!customer.isEmpty(),"Stripe customer is unavailable.");
             }else customer=customers.get(0);
             expectedCustomer=customer;
@@ -114,7 +122,7 @@ public class StripeBillingServiceImpl implements StripeBillingService {
                 f.put("line_items[0][price_data][recurring][interval]",s(order,"billing_interval"));f.put("line_items[0][price_data][recurring][interval_count]",phased(order)?s(order,"first_renewal_days"):s(order,"interval_count"));
                 f.put("subscription_data[metadata][order_id]",oid);f.put("subscription_data[metadata][origin]",config.getOrigin());
                 if(first<repeat){
-                    Map<String,Object> coupon=post("/v1/coupons",form("duration","once","amount_off",Long.toString(repeat-first),"currency",s(order,"currency").toLowerCase(Locale.ROOT),"max_redemptions","1","metadata[order_id]",oid,"metadata[origin]",config.getOrigin()),"nova-first-coupon-"+oid);
+                    Map<String,Object> coupon=checkoutApi.request("POST","/v1/coupons",form("duration","once","amount_off",Long.toString(repeat-first),"currency",s(order,"currency").toLowerCase(Locale.ROOT),"max_redemptions","1","metadata[order_id]",oid,"metadata[origin]",config.getOrigin()),"nova-first-coupon-"+oid);
                     environment(coupon);require(n(coupon,"amount_off")==repeat-first&&"once".equals(s(coupon,"duration")),"Invalid initial-payment discount.");
                     f.put("discounts[0][coupon]",s(coupon,"id"));
                 }else if(first>repeat){
@@ -123,7 +131,7 @@ public class StripeBillingServiceImpl implements StripeBillingService {
                     f.put("line_items[1][price_data][product_data][name]","Initial period adjustment: "+s(order,"title"));f.put("line_items[1][quantity]","1");
                 }
             }else {f.put("payment_intent_data[metadata][order_id]",oid);f.put("payment_intent_data[metadata][origin]",config.getOrigin());}
-            session=createCheckoutSession(f,oid);environment(session);
+            session=createCheckoutSession(checkoutApi,f,oid);environment(session);
         }
         environment(session);
         require("open".equals(session.get("status")),"Checkout is complete or expired. Check payment status before creating another order.");
@@ -137,21 +145,21 @@ public class StripeBillingServiceImpl implements StripeBillingService {
         String accountEmail=s(profile,"email");
         Object customer=session.get("customer");
         Map<String,Object> customerDetails=map(customer);
-        if(customerDetails.isEmpty()&&!id(customer).isEmpty())customerDetails=get("/v1/customers/"+id(customer));
+        if(customerDetails.isEmpty()&&!id(customer).isEmpty())customerDetails=checkoutApi.request("GET","/v1/customers/"+id(customer),Collections.emptyMap(),null);
         String lockedEmail=s(customerDetails,"email");
         if (BillingSites.PRIMARY.equals(BillingSites.current())) {
             if (lockedEmail.isEmpty() && accountEmail.isEmpty() && "GUEST".equals(profile.get("account_kind"))) {
                 // Reserved domain keeps mail delivery disabled. The alias lives only in Stripe.
                 String guestEmail="guest-"+hash(subject).substring(0,32)+GUEST_EMAIL_DOMAIN;
-                lockedEmail=updateCustomerEmail(id(customer),guestEmail);
+                lockedEmail=updateCustomerEmail(checkoutApi,id(customer),guestEmail);
             } else if (lockedEmail.endsWith(GUEST_EMAIL_DOMAIN) && !accountEmail.isEmpty() && !accountEmail.equals(lockedEmail)) {
-                lockedEmail=updateCustomerEmail(id(customer),accountEmail);
+                lockedEmail=updateCustomerEmail(checkoutApi,id(customer),accountEmail);
             }
         }
         response.put("email",lockedEmail.isEmpty()?accountEmail:lockedEmail);
         response.put("emailLocked",!lockedEmail.isEmpty());
         if(joined)commitCheckout(order,session,existing.isEmpty(),fresh);
-        else checkoutCommit.execute(status->{commitCheckout(order,session,existing.isEmpty(),true);return null;});
+        else timing.commit(()->checkoutCommit.execute(status->{commitCheckout(order,session,existing.isEmpty(),true);return null;}));
         return response;
     
         }
@@ -184,23 +192,23 @@ public class StripeBillingServiceImpl implements StripeBillingService {
         jdbc.update("UPDATE nova_payment_order SET expires_at=? WHERE id=?",expires,oid);
     }
 
-    private String updateCustomerEmail(String customerId,String email){
+    private String updateCustomerEmail(StripeClient checkoutApi,String customerId,String email){
         require(!customerId.isEmpty(),"Stripe checkout customer is unavailable.");
-        Map<String,Object> customer=post("/v1/customers/"+customerId,form("email",email),null);
+        Map<String,Object> customer=checkoutApi.request("POST","/v1/customers/"+customerId,form("email",email),null);
         environment(customer);
         require(customerId.equals(s(customer,"id")) && email.equalsIgnoreCase(s(customer,"email")),"Stripe checkout email was not saved.");
         return s(customer,"email");
     }
-    private Map<String,Object> createCheckoutSession(Map<String,String> values,String orderId){
+    private Map<String,Object> createCheckoutSession(StripeClient checkoutApi,Map<String,String> values,String orderId){
         String key="nova-checkout-"+orderId;
         values.put("expand[]","customer");
         try {
-            return post("/v1/checkout/sessions",values,key);
+            return checkoutApi.request("POST","/v1/checkout/sessions",values,key);
         } catch(StripeFailureException failure) {
             // A checkout created before rollout may still be cached under this key.
             if(!"idempotency_error".equals(failure.errorType))throw failure;
             values.remove("expand[]");
-            return post("/v1/checkout/sessions",values,key);
+            return checkoutApi.request("POST","/v1/checkout/sessions",values,key);
         }
     }
     private String sessionSecret(Map<String,Object> session){String secret=s(session,"client_secret");require(secret.length()>20,"Checkout secret is unavailable.");return secret;}

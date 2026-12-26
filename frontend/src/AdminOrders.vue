@@ -1,5 +1,6 @@
 <script setup>
 import StudioDialog from './StudioDialog.vue'
+import CheckoutTimings from './CheckoutTimings.vue'
 import { Wallet, ChartPie, ChartColumn, Users, SlidersHorizontal, RefreshCw, Download } from '@lucide/vue'
 import { adminBase } from './admin-routing.js'
 import AdminOrderDetail from './AdminOrderDetail.vue'
@@ -90,6 +91,7 @@ onUnmounted(()=>{++generation;++listVersion})
           @click="quick(days===-1?1:days,days===-1?1:0)">{{ label }}</button>
       </div>
       <span class="zone" title="统计时区固定为 UTC−7">UTC−7</span>
+      <CheckoutTimings :api="api" />
       <div class="period-buttons">
         <button type="button" class="admin-secondary" aria-haspopup="dialog" :disabled="busy||listBusy" @click="focusQuery"><SlidersHorizontal :size="15" />筛选</button>
         <button class="admin-secondary" :disabled="busy||listBusy"><RefreshCw :size="15"/>{{ busy?'查询中…':'查询数据' }}</button>
