@@ -1,0 +1,124 @@
+package com.shortdrama;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.shortdrama.service.*;
+import com.shortdrama.utils.AdminTime;
+import java.time.*;
+import java.util.*;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest(properties={"app.job-recovery-enabled=false","app.google-client-id=","app.google-client-secret=",
+    "app.logs.enabled=false","app.logs.archive-enabled=false","app.traffic.queue-enabled=false",
+    "app.traffic.delivery-enabled=false","app.marketing.rollups.start-ms=3600000"})
+class MarketingRollupIntegrationTest {
+    @Autowired MarketingRollupService rollups;
+    @Autowired MarketingAnalyticsService reports;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ObjectMapper json;
+    String id=UUID.randomUUID().toString().replace("-","");
+    LocalDate today=AdminTime.today();
+    LocalDateTime start=AdminTime.utcStart(today);
+    long owner;
+    String visit="v"+id.substring(1);
+    String order(int amount,String currency,LocalDateTime at,String charge,String mode,boolean assigned) {
+        String order=UUID.randomUUID().toString().replace("-","");
+        jdbc.update("INSERT INTO nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,currency,"+
+            "coins,duration_hours,mode,status,created_at,expires_at,paid_at,charge_type) "+
+            "VALUES(?,?,?,'rollup-test','Receipt','COINS',?,?,0,0,?,'PAID',?,?,?,?)",
+            order,id,order,amount,currency,mode,at,at.plusHours(1),at,charge);
+        if(assigned)jdbc.update("INSERT INTO nova_ad_order(order_id,visit_id,created_at) VALUES(?,?,?)",order,visit,at);
+        return order;
+    }
+    @BeforeEach void init() {
+        jdbc.update("INSERT INTO nova_user(subject,display_name,email,avatar,created_at) VALUES (?,'Receipt fixture','','',?)",id,start.minusDays(6));
+        jdbc.update("INSERT INTO nova_ad_link(traffic_id,name,platform,account,operator_name,product_id,drama_id,created_at) "+
+            "VALUES(?,?,'facebook','rollup','','1',1,UTC_TIMESTAMP(3))",id,id);
+        long link=jdbc.queryForObject("SELECT id FROM nova_ad_link WHERE traffic_id=?",Long.class,id);
+        owner=10000000+link;
+        jdbc.update("UPDATE nova_ad_link SET operator_id=? WHERE id=?",owner,link);
+        jdbc.update("INSERT INTO nova_ad_visit(id,visitor_id,link_id,params,source_url,ip,ua,created_at) VALUES(?,?,?,'{}','','','',?)",visit,id,link,start.minusDays(5));
+        order(103,"USD",start.minusDays(2),"INITIAL","stripe",true);
+        order(107,"USD",start.minusSeconds(1),"INITIAL","stripe",true);
+        order(233,"USD",start,"INITIAL","stripe",true);
+        order(389,"USD",start.minusDays(2),"RENEWAL","stripe",true);
+        order(401,"USD",start.minusDays(1),"INITIAL","stripe_test",true);
+        order(509,"EUR",start.minusDays(1),"INITIAL","stripe",true);
+        order(601,"USD",start.minusDays(1),"INITIAL","stripe",false);
+        // Force publication in this disposable schema, independently of the previous test's clock.
+        rollups.invalidate();
+        rollups.refresh();
+        jdbc.update("UPDATE studio_receipt_state SET built=0 WHERE id=1");
+        rollups.refresh();
+    }
+    @AfterEach void cleanup() {
+        jdbc.update("DELETE FROM nova_ad_order WHERE visit_id=?",visit);
+        jdbc.update("DELETE FROM nova_payment_order WHERE subject=?",id);
+        jdbc.update("DELETE FROM nova_ad_visit WHERE id=?",visit);
+        jdbc.update("DELETE FROM nova_ad_link WHERE traffic_id=?",id);
+        jdbc.update("DELETE FROM nova_user WHERE subject=?",id);
+        rollups.invalidate();
+    }
+    Map<String,String> query(int first,int last,String currency) {
+        Map<String,String> q=new HashMap<>();
+        q.put("from",today.plusDays(first).toString());
+        q.put("to",today.plusDays(last).toString());
+        q.put("currency",currency);
+        q.put("operatorId",String.valueOf(owner));
+        return q;
+    }
+    void compare(Map<String,String> q,Long scope) {
+        q.remove("history");
+        ObjectNode expected=json.valueToTree(reports.report(q,scope));
+        ObjectNode expectedRoi=json.valueToTree(reports.roiSummary(q,scope));
+        q.put("history","daily");
+        ObjectNode actual=json.valueToTree(reports.report(q,scope));
+        ObjectNode actualRoi=json.valueToTree(reports.roiSummary(q,scope));
+        assertNotNull(actual.remove("historyAsOf"));
+        assertNotNull(actualRoi.remove("historyAsOf"));
+        expected.remove("generatedAt");
+        actual.remove("generatedAt");
+        assertEquals(expected,actual);
+        assertEquals(expectedRoi,actualRoi);
+    }
+    @Test void exactParityAcrossDatesScopesAndCurrencies() {
+        for (int[] days:new int[][]{{-3,-1},{-2,0},{-1,1},{0,0},{-365,0}}) {
+            for (String currency:Arrays.asList("USD","EUR")) {
+                Map<String,String> q=query(days[0],days[1],currency);
+                compare(q,null);
+                q.remove("operatorId");
+                compare(q,null);
+                compare(q,owner);
+            }
+        }
+        MarketingRollupService.History admin=rollups.history(today.minusDays(4),today,"USD",owner,true);
+        assertEquals(599,admin.period);
+        assertEquals(210,admin.allActive);
+        assertEquals(210,rollups.history(today.minusDays(4),today,"USD",owner,false).period);
+    }
+    @Test void lateHistoryIsAlwaysOnLiveRefreshAndExports() {
+        Map<String,String> q=query(-3,0,"USD");
+        q.put("history","daily");
+        order(700,"USD",start.minusDays(1),"INITIAL","stripe",true);
+        assertEquals(443,json.valueToTree(reports.report(q,null)).at("/summary/firstRevenueMinor").asLong());
+        String csv=reports.export(q,null), roi=reports.exportRoiSummary(q,null);
+        q.remove("history");
+        assertEquals(1143,json.valueToTree(reports.report(q,null)).at("/summary/firstRevenueMinor").asLong());
+        assertEquals(csv,reports.export(q,null));
+        assertEquals(roi,reports.exportRoiSummary(q,null));
+        q.put("history","daily");
+        q.put("accountId","rollup");
+        assertFalse(reports.report(q,null).containsKey("historyAsOf"));
+        q.remove("accountId");
+        rollups.invalidate();
+        assertFalse(reports.report(q,null).containsKey("historyAsOf"));
+        rollups.refresh();
+        assertEquals(1143,json.valueToTree(reports.report(q,null)).at("/summary/firstRevenueMinor").asLong());
+        jdbc.update("UPDATE studio_receipt_state SET built=1 WHERE id=1");
+        assertFalse(reports.roiSummary(q,null).containsKey("historyAsOf"));
+    }
+}

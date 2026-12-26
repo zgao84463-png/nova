@@ -121,7 +121,20 @@ async function loadOptions() { options.value = await props.api('/api/admin/marke
 async function load(next = 1, apply = true, paginate = false) {
   const current = ++version; loading.value = true; error.value = ''
   if (apply || !applied.value) { applied.value = { ...filter.value }; closeBatch() }
-  try { const result = await props.api('/api/admin/marketing/report?' + params({ ...applied.value, page: next, size: size.value, snapshot: paginate ? data.value?.snapshot : null })); if (current !== version) return; data.value = result; if (dramaView.value && trendMode.value === 'firstRoi') trendMode.value = 'firstRevenueMinor'; page.value = result.page; summaryFilter.value = { ...applied.value }; persistState() }
+  // Page changes retain the original mode, including a manual live refresh.
+  const history = paginate ? summaryFilter.value?.history : apply ? 'daily' : undefined
+  try {
+    const query = { ...applied.value, history }
+    const result = await props.api('/api/admin/marketing/report?' + params({
+      ...query, page: next, size: size.value, snapshot: paginate ? data.value?.snapshot : null
+    }))
+    if (current !== version) return
+    data.value = result
+    if (dramaView.value && trendMode.value === 'firstRoi') trendMode.value = 'firstRevenueMinor'
+    page.value = result.page
+    summaryFilter.value = query
+    persistState()
+  }
   catch (e) { if (current === version) { error.value = e.message; data.value = null; summaryFilter.value = null } }
   finally { if (current === version) loading.value = false }
 }
@@ -235,7 +248,7 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
     </StudioDialog>
 
     <template v-if="data">
-      <div class="marketing-freshness"><span>报表生成 {{ adminDate(data.generatedAt) }}（UTC−7）<template v-if="data.snapshot"> · 1 分钟内翻页沿用本次结果</template></span><span>手工消耗更新 {{ adminDate(data.freshness?.lastSpendUpdatedAt) }}</span><strong v-if="data.freshness?.missingSpendBatches">{{ data.freshness.missingSpendBatches }} 个已有批次待补录消耗</strong></div>
+      <div class="marketing-freshness"><span>报表生成 {{ adminDate(data.generatedAt) }}（UTC−7）<template v-if="data.snapshot"> · 1 分钟内翻页沿用本次结果</template></span><span v-if="data.historyAsOf">历史到账汇总于 {{ adminDate(data.historyAsOf) }} · 今日实时 · 刷新可查最新明细</span><span>手工消耗更新 {{ adminDate(data.freshness?.lastSpendUpdatedAt) }}</span><strong v-if="data.freshness?.missingSpendBatches">{{ data.freshness.missingSpendBatches }} 个已有批次待补录消耗</strong></div>
       <section class="marketing-card selected-metrics">
         <div class="marketing-section-head"><h3>所选批次概览</h3><span>{{ data.from }}<template v-if="data.to!==data.from"> 至 {{ data.to }}</template> · {{ data.currency }} · UTC−7</span></div>
         <div class="marketing-kpis" :class="{ compact: operator }"><article><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article><article><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article><article><span>当日充值金额</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article><article :class="summary.health?.toLowerCase()"><span>当日充值 ROI</span><strong>{{ roi(summary.firstRoi) }}</strong><small>{{ health(summary.health) }}</small></article><article><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article><article><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article><article v-if="!operator"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>批次全生命周期回款</small></article><article v-if="!operator"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article></div>
