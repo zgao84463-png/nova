@@ -1,15 +1,14 @@
 <script setup>
 import { Download, ChartColumn } from '@lucide/vue' 
-import { adminBase, adminApiPath, adminSiteHeaders } from './admin-routing.js'
 import { onUnmounted, ref, watch } from 'vue'
 import AdminPagination from './AdminPagination.vue'
 import { adminDay, adminDate } from './admin-time.js'
 import { useOperatorPermission } from './operator-permissions.js'
 
-const props = defineProps({ api: Function, query: Object })
-const emit = defineEmits(['edit'])
+const props = defineProps({ api: Function, query: Object, exporting: Boolean })
+const emit = defineEmits(['edit','export'])
 const can = useOperatorPermission()
-const data = ref(null), loading = ref(false), exporting = ref(false), error = ref(''), page = ref(1), size = ref(10)
+const data = ref(null), loading = ref(false), error = ref(''), page = ref(1), size = ref(10)
 let version = 0
 const params = q => new URLSearchParams(Object.entries(q).filter(([, v]) => v !== '' && v != null))
 const percent = value => value == null ? '—' : (Number(value) * 100).toFixed(2) + '%'
@@ -23,24 +22,13 @@ async function load(next = 1) {
   } catch (e) { if (current === version) error.value = e.message }
   finally { if (current === version) loading.value = false }
 }
-async function exportCsv() {
-  if (loading.value || exporting.value) return
-  exporting.value = true; error.value = ''
-  try {
-    const base = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
-    const response = await fetch(base + adminApiPath('/api/admin/marketing/roi-summary/export?') + params(props.query), { credentials: 'include', headers: adminSiteHeaders() })
-    if (!response.ok) throw new Error((await response.json()).msg || '导出失败')
-    const url = URL.createObjectURL(await response.blob()), link = document.createElement('a')
-    link.href = url; link.download = `roi-summary-${data.value.from}-${data.value.to}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
-  } catch (e) { error.value = e.message } finally { exporting.value = false }
-}
 watch(() => props.query, () => { data.value = null; void load() }, { immediate: true })
 onUnmounted(() => { version++ })
 </script>
 
 <template>
   <section class="roi-summary" :aria-busy="loading" aria-label="ROI 汇总数据">
-    <div class="roi-heading"><div><h3><ChartColumn :size="18" />ROI 汇总数据</h3><p>按支付日期汇总 · <template v-if="data">{{ data.from }} — {{ data.to }} · {{ data.currency }} · </template>UTC−7<template v-if="data?.historyAsOf"> · 历史到账汇总于 {{ adminDate(data.historyAsOf) }}</template></p></div><button v-if="can('marketing.export')" :disabled="!data || loading || exporting" @click="exportCsv"><Download :size="15" />{{ exporting ? '导出中…' : '导出 ROI 汇总' }}</button></div>
+    <div class="roi-heading"><div><h3><ChartColumn :size="18" />ROI 汇总数据</h3><p>按支付日期汇总 · <template v-if="data">{{ data.from }} — {{ data.to }} · {{ data.currency }} · </template>UTC−7<template v-if="data?.historyAsOf"> · 历史到账汇总于 {{ adminDate(data.historyAsOf) }}</template></p></div><button v-if="can('marketing.export')" :disabled="!data || loading || exporting" @click="emit('export')"><Download :size="15" />{{ exporting ? '导出中…' : '导出 ROI 汇总' }}</button></div>
     <p v-if="error" class="roi-error" role="alert">{{ error }} <button @click="load(page)">重试</button></p>
     <div v-if="data" class="roi-scroll" :class="{ 'roi-loading': loading }" tabindex="0" role="region" aria-label="ROI 回报率与回款明细，可横向滚动">
       <table>

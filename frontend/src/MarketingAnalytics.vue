@@ -2,7 +2,7 @@
 import StudioDialog from './StudioDialog.vue'
 import { Wallet, CreditCard, ReceiptText, CircleDollarSign, ChartNoAxesColumn, Download, RefreshCw, SlidersHorizontal, Plus } from '@lucide/vue'
 import AdminOrderDetail from './AdminOrderDetail.vue'
-import { adminApiPath, adminSiteHeaders } from './admin-routing.js'
+import MarketingExports from './MarketingExports.vue'
 import { useDramaTitle } from './catalog-titles.js'
 const displayDramaTitle = useDramaTitle()
 
@@ -193,13 +193,9 @@ async function saveRules() {
     await load(page.value,false)
   } catch (e) { rulesError.value=e.message } finally { saving.value=false }
 }
-async function exportCsv() {
-  try {
-    const base = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
-    const response = await fetch(base + adminApiPath('/api/admin/marketing/export?') + params({...(applied.value || filter.value),columns:visibleColumns.value.join(',')}), { credentials: 'include', headers: adminSiteHeaders() })
-    if (!response.ok) throw new Error((await response.json()).msg || '导出失败')
-    const url = URL.createObjectURL(await response.blob()), a = document.createElement('a'); a.href = url; a.download = `marketing-roi-${data.value.from}-${data.value.to}.csv`; a.click(); URL.revokeObjectURL(url)
-  } catch (e) { error.value = e.message }
+const exportsPanel = ref(null)
+function exportCsv() {
+  exportsPanel.value?.submit('report', { ...applied.value, columns: visibleColumns.value.join(',') })
 }
 onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, { from: options.value.defaultFrom, to: options.value.defaultTo }); const r = await props.api('/api/admin/marketing/settings'); rules.value = { ...r, zeroRevenue: r.zeroRevenueMinor / 100, highSpend: r.highSpendMinor / 100 }; if(restoreState())await load(page.value,false);else await load() } catch (e) { error.value = e.message } })
 </script>
@@ -217,10 +213,11 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
       <div class="marketing-actions">
         <button v-if="!operator" aria-haspopup="dialog" @click="openRules"><SlidersHorizontal :size="15" />指标阈值</button>
         <button :disabled="loading" @click="load(1, false)"><RefreshCw :size="15" />刷新数据</button>
-        <button v-if="can('marketing.export')" :disabled="!data || loading" @click="exportCsv"><Download :size="15" />导出表格</button>
+        <button v-if="can('marketing.export')" :disabled="!data || loading || exportsPanel?.busy('report')" @click="exportCsv"><Download :size="15" />{{ exportsPanel?.busy('report') ? '生成中…' : '导出表格' }}</button>
         <button v-if="can('marketing.entry')" class="marketing-primary" @click="openEntry"><Plus :size="16" />录入消耗</button>
       </div>
     </div>
+    <MarketingExports v-if="can('marketing.export')" ref="exportsPanel" :api="api" />
     <form class="marketing-card marketing-filter" @submit.prevent="load()">
       <div class="marketing-fields"><label>统计维度<select v-model="filter.dimension" @change="dimensionChanged"><option value="OPERATOR">投手（账户汇总）</option><option value="DRAMA">剧集</option><option value="ACCOUNT">广告账户</option></select></label><label v-if="!operator">投手<SearchableSelect v-model="filter.operatorId" :options="operatorOptions" /></label><label v-if="filter.dimension !== 'ACCOUNT'">剧集<SearchableSelect drama v-model="filter.dramaId" :options="dramaOptions" /></label><label>广告账户<SearchableSelect v-model="filter.accountId" :options="accountOptions" /></label><label>排序<select v-model="filter.sort"><option value="day">日期从新到旧</option><option value="firstRoi">当日 ROI 从高到低</option><option value="spend">消耗从高到低</option><option v-if="!operator" value="totalRoi">总充 ROI 从高到低</option></select></label><button class="marketing-primary" :disabled="loading">查询</button></div>
       <p class="marketing-note">ROI 按投放消耗计算。剧集消耗仅供对账，筛选剧集时不计算分剧 ROI。</p>
@@ -254,7 +251,8 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
         <div class="marketing-kpis" :class="{ compact: operator }"><article><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article><article><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article><article><span>当日充值金额</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article><article :class="summary.health?.toLowerCase()"><span>当日充值 ROI</span><strong>{{ roi(summary.firstRoi) }}</strong><small>{{ health(summary.health) }}</small></article><article><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article><article><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article><article v-if="!operator"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>批次全生命周期回款</small></article><article v-if="!operator"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article></div>
       </section>
       <MarketingInsights v-if="summaryFilter && can('marketing.returns')" :api="api" :query="summaryFilter" :operator="operator" />
-      <MarketingRoiSummary v-if="summaryFilter && !dramaView" :api="api" :query="summaryFilter" @edit="edit({...$event,operatorId:applied?.operatorId})" />
+      <MarketingRoiSummary v-if="summaryFilter && !dramaView" :api="api" :query="summaryFilter"
+        :exporting="exportsPanel?.busy('roi-summary')" @export="exportsPanel?.submit('roi-summary',summaryFilter)" @edit="edit({...$event,operatorId:applied?.operatorId})" />
 
       <div class="marketing-card"><div class="marketing-section-head"><h3>充值回报与消耗趋势 <small>{{ data.from }} — {{ data.to }}</small></h3><div class="marketing-actions"><button v-if="!dramaView" :class="{ selected: trendMode === 'firstRoi' }" @click="trendMode = 'firstRoi'">当日 ROI</button><button :class="{ selected: trendMode === 'spendMinor' }" @click="trendMode = 'spendMinor'">每日消耗</button><button :class="{ selected: trendMode === 'firstRevenueMinor' }" @click="trendMode = 'firstRevenueMinor'">每日充值</button></div></div><MarketingChart :rows="data.trend" :field="trendMode" :label="'投放批次趋势 ' + trendMode" :currency="data.currency" :ratio="trendMode === 'firstRoi'" /></div>
 

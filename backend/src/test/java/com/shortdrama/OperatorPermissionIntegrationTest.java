@@ -49,4 +49,43 @@ class OperatorPermissionIntegrationTest {
         jdbc.update("UPDATE nova_catalog_chinese_title SET source_title='old title' WHERE drama_id=?",drama);sqlSession.clearCache();assertTrue(catalog.list(alias,"","latest").isEmpty());
         assertEquals(0,((Number)((Map<?,?>)watchAnalytics.report(filter).get("summary")).get("sessions")).longValue());
     }
+
+    @Test void asyncExportsRequireCurrentPermissionAndSession() throws Exception {
+        String base="/api/admin/marketing/exports";
+        permissions.save(id,Arrays.asList("marketing.view"));
+        mvc.perform(get(base).session(owner)).andExpect(status().isForbidden());
+        mvc.perform(post(base+"/report").session(owner).with(csrf()).contentType("application/json").content("{}"))
+            .andExpect(status().isForbidden());
+        mvc.perform(get(base+"/not-a-job/file").session(owner)).andExpect(status().isForbidden());
+        mvc.perform(get(base)).andExpect(status().isForbidden());
+        MockHttpSession admin=new MockHttpSession();
+        admin.setAttribute("NOVA_ADMIN_AUTH",true);
+        mvc.perform(post(base+"/report").session(admin).contentType("application/json").content("{}"))
+            .andExpect(status().isForbidden());
+        for (String kind:Arrays.asList("report","roi-summary")) {
+            String queued=mvc.perform(post(base+"/"+kind).session(admin).with(csrf()).contentType("application/json").content("{}"))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.status").value("queued"))
+                .andReturn().getResponse().getContentAsString();
+            String job=new ObjectMapper().readTree(queued).at("/data/id").asText();
+            String url=base+"/"+job+"/file";
+            MockHttpSession other=new MockHttpSession();
+            other.setAttribute("NOVA_ADMIN_AUTH",true);
+            mvc.perform(get(url).session(other)).andExpect(status().isNotFound());
+            long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            for (;;) {
+                String list=mvc.perform(get(base).session(admin)).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+                String state=new ObjectMapper().readTree(list).at("/data/0/status").asText();
+                if ("ready".equals(state)) break;
+                assertNotEquals("failed",state);
+                assertTrue(System.nanoTime()<until);
+                Thread.sleep(50);
+            }
+            byte[] result=mvc.perform(get(url).session(admin)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andReturn().getResponse().getContentAsByteArray();
+            assertTrue(new String(result,java.nio.charset.StandardCharsets.UTF_8).startsWith("\uFEFF"));
+            mvc.perform(get(url).session(owner)).andExpect(status().isForbidden());
+        }
+    }
 }

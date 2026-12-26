@@ -81,6 +81,11 @@ def test(browser, role="admin"):
     messages = []
     pg.on("pageerror", lambda e: messages.append(str(e)[:125]))
 
+    jobs = []
+    requested = []
+    modes = []
+    export_path = "/api/admin/marketing/exports"
+
     def route(r):
         req = r.request
         u = urlparse(req.url)
@@ -88,6 +93,30 @@ def test(browser, role="admin"):
         q = parse_qs(u.query)
         if u.hostname != domain:
             return r.abort()
+        if p == "/api/auth/csrf":
+            return r.fulfill(json={"code": 0, "data": {"token": "local-only"}})
+        if p == export_path:
+            for job in jobs:
+                job["status"] = "ready"
+            return r.fulfill(json={"code": 0, "data": jobs})
+        if p.startswith(export_path + "/") and req.method == "POST":
+            assert req.headers.get("x-xsrf-token") == "local-only"
+            requested.append(req.post_data_json)
+            job = dict(
+                id=str(len(jobs) + 1),
+                kind=p.split("/")[-1],
+                status="queued",
+                range="2026-12-01_2026-12-25",
+                createdAt="2026-12-25T18:00:00Z",
+            )
+            jobs.insert(0, job)
+            return r.fulfill(status=202, json={"code": 0, "data": job})
+        if p.startswith(export_path + "/") and p.endswith("/file"):
+            return r.fulfill(
+                body="day,amount\n2026-12-12,100", content_type="text/csv;charset=UTF-8"
+            )
+        if p == "/api/admin/marketing/report":
+            modes.append(q.get("history", ["live"])[0])
         if p.startswith("/api/"):
             if req.method != "GET":
                 messages.append("mutation " + p)
@@ -129,9 +158,7 @@ def test(browser, role="admin"):
         print(role, cls, result, flush=True)
 
         assert (
-            len(result["bars"]) <= 1
-            and result["dx"] <= 1
-            and result["height"] >= 110
+            len(result["bars"]) <= 1 and result["dx"] <= 1 and result["height"] >= 110
         )
         if result["items"] > 12 and h < 1000:
             assert len(result["bars"]) == 1
@@ -183,6 +210,32 @@ def test(browser, role="admin"):
         pg.keyboard.press("Escape")
     pg.keyboard.press("Escape")
     pg.locator(".heatmap-scroll").wait_for(state="detached")
+    if role == "admin":
+        assert modes[0] == "daily"
+        with pg.expect_download() as export:
+            click("导出表格")
+        assert export.value.suggested_filename.startswith("marketing-roi-")
+        assert "columns" in requested[0] and "actions" not in requested[0]["columns"]
+        with pg.expect_download() as roi:
+            click("导出 ROI 汇总")
+        assert roi.value.suggested_filename.startswith("roi-summary-")
+        assert all("history" not in q and "snapshot" not in q for q in requested)
+        assert pg.get_by_role("button", name="下载 CSV", exact=True).count() == 2
+        pg.set_viewport_size(dict(width=390, height=844))
+        assert pg.locator(".export-panel").evaluate(
+            "e => e.scrollWidth <= e.clientWidth+1"
+        )
+        with pg.expect_response(lambda res: "/api/admin/marketing/report?" in res.url):
+            click("刷新数据")
+        assert modes[-1] == "live"
+        pg.reload()
+        pg.get_by_role("button", name="展开", exact=False).filter(
+            has_text="导出记录"
+        ).click()
+        with pg.expect_download() as again:
+            pg.get_by_role("button", name="下载 CSV", exact=True).first.click()
+        assert again.value.suggested_filename == roi.value.suggested_filename
+        assert len(requested) == 2
     assert not messages, messages
     pg.close()
 
