@@ -2,6 +2,8 @@
 
 使用 Grafana OSS 官方文件配置、MySQL 数据源和 Infinity 后端查询。采用原生告警引擎，业务应用不依赖监控服务。配置面向全新的独立实例，禁止把通知策略直接覆盖到已有共享 Grafana。
 
+系统升级后若只有一个站点的公网健康检查失败，按[双站入口与升级验收](edge-recovery.md)逐段检查回源、证书和站点路由。
+
 ## 版本及来源
 
 - [Grafana OSS 13.4.1](https://github.com/grafana/grafana/releases/tag/v13.4.1)，AGPL-3.0。使用 [官方 MySQL 数据源](https://github.com/grafana/grafana-mysql-datasource)，无需单独开发采集服务。
