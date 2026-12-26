@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { imageUrl } from './image-url.js'
+import PosterImage from './PosterImage.vue'
 import { useSiteLanguage } from './site-i18n.js'
 import { siteName } from './site-brand.js'
 import { publicDescription } from './public-text.js'
@@ -23,7 +23,7 @@ onUnmounted(() => release?.())
     <button type="button" class="story-hit" :aria-label="`Play ${title}`" @click="$emit('play', drama)"></button>
     <div ref="cover" class="poster-wrap" :style="{ '--poster-accent': drama.color || '#9865b9' }">
       <template v-if="drama.image && !failed">
-        <img v-if="near" :key="drama.image" :src="imageUrl(drama.image)" :alt="title" width="320" height="480" loading="lazy" decoding="async" @error="failed = true" />
+        <PosterImage v-if="near" :key="drama.image" :src="drama.image" :variants="drama.posterSizes" sizes="(max-width: 640px) 45vw, (max-width: 1040px) 24vw, 210px" :alt="title" width="320" height="480" loading="lazy" decoding="async" @error="failed = true" />
       </template>
       <div v-else class="poster-placeholder"><span>{{ siteName }}</span><strong>{{ title }}</strong></div>
       <div class="poster-overlay"></div>

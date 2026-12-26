@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import DramaCard from './DramaCard.vue'
+import PosterImage from './PosterImage.vue'
 import CatalogPagination from './CatalogPagination.vue'
 import { siteName } from './site-brand.js'
 import { imageUrl } from './image-url.js'
@@ -157,18 +158,18 @@ watch([() => props.activeNav, genre, sort, requestedPage, query, () => myList.va
 <template>
   <template v-if="activeNav === '首页'">
     <section v-if="hero && home.hero.enabled" class="spotlight hero-section" aria-label="Featured stories" aria-roledescription="carousel">
-      <div v-if="heroImage && !heroFailed" class="spotlight-atmosphere" :style="{ backgroundImage: `url(${JSON.stringify(imageUrl(heroImage))})` }" aria-hidden="true"></div>
+      <div v-if="heroImage && !heroFailed" class="spotlight-atmosphere" :style="{ backgroundImage: `url(${JSON.stringify(imageUrl(hero?.posterSizes?.[128] || heroImage))})` }" aria-hidden="true"></div>
       <div ref="stage" class="spotlight-stage" @touchstart.passive="startHeroSwipe" @touchend.passive="endHeroSwipe" @touchcancel="cancelHeroSwipe">
         <div class="spotlight-art">
-          <img v-if="heroImage && !heroFailed" :key="heroImage" class="spotlight-background" :src="imageUrl(heroImage)" :alt="hero.en || hero.title" fetchpriority="high" decoding="async" draggable="false" @error="heroFailed = true" />
+          <PosterImage v-if="heroImage && !heroFailed" :key="heroImage" class="spotlight-background" :src="heroImage" :variants="hero?.posterSizes" sizes="(max-width: 640px) 49vw, (max-width: 1000px) 42vw, 410px" :alt="hero.en || hero.title" fetchpriority="high" decoding="async" draggable="false" @error="heroFailed = true" />
           <div v-else class="spotlight-cover-fallback"><span>{{ siteName }} ORIGINALS</span><strong>{{ hero.en || hero.title }}</strong></div>
           <button class="spotlight-play" :aria-label="`Play ${hero.en || hero.title}`" @click="emit('play', hero)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 20 12 9 19Z" fill="currentColor" /></svg></button>
         </div>
-        <div v-if="heroItems.length > 1" class="spotlight-peek spotlight-peek-previous" aria-hidden="true"><img v-if="previousHero?.image" :src="imageUrl(previousHero.image)" alt="" loading="lazy" decoding="async" fetchpriority="low" /></div>
-        <div v-if="heroItems.length > 1" class="spotlight-peek spotlight-peek-next" aria-hidden="true"><img v-if="nextHero?.image" :src="imageUrl(nextHero.image)" alt="" loading="lazy" decoding="async" fetchpriority="low" /></div>
+        <div v-if="heroItems.length > 1" class="spotlight-peek spotlight-peek-previous" aria-hidden="true"><PosterImage v-if="previousHero?.image" :src="previousHero.image" :variants="previousHero.posterSizes" sizes="(max-width: 640px) 38vw, 235px" alt="" loading="lazy" decoding="async" fetchpriority="low" /></div>
+        <div v-if="heroItems.length > 1" class="spotlight-peek spotlight-peek-next" aria-hidden="true"><PosterImage v-if="nextHero?.image" :src="nextHero.image" :variants="nextHero.posterSizes" sizes="(max-width: 640px) 38vw, 235px" alt="" loading="lazy" decoding="async" fetchpriority="low" /></div>
       </div>
       <div class="spotlight-shade"></div>
-      <div class="spotlight-thumbnails" aria-label="Featured stories"><button v-for="(item, index) in heroItems" :key="item.id" :class="{ active: index === heroIndex }" :aria-label="`Feature ${item.en || item.title}`" :aria-pressed="index === heroIndex" @click="selectHero(index)"><img v-if="item.image" :src="imageUrl(item.image)" alt="" loading="lazy" decoding="async" fetchpriority="low" /><span>{{ String(index + 1).padStart(2, '0') }}</span></button></div>
+      <div class="spotlight-thumbnails" aria-label="Featured stories"><button v-for="(item, index) in heroItems" :key="item.id" :class="{ active: index === heroIndex }" :aria-label="`Feature ${item.en || item.title}`" :aria-pressed="index === heroIndex" @click="selectHero(index)"><PosterImage v-if="item.image" :src="item.image" :variants="item.posterSizes" thumbnail sizes="44px" alt="" loading="lazy" decoding="async" fetchpriority="low" /><span>{{ String(index + 1).padStart(2, '0') }}</span></button></div>
       <div class="hero-copy"><p class="section-eyebrow">IN THE SPOTLIGHT</p><h1 :title="hero.en || hero.title"><span>{{ hero.en || hero.title }}</span></h1><p class="spotlight-meta"><span v-if="hero.genre" class="spotlight-genre">{{ label(hero.genre) }}</span><span>{{ hero.episodes }} episodes</span></p><p class="spotlight-description">{{ publicDescription(hero.description) || 'One story. A thousand emotions. Your next favorite starts here.' }}</p><div class="hero-actions"><button class="primary-button" @click="emit('play', hero)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 20 12 9 19Z" fill="currentColor" /></svg> Watch now</button><button class="ghost-button spotlight-save" :aria-pressed="saved.has(hero.id)" @click="emit('favorite', hero)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z" :fill="saved.has(hero.id) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" /></svg><span>{{ saved.has(hero.id) ? 'Saved' : 'My list' }}</span></button></div></div>
       <nav v-if="heroItems.length > 1" class="spotlight-pagination" aria-label="Choose a featured story" @keydown.left.prevent="selectHero(heroIndex - 1)" @keydown.right.prevent="selectHero(heroIndex + 1)">
         <button class="spotlight-arrow" aria-label="Previous featured story" @click="selectHero(heroIndex - 1)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg></button>

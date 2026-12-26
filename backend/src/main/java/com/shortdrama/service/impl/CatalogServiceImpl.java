@@ -22,6 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class CatalogServiceImpl extends ServiceImpl<DramaDao, DramaEntity> implements CatalogService {
     @org.springframework.beans.factory.annotation.Autowired private com.shortdrama.service.SharedCatalogService sharedCatalog;
+    @org.springframework.beans.factory.annotation.Autowired private com.shortdrama.service.PosterService posters;
     private final EpisodeDao episodeDao;
     private final ObjectMapper json;
     private final com.shortdrama.service.R2StorageService storage;
@@ -184,6 +185,10 @@ public class CatalogServiceImpl extends ServiceImpl<DramaDao, DramaEntity> imple
     }
     private Map<String, Object> metadata(DramaEntity d, long[] interactions) {
         Map<String, Object> result = json.convertValue(d, new TypeReference<Map<String, Object>>() {});
+        if (posters!=null && d.getImage()!=null) {
+            Map<String,String> sizes=posters.variants(d.getImage(),false);
+            if (!sizes.isEmpty()) result.put("posterSizes",sizes);
+        }
         long realViews = d.getViews() == null ? 0L : d.getViews();
         long viewBase = d.getViewBase() == null ? 0L : d.getViewBase();
         result.put("viewBase", viewBase);

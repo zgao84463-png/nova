@@ -24,6 +24,7 @@ public class HomepageServiceImpl implements HomepageService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final CatalogService catalog;
+    @org.springframework.beans.factory.annotation.Autowired private PosterService posters;
     private final Map<String, CachedHome> homeCache = new ConcurrentHashMap<>();
     public HomepageServiceImpl(JdbcTemplate jdbc, ObjectMapper json, CatalogService catalog) {
         this.jdbc=jdbc; this.json=json; this.catalog=catalog;
@@ -128,8 +129,17 @@ public class HomepageServiceImpl implements HomepageService {
 
         Map<Integer,Map<String,Object>> cards=new HashMap<>();
         if(!ids.isEmpty()) {
-            for(Map<String,Object> item:catalog.selected(new ArrayList<>(ids)))
-                cards.put(((Number)item.get("id")).intValue(),item);
+            for(Map<String,Object> item:catalog.selected(new ArrayList<>(ids))) {
+                Map<String,Object> card=item;
+                if (posters!=null && item.get("image")!=null && !item.containsKey("posterSizes")) {
+                    Map<String,String> sizes=posters.variants(item.get("image").toString(),true);
+                    if (!sizes.isEmpty()) {
+                        card=new LinkedHashMap<>(item);
+                        card.put("posterSizes",sizes);
+                    }
+                }
+                cards.put(((Number)item.get("id")).intValue(),card);
+            }
         }
 
         Map<String,Object> result=new LinkedHashMap<>();
