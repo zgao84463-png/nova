@@ -8,12 +8,13 @@ const props = defineProps({ api: { type: Function, required: true } })
 const root = '/api/admin/marketing/exports'
 const base = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 const jobs = ref([]), sending = ref(new Set()), downloading = ref(new Set())
-const expanded = ref(false), error = ref('')
+const expanded = ref(false), error = ref(''), pollError = ref('')
 const automatic = new Set()
 const inDemo = isDemoAdmin()
 const lifetime = new AbortController()
 const signal = lifetime.signal
-let timer, revision = 0
+let timer, revision = 0, failures = 0
+const retry = [2000, 5000, 10000, 30000, 60000]
 const active = job => job.status === 'queued' || job.status === 'running'
 const labels = { queued: '排队中', running: '正在生成', ready: '可下载', failed: '生成失败' }
 const reportName = kind => kind === 'report' ? '消耗与 ROI' : 'ROI 汇总'
@@ -57,7 +58,8 @@ async function refresh() {
     const result = await props.api(root, { signal, cache: 'no-store' })
     if (current !== revision || signal.aborted) return
     jobs.value = Array.isArray(result) ? result : []
-    error.value = ''
+    failures = 0
+    pollError.value = ''
     for (const job of jobs.value) {
       if (active(job) || !automatic.delete(job.id)) continue
       if (job.status === 'ready' && !document.hidden) void download(job)
@@ -66,8 +68,20 @@ async function refresh() {
     schedule()
   } catch (e) {
     if (current !== revision || signal.aborted) return
-    if (e.status === 401 || e.status === 403) jobs.value = []
-    error.value = e.message || '未能读取导出记录'
+    if (e.status === 401 || e.status === 403) {
+      automatic.clear()
+      jobs.value = []
+      pollError.value = ''
+      error.value = '会话或导出权限已变化，请重新确认。'
+      return
+    }
+    if (e.status && e.status < 500 && e.status !== 429) {
+      pollError.value = e.message || '无法读取导出记录'
+      return
+    }
+    const delay = retry[Math.min(failures++, retry.length - 1)]
+    pollError.value = '暂时无法读取导出进度，' + delay / 1000 + ' 秒后自动重试。'
+    timer = setTimeout(refresh, delay)
   }
 }
 async function submit(kind, filters) {
@@ -94,19 +108,30 @@ async function submit(kind, filters) {
     expanded.value = true
     schedule()
   } catch (e) {
-    if (!signal.aborted) error.value = e.message || '未能创建导出任务'
+    if (!signal.aborted) error.value = e.status ? e.message : '未能确认导出请求，请先刷新记录，避免重复提交。'
   } finally { sending.value.delete(kind) }
 }
-onMounted(() => { if (!inDemo) void refresh() })
+function reconnect() {
+  if (!inDemo && !document.hidden && (pollError.value || jobs.value.length)) void refresh()
+}
+onMounted(() => {
+  if (inDemo) return
+  window.addEventListener('online', reconnect)
+  document.addEventListener('visibilitychange', reconnect)
+  void refresh()
+})
 onBeforeUnmount(() => {
   clearTimeout(timer)
+  window.removeEventListener('online', reconnect)
+  document.removeEventListener('visibilitychange', reconnect)
   lifetime.abort()
 })
 defineExpose({ submit, busy })
 </script>
 
 <template>
-  <section v-if="jobs.length || error" class="export-panel" aria-label="导出记录">
+  <section v-if="jobs.length || error || pollError" class="export-panel" aria-label="导出记录">
+    <div v-if="pollError" role="status" class="export-error">{{ pollError }} <button type="button" @click="refresh">立即重试</button></div>
     <div v-if="error" role="alert" class="export-error">
       {{ error }}
       <button v-if="!inDemo" type="button" @click="refresh">刷新记录</button>

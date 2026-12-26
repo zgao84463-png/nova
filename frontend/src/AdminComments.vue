@@ -1,4 +1,5 @@
 <script setup>
+import StudioTableFocus from './StudioTableFocus.vue'
 import AdminCopy from './AdminCopy.vue'
 import StudioDialog from './StudioDialog.vue'
 import { MessageSquareText, Search } from '@lucide/vue'
@@ -81,11 +82,13 @@ onBeforeUnmount(() => { version++ })
         </div>
       </form>
     </StudioDialog>
-    <div class="table-wrap" :aria-busy="busy"><table><thead><tr><th>用户</th><th>短剧 / 集数</th><th>评论内容</th><th>状态</th><th>提交时间</th><th>最近审核</th><th>操作</th></tr></thead><tbody>
+    <StudioTableFocus adaptive title="评论列表" :page="result.page" :total="result.total" :error="error">
+      <div class="table-wrap" :aria-busy="busy"><table><thead><tr><th>用户</th><th>短剧 / 集数</th><th>评论内容</th><th>状态</th><th>提交时间</th><th>最近审核</th><th>操作</th></tr></thead><tbody>
       <tr v-for="item in result.items" :key="item.id"><td>{{ item.author }}<small>{{ item.email }}</small><small>{{ item.subject }}</small></td><td>{{ item.dramaTitle }}<small>{{ item.episode ? 'EP.' + item.episode : '整剧评论' }}</small></td><td class="admin-comment-content"><blockquote v-if="item.parentId" class="admin-comment-reference"><strong>回复 {{ item.replyToAuthor || '已删除的评论' }}</strong><p>{{ item.replyToContent || '原评论已删除' }}</p></blockquote><p class="admin-comment-text">{{ item.content }}</p><small>点赞 {{ item.likeCount || 0 }} · {{ item.parentId ? '回复' : '主评论' }}</small><button type="button" class="comment-detail-action" aria-haspopup="dialog" @click="commentDetail=item">评论详情</button></td><td><span class="comment-state" :class="item.status">{{ statuses[item.status] }}</span></td><td>{{ date(item.createdAt) }}</td><td>{{ item.reviewedBy || '—' }}<small>{{ date(item.reviewedAt) }}</small><small>{{ item.reviewReason }}</small></td><td><div class="comment-admin-actions"><button v-if="item.status !== 'APPROVED'" class="admin-secondary" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'APPROVED')">通过</button><button v-if="item.status === 'PENDING'" class="danger-link" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'REJECTED')">拒绝</button><button v-if="item.status === 'APPROVED'" class="danger-link" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'HIDDEN')">隐藏</button></div></td></tr>
       <tr v-if="!result.items.length"><td colspan="7" class="admin-hint">{{ busy ? '正在查询…' : '没有匹配的评论' }}</td></tr>
     </tbody></table></div>
     <AdminPagination :page="result.page" :size="result.size" :total="result.total" :busy="busy || saving" @update:page="load($event)" @update:size="load(1, $event)" />
+      </StudioTableFocus>
   </section>
 </template>
 

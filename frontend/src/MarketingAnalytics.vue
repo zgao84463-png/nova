@@ -1,4 +1,5 @@
 <script setup>
+import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { Wallet, CreditCard, ReceiptText, CircleDollarSign, ChartNoAxesColumn, Download, RefreshCw, SlidersHorizontal, Plus } from '@lucide/vue'
 import AdminOrderDetail from './AdminOrderDetail.vue'
@@ -6,7 +7,7 @@ import MarketingExports from './MarketingExports.vue'
 import { useDramaTitle } from './catalog-titles.js'
 const displayDramaTitle = useDramaTitle()
 
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import AdminDateRange from './AdminDateRange.vue'
 import AdminPagination from './AdminPagination.vue'
 import SearchableSelect from './SearchableSelect.vue'
@@ -28,6 +29,31 @@ const showEntry = ref(false), ruleDraft = ref(null), curve = ref(null), selected
 const payments = ref(null), paymentPage = ref(1), showDaily = ref(false), trendMode = ref('firstRoi'), applied = ref(null)
 const rules = ref({ profitRoi: 1, watchBand: .1, lowRoi: .2, zeroRevenue: 100, highSpend: 1000 })
 const entryInitial = ref(null)
+const rulesReady = ref(false), rulesFailed = ref(false)
+const daily = shallowRef(null), failed = shallowRef(null), optionsFailed = ref(false)
+const outdated = computed(() => !!data.value && !!failed.value)
+const unconfirmed = computed(() => !!applied.value && Object.keys(filter.value).some(k =>
+  String(filter.value[k] ?? '') !== String(applied.value[k] ?? '')))
+const readOnly = computed(() => loading.value || outdated.value || unconfirmed.value)
+let controller, disposed = false
+function describeFailure(e) {
+  return !e.status && /fetch|network|load failed|offline|timeout/i.test(e.message)
+    ? '网络暂时不可用，请稍后重试。' : (e.message || '暂时无法读取报表。')
+}
+function useRules(value) {
+  if (value?.profitRoi == null) return false
+  rules.value = { ...value, zeroRevenue: Number(value.zeroRevenueMinor) / 100, highSpend: Number(value.highSpendMinor) / 100 }
+  rulesReady.value = true
+  rulesFailed.value = false
+  return true
+}
+async function loadRules() {
+  rulesFailed.value = false
+  try {
+    const value = await props.api('/api/admin/marketing/settings')
+    if (!disposed && !rulesReady.value) rulesFailed.value = !useRules(value)
+  } catch { if (!disposed && !rulesReady.value) rulesFailed.value = true }
+}
 const scope = inject('adminPreferenceScope', ref(props.operator?'operator':'admin'))
 const stateKey = () => 'nova-marketing-state-'+scope.value
 const visibleColumns = ref([])
@@ -99,10 +125,11 @@ function closeBatch(){
   batchError.value=''
 }
 function openRules(){
+  if (!rulesReady.value) return
   rulesError.value=''
   ruleDraft.value={...rules.value}
 }
-onBeforeUnmount(()=>{persistState();version++;batchVersion++;paymentVersion++;resourceVersion++})
+onBeforeUnmount(()=>{disposed=true;controller?.abort();persistState();version++;batchVersion++;paymentVersion++;resourceVersion++})
 const resourceLabel = row => data.value?.dimension === 'DRAMA' ? displayDramaTitle({ id: row.resourceId, title: row.label }) : row.label
 const summary = computed(() => data.value?.summary || {})
 const summaryFilter = ref(null)
@@ -118,25 +145,73 @@ const json = (method, body) => ({ method, headers: { 'Content-Type': 'applicatio
 const params = value => new URLSearchParams(Object.entries(value).filter(([, v]) => v !== '' && v != null))
 let version = 0, batchVersion = 0
 async function loadOptions() { options.value = await props.api('/api/admin/marketing/options') }
-async function load(next = 1, apply = true, paginate = false, live = false) {
-  const current = ++version; loading.value = true; error.value = ''
-  if (apply || !applied.value) { applied.value = { ...filter.value }; closeBatch() }
-  // Page changes retain the original mode, including a manual live refresh.
+async function load(next = 1, apply = true, paginate = false, live = false, limit = size.value) {
+  const filters = { ...(apply || !applied.value ? filter.value : applied.value) }
+  if (apply) { closeBatch(); closeResource() }
   const history = paginate ? summaryFilter.value?.history : live ? undefined : 'daily'
+  const snapshot = paginate ? data.value?.snapshot : undefined
+  await requestReport({ filters, history, next, limit, snapshot })
+}
+async function requestReport(request) {
+  const { filters, history, next, limit, snapshot } = request
+  const current = ++version
+  controller?.abort()
+  controller = new AbortController()
+  loading.value = true
+  error.value = ''
   try {
-    const query = { ...applied.value, history }
+    const query = { ...filters, history }
     const result = await props.api('/api/admin/marketing/report?' + params({
-      ...query, page: next, size: size.value, snapshot: paginate ? data.value?.snapshot : null
-    }))
+      ...query, dashboard: 1, page: next, size: limit, snapshot,
+      hasDaily: snapshot && daily.value ? 1 : undefined
+    }), { signal: controller.signal })
     if (current !== version) return
+    const sameSnapshot = snapshot && snapshot === result.snapshot && snapshot === data.value?.snapshot
+    applied.value = filters
     data.value = result
+    failed.value = null
+    if (!sameSnapshot) {
+      daily.value = result.roiDaily || null
+      summaryFilter.value = query
+    }
+    if (!useRules(result.thresholds) && !rulesReady.value) void loadRules()
     if (dramaView.value && trendMode.value === 'firstRoi') trendMode.value = 'firstRevenueMinor'
     page.value = result.page
-    summaryFilter.value = query
+    size.value = limit
     persistState()
+  } catch (e) {
+    if (current !== version || e.name === 'AbortError') return
+    if (e.status === 401 || e.status === 403) {
+      data.value = daily.value = summaryFilter.value = applied.value = null
+      failed.value = null
+      closeBatch()
+      closeResource()
+      rulesReady.value = false
+    } else {
+      failed.value = request
+    }
+    error.value = describeFailure(e)
+  } finally {
+    if (current === version) loading.value = false
   }
-  catch (e) { if (current === version) { error.value = e.message; data.value = null; summaryFilter.value = null } }
-  finally { if (current === version) loading.value = false }
+}
+function refresh() {
+  if (optionsFailed.value) void queryOptions()
+  if (failed.value) {
+    const retry = failed.value
+    Object.assign(filter.value, retry.filters)
+    return requestReport({ ...retry, history: undefined, snapshot: undefined })
+  }
+  return load(1, unconfirmed.value, false, true)
+}
+async function queryOptions() {
+  optionsFailed.value = false
+  try {
+    await loadOptions()
+    if (disposed || applied.value || loading.value || failed.value) return
+    Object.assign(filter.value, { from: options.value.defaultFrom, to: options.value.defaultTo })
+    await load()
+  } catch { if (!disposed) optionsFailed.value = true }
 }
 const presets = [['今天',1,0],['昨天',1,1],['近 7 天',7,0],['近 30 天',30,0]]
 function matchesRange(days, ago) {
@@ -145,12 +220,12 @@ function matchesRange(days, ago) {
 }
 function quick(days, ago = 0) { Object.assign(filter.value, adminRange(days, ago)); void load() }
 function dimensionChanged() { if (filter.value.dimension === 'ACCOUNT') filter.value.dramaId = ''; void load() }
-function openEntry() { entryInitial.value = null; showEntry.value = true }
+function openEntry() { if (readOnly.value || optionsFailed.value) return; entryInitial.value = null; showEntry.value = true }
 async function entrySaved(result) {
   message.value = `${result.message}；账户消耗 ${money(result.accountSpendMinor)}，剧集合计 ${money(result.dramaSpendMinor)}，差额 ${money(result.differenceMinor)}`
-  await loadOptions(); await load(page.value,false,false,true)
+  await Promise.all([queryOptions(), load(page.value,false,false,true)])
 }
-function edit(row) { entryInitial.value = { operatorId: row.operatorId, day: row.day }; showEntry.value = true }
+function edit(row) { if (readOnly.value || optionsFailed.value) return; entryInitial.value = { operatorId: row.operatorId, day: row.day }; showEntry.value = true }
 function openBatch(row, filters=applied.value) {
   closeBatch()
   const q = { ...filters, from: row.day, to: row.day, operatorId: row.operatorId, exactResource: '1', resourceId: row.resourceId, accountId: data.value.dimension === 'ACCOUNT' ? row.resourceId : filters.accountId, dramaId: data.value.dimension === 'DRAMA' ? row.resourceId : filters.dramaId }
@@ -195,9 +270,14 @@ async function saveRules() {
 }
 const exportsPanel = ref(null)
 function exportCsv() {
+  if (readOnly.value || !data.value) return
   exportsPanel.value?.submit('report', { ...applied.value, columns: visibleColumns.value.join(',') })
 }
-onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, { from: options.value.defaultFrom, to: options.value.defaultTo }); const r = await props.api('/api/admin/marketing/settings'); rules.value = { ...r, zeroRevenue: r.zeroRevenueMinor / 100, highSpend: r.highSpendMinor / 100 }; if(restoreState())await load(page.value,false);else await load() } catch (e) { error.value = e.message } })
+onMounted(() => {
+  // A saved query is already scoped to this site and role; refresh the pickers alongside it.
+  if (restoreState()) void load(page.value, false)
+  void queryOptions()
+})
 </script>
 
 <template>
@@ -211,10 +291,10 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
         <span>UTC−7</span>
       </div>
       <div class="marketing-actions">
-        <button v-if="!operator" aria-haspopup="dialog" @click="openRules"><SlidersHorizontal :size="15" />指标阈值</button>
-        <button :disabled="loading" @click="load(1, false, false, true)"><RefreshCw :size="15" />刷新数据</button>
-        <button v-if="can('marketing.export')" :disabled="!data || loading || exportsPanel?.busy('report')" @click="exportCsv"><Download :size="15" />{{ exportsPanel?.busy('report') ? '生成中…' : '导出表格' }}</button>
-        <button v-if="can('marketing.entry')" class="marketing-primary" @click="openEntry"><Plus :size="16" />录入消耗</button>
+        <button v-if="!operator" :disabled="!rulesReady" aria-haspopup="dialog" @click="openRules"><SlidersHorizontal :size="15" />指标阈值</button>
+        <button :disabled="loading" @click="refresh"><RefreshCw :size="15" />刷新数据</button>
+        <button v-if="can('marketing.export')" :disabled="!data || readOnly || exportsPanel?.busy('report')" @click="exportCsv"><Download :size="15" />{{ exportsPanel?.busy('report') ? '生成中…' : '导出表格' }}</button>
+        <button v-if="can('marketing.entry')" class="marketing-primary" :disabled="readOnly || optionsFailed" @click="openEntry"><Plus :size="16" />录入消耗</button>
       </div>
     </div>
     <MarketingExports v-if="can('marketing.export')" ref="exportsPanel" :api="api" />
@@ -222,7 +302,15 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
       <div class="marketing-fields"><label>统计维度<select v-model="filter.dimension" @change="dimensionChanged"><option value="OPERATOR">投手（账户汇总）</option><option value="DRAMA">剧集</option><option value="ACCOUNT">广告账户</option></select></label><label v-if="!operator">投手<SearchableSelect v-model="filter.operatorId" :options="operatorOptions" /></label><label v-if="filter.dimension !== 'ACCOUNT'">剧集<SearchableSelect drama v-model="filter.dramaId" :options="dramaOptions" /></label><label>广告账户<SearchableSelect v-model="filter.accountId" :options="accountOptions" /></label><label>排序<select v-model="filter.sort"><option value="day">日期从新到旧</option><option value="firstRoi">当日 ROI 从高到低</option><option value="spend">消耗从高到低</option><option v-if="!operator" value="totalRoi">总充 ROI 从高到低</option></select></label><button class="marketing-primary" :disabled="loading">查询</button></div>
       <p class="marketing-note">ROI 按投放消耗计算。剧集消耗仅供对账，筛选剧集时不计算分剧 ROI。</p>
     </form>
-    <p v-if="message" class="marketing-success" role="status">{{ message }}</p><p v-if="error" class="marketing-error" role="alert">{{ error }}</p>
+    <p v-if="message" class="marketing-success" role="status">{{ message }}</p><div v-if="error" class="marketing-error report-notice" role="alert">
+      <div><strong>{{ error }}</strong>
+        <div v-if="outdated">保留上次成功结果 · {{ data.from }} 至 {{ data.to }} · {{ data.currency }} · {{ adminDate(data.generatedAt) }} UTC−7。重新查询后可恢复编辑和导出。</div>
+      </div>
+      <button v-if="failed" type="button" :disabled="loading" @click="refresh">重试</button>
+    </div>
+    <div v-else-if="unconfirmed && !loading && data" class="marketing-note" role="status">筛选尚未应用，当前显示上次查询结果。</div>
+    <div v-if="optionsFailed" class="marketing-error report-notice" role="alert">筛选选项暂时无法加载。<button @click="queryOptions">重新加载选项</button></div>
+    <div v-if="rulesFailed" class="marketing-error report-notice" role="alert">阈值暂时无法加载。<button @click="loadRules">重新加载阈值</button></div>
 
     <MarketingSpendEntry v-if="showEntry" :api="api" :operator="operator" :options="options" :initial="entryInitial" @close="showEntry = false" @saved="entrySaved" />
     <div v-if="data" class="marketing-overview">
@@ -252,11 +340,11 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
       </section>
       <MarketingInsights v-if="summaryFilter && can('marketing.returns')" :api="api" :query="summaryFilter" :operator="operator" />
       <MarketingRoiSummary v-if="summaryFilter && !dramaView" :api="api" :query="summaryFilter"
-        :exporting="exportsPanel?.busy('roi-summary')" @export="exportsPanel?.submit('roi-summary',summaryFilter)" @edit="edit({...$event,operatorId:applied?.operatorId})" />
+        :daily="daily" :read-only="readOnly" :exporting="exportsPanel?.busy('roi-summary')" @export="exportsPanel?.submit('roi-summary',summaryFilter)" @edit="edit({...$event,operatorId:applied?.operatorId})" />
 
       <div class="marketing-card"><div class="marketing-section-head"><h3>充值回报与消耗趋势 <small>{{ data.from }} — {{ data.to }}</small></h3><div class="marketing-actions"><button v-if="!dramaView" :class="{ selected: trendMode === 'firstRoi' }" @click="trendMode = 'firstRoi'">当日 ROI</button><button :class="{ selected: trendMode === 'spendMinor' }" @click="trendMode = 'spendMinor'">每日消耗</button><button :class="{ selected: trendMode === 'firstRevenueMinor' }" @click="trendMode = 'firstRevenueMinor'">每日充值</button></div></div><MarketingChart :rows="data.trend" :field="trendMode" :label="'投放批次趋势 ' + trendMode" :currency="data.currency" :ratio="trendMode === 'firstRoi'" /></div>
 
-      <MarketingComparison v-if="!dramaView" :rows="data.comparison" :resource-label="resourceLabel" :currency="data.currency" :threshold="Number(rules.profitRoi)" @select="focusResource" />
+      <MarketingComparison v-if="!dramaView && rulesReady" :rows="data.comparison" :resource-label="resourceLabel" :currency="data.currency" :threshold="Number(rules.profitRoi)" @select="focusResource" />
       <StudioDialog v-if="resource" :title="resourceLabel(resource.row)+' · 资源批次'" stable size="wide"
         :subtitle="resource.filters.from+' 至 '+resource.filters.to+' · '+resource.filters.currency+' · UTC−7'"
         :error="resourceError" @close="closeResource">
@@ -278,14 +366,17 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
           <AdminPagination :page="resourcePage.page" :size="resourcePage.size || 20" :total="resourcePage.total" :busy="resourceBusy" @update:page="loadResource($event)" @update:size="loadResource(1,$event)" />
         </template>
       </StudioDialog>
-      <div id="marketing-batches" class="marketing-card"><div class="marketing-section-head"><h3>每日批次对比 <small>{{ data.total }} 个批次</small></h3><span class="marketing-note">消耗环比为相同资源与前一日比较</span></div>
+      <div id="marketing-batches" class="marketing-card">
+        <StudioTableFocus title="每日批次对比" :subtitle="data.from+' 至 '+data.to+' · UTC−7 · '+data.currency" :page="page" :error="error">
+        <template #heading><div class="marketing-section-head"><h3>每日批次对比 <small>{{ data.total }} 个批次</small></h3><span class="marketing-note">消耗环比为相同资源与前一日比较</span></div></template>
         <AdminReportTable :columns="columns" :rows="data.items" :preference-key="'nova-marketing-columns-'+scope" :row-key="r=>r.operatorId+'-'+r.day+'-'+r.resourceId" :busy="loading" @columns="visibleColumns=$event">
           <template #cell-label="{row}"><div class="marketing-resource"><strong>{{ resourceLabel(row) }}</strong><small>{{ row.resourceId }}</small></div></template>
           <template #cell-firstRoi="{row}"><b :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]">{{ roi(row.firstRoi) }}</b></template>
           <template #cell-health="{row}"><span :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]">{{ row.future?'未到期':!row.spendRecorded?'待补录':health(row.health) }}</span><small v-for="alert in row.alerts" :key="alert" class="marketing-warning">{{ alert }}</small></template>
           <template #cell-actions="{row}"><div class="marketing-row-actions"><button v-if="can('marketing.returns')" aria-haspopup="dialog" @click="openBatch(row)">365 天回报</button></div></template>
         </AdminReportTable>
-        <AdminPagination :page="page" :size="size" :total="data.total" :busy="loading" @update:page="load($event,false,true)" @update:size="size=$event;load(1,false,true)" />
+        <AdminPagination :page="page" :size="size" :total="data.total" :busy="readOnly" @update:page="load($event,false,true)" @update:size="load(1,false,true,false,$event)" />
+        </StudioTableFocus>
       </div>
 
       <StudioDialog v-if="selectedBatch" :title="selectedBatch.label+' · 365 天回报'" size="full" stable
@@ -389,6 +480,8 @@ onMounted(async () => { try { await loadOptions(); Object.assign(filter.value, {
 .marketing-warning{display:block;white-space:normal;color:var(--night-danger,#aa374b);font-size:13px;max-width:190px;line-height:1.5;margin-top:5px}
 .marketing-row-actions button{min-height:32px;padding:6px 10px;font-size:13px;color:var(--mk-accent)}
 .marketing-workspace td.marketing-empty{text-align:center;padding:30px;color:var(--mk-muted)}
+.report-notice{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;overflow-wrap:anywhere}
+.report-notice button{background:var(--mk-paper);color:inherit;border:1px solid currentColor;border-radius:8px;padding:6px 10px;cursor:pointer}
 .marketing-success,.marketing-error{padding:11px 14px;margin:0;border-radius:10px;font-size:14px}
 .marketing-footnote p{margin:4px 0}
 @container marketing (min-width:980px){

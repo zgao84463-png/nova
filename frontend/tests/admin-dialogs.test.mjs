@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, shallowRef } from 'vue'
 import { adminDate, adminDay, adminRange } from '../src/admin-time.js'
 
 // Exercise the Vue setup state without a browser, including deliberately reversed
@@ -11,7 +11,7 @@ async function fixture(component, props, names) {
   const source = await readFile(new URL('../src/' + component + '.vue', import.meta.url), 'utf8')
   const setup = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replaceAll('import.meta.env', '({})')
   const context = vm.createContext({
-    defineProps: () => props, defineEmits: () => () => {}, ref, computed, reactive,
+    defineProps: () => props, defineEmits: () => () => {}, ref, shallowRef, computed, reactive, AbortController,
     onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, nextTick: async () => {},
     inject: (_, fallback) => fallback, useDramaTitle: () => row => row.title,
     useOperatorPermission: () => key => !props.denied?.includes(key),
@@ -125,4 +125,81 @@ test('closing a batch invalidates both its chart and the nested receipts request
   assert.equal(s.showPayments.value, false)
   assert.equal(s.page.value, 2)
   assert.equal(s.applied.value.from, '2026-12-01')
+})
+
+
+const sampleReport = (day, page = 1, snapshot = 'one') => ({
+  from: day, to: day, page, snapshot, currency: 'USD', dimension: 'OPERATOR', total: 25,
+  thresholds: { profitRoi: 1.2, watchBand: .1, zeroRevenueMinor: 100, highSpendMinor: 400 },
+  roiDaily: { total: 1, items: [{ day }] }
+})
+const marketing = api => fixture('MarketingAnalytics', { api },
+  'load,refresh,filter,applied,data,failed,page,size,summaryFilter,daily,readOnly,error')
+
+test('same report snapshot preserves the daily series and its query reference', async () => {
+  const { requests, api } = pending()
+  const s = await marketing(api)
+  const day = s.filter.value.from
+  const a = s.load()
+  requests[0].resolve(sampleReport(day))
+  await a
+  const first = s.summaryFilter.value, rows = s.daily.value
+  const b = s.load(2, false, true)
+  assert.match(requests[1].path,/hasDaily=1/)
+  requests[1].resolve({ ...sampleReport(day,2), roiDaily: undefined })
+  await b
+  assert.equal(s.page.value,2)
+  assert.equal(s.summaryFilter.value,first)
+  assert.equal(s.daily.value,rows)
+  const c = s.refresh()
+  assert.doesNotMatch(requests[2].path,/snapshot=|history=daily|hasDaily=/)
+  requests[2].resolve(sampleReport(day,1,'next'))
+  await c
+  assert.notEqual(s.summaryFilter.value,first)
+  assert.notEqual(s.daily.value,rows)
+})
+
+test('failed date change keeps the last successful result until live retry, never after revocation', async () => {
+  const { requests, api } = pending()
+  const s = await marketing(api)
+  const previous = '2026-08-02', wanted = '2026-09-03'
+  s.filter.value.from = previous
+  const a = s.load()
+  requests[0].resolve(sampleReport(previous))
+  await a
+  s.filter.value.from = wanted
+  const b = s.load()
+  requests[1].reject(new TypeError('Failed to fetch'))
+  await b
+  assert.equal(s.applied.value.from,previous)
+  assert.equal(s.data.value.from,previous)
+  assert.equal(s.readOnly.value,true)
+  assert.match(s.error.value,/网络/)
+  const retry = s.refresh()
+  assert.match(requests[2].path,/from=2026-09-03/)
+  requests[2].resolve(sampleReport(wanted))
+  await retry
+  assert.equal(s.applied.value.from,wanted)
+  assert.equal(s.readOnly.value,false)
+  const denied = s.refresh()
+  requests[3].reject(Object.assign(new Error('denied'),{status:403}))
+  await denied
+  assert.equal(s.data.value,null)
+  assert.equal(s.summaryFilter.value,null)
+  assert.equal(s.daily.value,null)
+})
+
+test('an older response cannot erase a more recent successful report', async () => {
+  const { requests, api } = pending()
+  const s = await marketing(api)
+  const a = s.load()
+  s.filter.value.from = '2026-09-01'
+  const b = s.load()
+  requests[1].resolve(sampleReport('2026-09-01'))
+  await b
+  requests[0].reject(new Error('late failure'))
+  await a
+  assert.equal(s.error.value,'')
+  assert.equal(s.failed.value,null)
+  assert.equal(s.data.value.from,'2026-09-01')
 })

@@ -1,4 +1,5 @@
 <script setup>
+import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { Users, UserRoundPlus, ShieldAlert } from '@lucide/vue'
 import { adminDate } from './admin-time.js'
@@ -57,8 +58,10 @@ onMounted(()=>run(async()=>{await Promise.all([load(),loadAccounts(),loadLinks()
     <p v-if="error && !form && !linksFor" class="admin-error" role="alert">{{ error }}</p><p v-if="message && !linksFor" class="admin-success" role="status">{{ message }}</p>
     <section v-if="tab==='accounts'" class="admin-card">
       <form class="operator-filters" @submit.prevent="applied={q,enabled:status};run(()=>load())"><input v-model.trim="q" maxlength="100" placeholder="搜索投手名称 / 登录账号" aria-label="搜索投手"/><select v-model="status" aria-label="账号状态"><option value="">全部状态</option><option value="yes">已启用</option><option value="no">已停用</option></select><button class="admin-primary" :disabled="busy">查询</button></form>
+      <StudioTableFocus adaptive title="投手账号" :page="rows.page" :total="rows.total" :error="error">
       <div class="table-wrap"><table><thead><tr><th>投手 / ID</th><th>登录账号</th><th>状态</th><th>有效链接</th><th>最近登录 · UTC−7</th><th>操作</th></tr></thead><tbody><tr v-for="row in rows.items" :key="row.id"><td><b>{{ row.name }}</b><small>#{{ row.id }}</small></td><td>{{ row.username }}</td><td><span class="operator-state" :class="{enabled:row.enabled}">{{ row.enabled?'已启用':'已停用' }}</span></td><td>{{ row.linkCount }}</td><td>{{ row.last_login?adminDate(row.last_login):'尚未登录' }}</td><td><div class="operator-actions"><button :disabled="busy" aria-haspopup="dialog" @click="view(row)">查看数据</button><button :disabled="busy" aria-haspopup="dialog" @click="viewLinks(row)">查看链接</button><button :disabled="busy" @click="permissionOperator=row">权限分配</button><button :disabled="busy" @click="edit(row)">编辑 / 重置密码</button><button :disabled="busy" :class="{suspend:row.enabled}" @click="toggle(row)">{{ row.enabled?'停用':'启用' }}</button></div></td></tr><tr v-if="!rows.items.length"><td colspan="6">暂无投手，请先新增账号。</td></tr></tbody></table></div>
       <AdminPagination :page="rows.page" :size="rows.size" :total="rows.total" :busy="busy" @update:page="run(()=>load($event))" @update:size="run(()=>load(1,$event))" />
+      </StudioTableFocus>
     </section>
     <component v-if="tab==='links' || linksFor" :is="linksFor ? StudioDialog : 'section'" :class="{'admin-card':!linksFor}"
       v-bind="linksFor ? {title:'投手链接归属',size:'full',stable:true,error,locked:busy} : {}" @close="closeLinks">

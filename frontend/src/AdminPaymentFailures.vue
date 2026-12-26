@@ -1,4 +1,5 @@
 <script setup>
+import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { CircleAlert, RefreshCw } from '@lucide/vue'
 import AdminCopy from './AdminCopy.vue'
@@ -47,7 +48,8 @@ onMounted(()=>load())
       <button class="admin-primary" :disabled="busy">{{ busy?'查询中…':'查询' }}</button>
     </form>
     <p v-if="error" class="failure-error" role="alert">{{ error }}</p>
-    <div class="table-wrap"><table><thead><tr><th>发生时间 / 来源</th><th>用户 / 订单</th><th>阶段 / 金额</th><th>失败原因</th><th>Stripe 错误码</th><th>处理建议 / 详情</th></tr></thead><tbody>
+    <StudioTableFocus adaptive title="支付失败记录" :page="rows.page" :total="rows.total" :error="error">
+      <div class="table-wrap"><table><thead><tr><th>发生时间 / 来源</th><th>用户 / 订单</th><th>阶段 / 金额</th><th>失败原因</th><th>Stripe 错误码</th><th>处理建议 / 详情</th></tr></thead><tbody>
       <tr v-for="row in rows.items" :key="row.id">
         <td>{{ adminDate(row.happened_at) }}<small :class="{'failure-unverified':row.source==='BROWSER'}">{{ sources[row.source]||row.source }}</small><small>{{ row.environment==='test'?'沙盒':'正式' }}</small></td>
         <td>{{ row.email||row.subject||'未关联用户' }}<AdminCopy :value="row.email" label="邮箱"/><small>{{ row.title||'未关联套餐' }}</small><small>{{ row.order_id||'未关联订单' }}<AdminCopy :value="row.order_id" label="订单编号"/></small></td>
@@ -59,6 +61,7 @@ onMounted(()=>load())
       <tr v-if="!rows.items.length"><td colspan="6">{{ busy?'正在加载…':'此日期范围暂无已记录的支付失败' }}</td></tr>
     </tbody></table></div>
     <AdminPagination :page="rows.page" :size="rows.size" :total="rows.total" :busy="busy" @update:page="load($event)" @update:size="load(1,$event)" />
+      </StudioTableFocus>
     <p class="admin-hint">从功能上线后开始记录；会话过期、支付取消和表单校验错误不等同于银行卡拒付。历史缺失原因无法凭空补齐。</p>
   </section>
 </template>

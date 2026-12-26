@@ -43,7 +43,40 @@ def respond(p, q, domain, role):
     if p == "marketing/options":
         common.update(defaultFrom="2026-12-01", defaultTo="2026-12-25")
     if p == "marketing/report":
-        common.update({"from": "2026-12-01", "to": "2026-12-25"}, dimension="OPERATOR")
+        assert q.get("dashboard") == ["1"]
+        common.update(
+            {"from": "2026-12-01", "to": "2026-12-25"},
+            dimension="OPERATOR",
+            thresholds=dict(
+                profitRoi=1.2, watchBand=0.1, zeroRevenueMinor=900, highSpendMinor=1500
+            ),
+            snapshot="mock-report",
+            total=36,
+            items=[
+                dict(
+                    day=f"2026-12-{i:02}",
+                    operatorId=1,
+                    resourceId="1",
+                    label="示例",
+                    firstRoi=0.5,
+                    spendMinor=600,
+                    customers=1,
+                )
+                for i in range(1, 17)
+            ],
+        )
+        if "hasDaily" not in q:
+            common["roiDaily"] = {
+                **{"from": "2026-12-01", "to": "2026-12-25"},
+                "items": [
+                    dict(day=f"2026-12-{i:02}", spendMinor=600, customers=1, windows=[])
+                    for i in range(1, 25)
+                ],
+                "total": 24,
+                "summary": dict(customers=24, spendMinor=14400, windows=[]),
+                "days": [],
+                "currency": "USD",
+            }
     if p == "marketing/heatmap":
         windows = [{"from": i, "to": i, "label": "D" + str(i)} for i in range(12)]
         days = [
@@ -83,6 +116,8 @@ def test(browser, role="admin"):
 
     jobs = []
     requested = []
+    fail_report = []
+    failed_polls = []
     modes = []
     export_path = "/api/admin/marketing/exports"
 
@@ -96,6 +131,9 @@ def test(browser, role="admin"):
         if p == "/api/auth/csrf":
             return r.fulfill(json={"code": 0, "data": {"token": "local-only"}})
         if p == export_path:
+            if jobs and not failed_polls:
+                failed_polls.append(True)
+                return r.abort("failed")
             for job in jobs:
                 job["status"] = "ready"
             return r.fulfill(json={"code": 0, "data": jobs})
@@ -117,6 +155,12 @@ def test(browser, role="admin"):
             )
         if p == "/api/admin/marketing/report":
             modes.append(q.get("history", ["live"])[0])
+            if fail_report:
+                fail_report.pop()
+                return r.abort("failed")
+        if p in ("/api/admin/marketing/roi-summary", "/api/admin/marketing/settings"):
+            messages.append("redundant query " + p)
+            return r.abort()
         if p.startswith("/api/"):
             if req.method != "GET":
                 messages.append("mutation " + p)
@@ -210,9 +254,43 @@ def test(browser, role="admin"):
         pg.keyboard.press("Escape")
     pg.keyboard.press("Escape")
     pg.locator(".heatmap-scroll").wait_for(state="detached")
+    pg.set_viewport_size(dict(width=1280, height=700))
+    pg.locator(".roi-summary .admin-pagination").get_by_role(
+        "button", name="下一页"
+    ).click()
+    pg.wait_for_function(
+        "document.querySelector('.roi-summary .admin-pagination input').value==='2'"
+    )
+    assert modes == ["daily"]
+    trigger = pg.get_by_role("button", name="放大查看每日批次对比")
+    trigger.evaluate("e=>e.scrollIntoView({block:'center',behavior:'instant'})")
+    original_y = pg.evaluate("scrollY")
+    trigger.click()
+    d = pg.get_by_role("dialog", name="每日批次对比")
+    d.locator(".report-scroll").wait_for()
+    assert d.evaluate(
+        "el=>el.querySelector('.studio-dialog-body').scrollHeight<=el.querySelector('.studio-dialog-body').clientHeight+1"
+    )
+    d.get_by_role("button", name="下一页").click()
+    pg.wait_for_function(
+        "document.querySelector('.studio-table-dialog .admin-pagination input').value==='2'"
+    )
+    pg.keyboard.press("Escape")
+    d.wait_for(state="detached")
+    assert pg.locator(".roi-summary .admin-pagination input").input_value() == "2"
+    assert abs(pg.evaluate("scrollY") - original_y) < 3
+    assert modes == ["daily", "daily"]
     if role == "admin":
-        assert modes[0] == "daily"
-        with pg.expect_download() as export:
+        fail_report.append(True)
+        click("今天")
+        pg.locator(".marketing-error").filter(has_text="保留上次成功结果").wait_for()
+        assert pg.locator("#marketing-batches").is_visible()
+        assert pg.get_by_role("button", name="导出表格", exact=True).is_disabled()
+        assert pg.get_by_role("button", name="导出 ROI 汇总", exact=True).is_disabled()
+        click("重试")
+        pg.locator(".marketing-error").wait_for(state="detached")
+        assert modes[-1] == "live"
+        with pg.expect_download(timeout=10000) as export:
             click("导出表格")
         assert export.value.suggested_filename.startswith("marketing-roi-")
         assert "columns" in requested[0] and "actions" not in requested[0]["columns"]
@@ -235,7 +313,7 @@ def test(browser, role="admin"):
         with pg.expect_download() as again:
             pg.get_by_role("button", name="下载 CSV", exact=True).first.click()
         assert again.value.suggested_filename == roi.value.suggested_filename
-        assert len(requested) == 2
+        assert len(requested) == 2 and failed_polls == [True]
     assert not messages, messages
     pg.close()
 

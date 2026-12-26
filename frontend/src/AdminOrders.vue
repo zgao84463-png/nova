@@ -1,4 +1,5 @@
 <script setup>
+import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import CheckoutTimings from './CheckoutTimings.vue'
 import { Wallet, ChartPie, ChartColumn, Users, SlidersHorizontal, RefreshCw, Download } from '@lucide/vue'
@@ -148,11 +149,13 @@ onUnmounted(()=>{++generation;++listVersion})
       <div class="section-head"><nav class="orders-tabs" aria-label="订单状态"><button v-for="[value,label] in [['','全部订单'],['PAID','已支付订单'],['UNPAID','未支付订单'],['PENDING','待支付'],['EXPIRED','已过期'],['CANCELLED','已取消']]" :key="value" :class="{active:status===value}" :disabled="busy||listBusy" @click="changeStatus(value)">{{ label }}</button></nav><div class="order-table-tools">
         <button type="button" class="admin-secondary" aria-haspopup="dialog" :disabled="busy||listBusy" @click="focusQuery"><SlidersHorizontal :size="15"/>订单查询</button>
         <button class="admin-secondary" :disabled="busy||listBusy||!orders.items.length" @click="exportPage"><Download :size="15"/>导出当前页</button></div></div>
-      <p class="admin-hint"><strong v-if="applied.purchaseType==='ACTIVE'">当前列表仅含主动付款，请对照上方「当日充值总金额」。</strong>下单与注册日期、订单类型和支付状态用于筛选列表。游客按首次进入结账的时间注册。注册日按 UTC−7 比较，非注册当日下单只含注册日之后创建的订单。未支付包括待支付、已取消、已过期。列表按{{ applied.dateField==='created'?'创建':'支付' }}时间筛选。</p>
+      <StudioTableFocus title="订单列表" :subtitle="applied.from+' 至 '+applied.to+' · UTC−7 · '+applied.currency" :page="orders.page" :error="error">
+      <template #heading><p class="admin-hint"><strong v-if="applied.purchaseType==='ACTIVE'">当前列表仅含主动付款，请对照上方「当日充值总金额」。</strong>下单与注册日期、订单类型和支付状态用于筛选列表。游客按首次进入结账的时间注册。注册日按 UTC−7 比较，非注册当日下单只含注册日之后创建的订单。未支付包括待支付、已取消、已过期。列表按{{ applied.dateField==='created'?'创建':'支付' }}时间筛选。</p></template>
       <div class="table-wrap studio-order-scroll" tabindex="0" role="region" aria-label="订单列表"><table><thead><tr><th>订单 / 用户</th><th>套餐 / 类型</th><th class="studio-money">金额</th><th>状态</th><th>支付模式</th><th>投手 / 来源</th><th>创建 / 支付时间</th><th>操作</th></tr></thead><tbody>
         <tr v-for="o in orders.items" :key="o.id"><td class="orders-identity"><strong>{{ o.email||o.display_name||'历史账户' }}<AdminCopy :value="o.email" label="邮箱"/></strong><small>{{ o.id }}<AdminCopy :value="o.id" label="订单编号"/></small><small>用户 {{ o.subject }}</small></td><td>{{ o.title }}<small>{{ purchaseLabel(o) }}</small></td><td class="orders-amount">{{ money(o.price_minor,o.currency) }}</td><td><span class="orders-status" :class="o.status.toLowerCase()">{{ states[o.status]||o.status }}</span></td><td><span :class="{'orders-mock':['mock','stripe_test'].includes(o.mode)}">{{ ['mock','stripe_test'].includes(o.mode)?'测试支付':o.mode }}</span></td><td>{{ o.operator_name||'未设置投手' }}<small>{{ platformNames[o.platform]||'自然 / 未归因' }}</small></td><td>{{ dates(o.created_at) }}<small>{{ o.paid_at?dates(o.paid_at):o.status==='PAID'?'支付时间未记录':'未支付' }}</small></td><td><button class="admin-secondary" aria-haspopup="dialog" @click="selected=o">详情</button></td></tr>
         <tr v-if="!orders.items.length"><td colspan="8" class="orders-empty">{{ busy||listBusy?'正在查询订单…':'没有匹配的订单，请调整日期或筛选条件。' }}</td></tr>
       </tbody></table></div><AdminPagination :page="orders.page" :size="orders.size" :total="orders.total" :busy="busy||listBusy" @update:page="loadOrders($event)" @update:size="loadOrders(1,$event)" />
+      </StudioTableFocus>
       <AdminOrderDetail v-if="selected" :order="selected" @close="selected=null" />
     </section>
     <details class="orders-definitions"><summary>统计口径说明</summary><p>金额以订单快照和服务器已确认支付为准，按支付时间统计；创建订单及成功率按所选区间创建的同批订单计算，因此成功订单数可能与成功率分子不同。游客首次进入结账时计为注册，仅浏览不计入。账户合并后按最早的注册时间统计，同一账户只计一人。首日指用户注册当天下单，首日成功数和金额按区间内支付统计。订阅续购指同一账户已有更早的已支付时间订阅，不代表自动续费。所有金额按单一币种汇总，不做汇率换算。默认包含测试订单，测试部分不能作为实际到账收入；本次测试金额 {{ money(summary.mockRevenueMinor) }}，正式订单金额 {{ money(summary.liveRevenueMinor) }}。今日 / 昨日固定按统计时区，不随顶部区间移动；新增用户和全站累计按对应标注统计。投手按归因链接当前配置显示，历史删除链接保留归因，无法关联账户的历史订单仍保留。详情及 CSV 只包含当前页数据。</p></details>
