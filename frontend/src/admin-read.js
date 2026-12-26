@@ -7,6 +7,9 @@ export function adminReadTimeout(path, method) {
     '/api/admin/catalog-titles', '/api/admin/marketing/options', '/api/admin/marketing/exports'].includes(endpoint)) {
     return 20000
   }
+  if (endpoint.startsWith('/api/admin/logs/archives/')) return 90000
+  if (endpoint === '/api/admin/logs' || endpoint.startsWith('/api/admin/logs/') ||
+      endpoint === '/api/admin/bot-traffic' || endpoint === '/api/admin/bot-traffic/summary') return 45000
   return endpoint.startsWith('/api/admin/marketing/') ? 45000 : 0
 }
 

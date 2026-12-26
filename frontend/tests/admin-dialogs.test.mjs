@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { computed, reactive, ref, shallowRef } from 'vue'
+import { createSystemRead, emptyPage, changedFilters, queryUrl, pageSnapshot } from '../src/system-query.js'
 import { adminDate, adminDay, adminRange } from '../src/admin-time.js'
 
 // Exercise the Vue setup state without a browser, including deliberately reversed
@@ -15,7 +16,8 @@ async function fixture(component, props, names) {
     onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, nextTick: async () => {},
     inject: (_, fallback) => fallback, useDramaTitle: () => row => row.title,
     useOperatorPermission: () => key => !props.denied?.includes(key),
-    URLSearchParams, adminDate, adminDay, adminRange
+    useAdminConfirm: () => async () => false, isDemoAdmin: () => false,
+    URLSearchParams, createSystemRead, emptyPage, changedFilters, queryUrl, pageSnapshot, adminDate, adminDay, adminRange
   })
   vm.runInContext(setup + '\nglobalThis.subject={' + names + '}', context)
   return context.subject
@@ -82,7 +84,7 @@ test('missing operator detail permissions cannot issue an order request', async 
 })
 test('late or failed log and archive requests do not replace a newer selection', async () => {
   const { requests, api } = pending()
-  const s = await fixture('AdminLogs', { api }, 'detail,selected,closeDetail,readArchive,closeArchive,archiveRows,archiveError')
+  const s = await fixture('AdminLogs', { api }, 'detail,selected,closeDetail,readArchive,closeArchive,file')
   const first = s.detail({ id: 1 })
   s.closeDetail()
   const second = s.detail({ id: 2 })
@@ -99,8 +101,8 @@ test('late or failed log and archive requests do not replace a newer selection',
   await b
   requests[2].reject(new Error('previous archive'))
   await a
-  assert.equal(s.archiveRows.value.items[0].id, 4)
-  assert.equal(s.archiveError.value, '')
+  assert.equal(s.file.data.items[0].id, 4)
+  assert.equal(s.file.error, '')
 })
 test('closing a batch invalidates both its chart and the nested receipts request', async () => {
   const { requests, api } = pending()
@@ -341,4 +343,51 @@ test('cached amount formatting tracks the report currency and keeps exact minor-
   s.data.value = { currency: 'EUR' }
   assert.equal(s.money(123456), '€1,234.56')
   assert.notEqual(first, s.moneyFormat.value)
+})
+
+test('tracing uses the displayed dates alone and ignores the edited log form', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('AdminLogs', { api }, 'filters,load,trace,related')
+  Object.assign(s.filters, { from: '2026-12-15', to: '2026-12-21', level: 'ERROR', http: '5xx', min_ms: '1000', path: '/original', q: 'offline' })
+  const original = s.load()
+  requests[0].resolve({ items: [], total: 36, size: 20, page: 1, snapshot: 'not-shared' })
+  await original
+  s.filters.from = '2026-12-16'
+  const lookup = s.trace('trace-123')
+  const params = Object.fromEntries(new URL(requests[1].path, 'https://studio.invalid').searchParams)
+  assert.deepEqual(params, { from: '2026-12-15', to: '2026-12-21', trace_id: 'trace-123', page: '1', size: '20' })
+  requests[1].resolve({ items: [], total: 41, size: 20, page: 1, snapshot: 'trace-only' })
+  await lookup
+  const next = s.trace('trace-123', 2, 20, true)
+  assert.match(requests[2].path, /snapshot=trace-only/)
+  requests[2].resolve({ items: [], total: 41, size: 20, page: 2, snapshot: 'trace-only' })
+  await next
+  assert.equal(s.related.data.page, 2)
+})
+
+test('archive tracing stays on the selected file, never queries live data, and closing clears the search', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('AdminLogs', { api }, 'readArchive,detail,trace,archiveQuery,closeArchive')
+  const open = s.readArchive({ id: 'archive-id' })
+  requests[0].resolve({ items: [{ id: 1 }], size: 20, page: 1, total: 1 })
+  await open
+  await s.detail({ id: 1, trace_id: 'trace-id' })
+  assert.equal(requests.length, 1)
+  const read = s.trace('trace-id')
+  assert.match(requests[1].path, /logs\/archives\/archive-id\?page=1&size=20&q=trace-id/)
+  requests[1].resolve({ items: [], size: 20, page: 1, total: 0 })
+  await read
+  s.closeArchive()
+  assert.equal(s.archiveQuery.value, '')
+})
+
+test('cancelling maintenance never calls the write endpoint', async () => {
+  const { requests, api } = pending()
+  const s = await fixture('AdminLogs', { api }, 'maintain,loadStatus')
+  const pendingStatus = s.loadStatus()
+  requests[0].resolve({ archiveEnabled: true, r2Enabled: true })
+  await pendingStatus
+  await s.maintain()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].path, '/api/admin/logs/status')
 })

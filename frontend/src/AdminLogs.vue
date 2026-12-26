@@ -1,173 +1,451 @@
 <script setup>
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { Activity, Archive, ChevronDown, Download, Filter, Info, RefreshCw, Search, ShieldCheck, X } from '@lucide/vue'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
-import { Archive, RefreshCw, ShieldCheck, Activity, Info } from '@lucide/vue'
 import AdminCopy from './AdminCopy.vue'
+import { isDemoAdmin } from './admin-routing.js'
+import { useAdminConfirm } from './admin-confirm.js'
 import AdminDateRange from './AdminDateRange.vue'
-import { adminDate, adminDay, adminExportValue } from './admin-time.js'
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import AdminPagination from './AdminPagination.vue'
-const props=defineProps({api:Function})
-const now=new Date(),today=adminDay(now)
-const filters=reactive({from:adminDay(Date.now()-6*86400000),to:today,level:'',category:'',module:'',path:'',trace_id:'',q:''})
-const archiveFilters=reactive({from:adminDay(Date.now()-365*86400000),to:today})
-const result=ref({items:[],total:0,page:1,size:20,levels:[]}),archives=ref({items:[],total:0,page:1,size:20}),archiveRows=ref({items:[],total:0,page:1,size:20})
-const status=ref({}),tab=ref('logs'),busy=ref(false),error=ref(''),message=ref(''),selected=ref(null),openedArchive=ref(null),archiveQuery=ref('')
-let version=0,timer,disposed=false
-const categoryNames={ACCESS:'接口访问',EXCEPTION:'接口异常',APPLICATION:'应用与任务',FRONTEND:'前端异常',PLAYBACK:'首播诊断'}
-const date=adminDate
-const size=v=>((v||0)/1024).toFixed(1)+' KB'
-async function load(page=1,limit=result.value.size){const id=++version;busy.value=true;error.value='';try{const data=await props.api('/api/admin/logs?'+new URLSearchParams({...filters,page,size:limit}));if(id===version&&!disposed)result.value=data}catch(e){if(id===version)error.value=e.message}finally{if(id===version)busy.value=false}}
-async function loadStatus(){try{status.value=await props.api('/api/admin/logs/status')}catch(e){error.value=e.message}}
-async function loadArchives(page=1,limit=archives.value.size){const id=++version;busy.value=true;error.value='';try{const data=await props.api('/api/admin/logs/archives?'+new URLSearchParams({...archiveFilters,page,size:limit}));if(id===version&&!disposed)archives.value=data}catch(e){error.value=e.message}finally{if(id===version)busy.value=false}}
-const detailLoading=ref(false), detailError=ref(''), archiveLoading=ref(false), archiveError=ref('')
-const traceId=ref(''), traceRows=ref(null), traceLoading=ref(false), traceError=ref('')
-let detailRequest=0, archiveRequest=0, traceRequest=0
-function closeDetail(){detailRequest++;selected.value=null;detailLoading.value=false;detailError.value=''}
-async function detail(row){
-  const request=++detailRequest
-  selected.value=row
-  detailError.value=''
-  detailLoading.value=true
-  try{
-    const data=await props.api('/api/admin/logs/detail/'+row.id)
-    if(!disposed && detailRequest===request)selected.value=data
-  }catch(e){if(detailRequest===request)detailError.value=e.message}
-  finally{if(detailRequest===request)detailLoading.value=false}
-}
-function closeArchive(){archiveRequest++;openedArchive.value=null;archiveError.value='';archiveLoading.value=false}
-async function readArchive(row=openedArchive.value,page=1,limit=archiveRows.value.size){
-  if(!row)return
-  const request=++archiveRequest
-  if(!openedArchive.value)archiveRows.value={items:[],total:0,page:1,size:limit}
-  openedArchive.value=row
-  archiveError.value=''
-  archiveLoading.value=true
-  try{
-    const data=await props.api('/api/admin/logs/archives/'+row.id+'?'+new URLSearchParams({page,size:limit,q:archiveQuery.value}))
-    if(!disposed && request===archiveRequest)archiveRows.value=data
-  }catch(e){if(request===archiveRequest)archiveError.value=e.message}
-  finally{if(request===archiveRequest)archiveLoading.value=false}
-}
-function closeTrace(){traceRequest++;traceId.value='';traceRows.value=null;traceLoading.value=false;traceError.value=''}
-async function trace(value,page=1,limit=traceRows.value?.size || result.value.size){
-  if(!value)return
-  closeDetail()
-  const request=++traceRequest
-  traceId.value=value
-  traceError.value=''
-  traceLoading.value=true
-  try{
-    const data=await props.api('/api/admin/logs?'+new URLSearchParams({...filters,trace_id:value,page,size:limit}))
-    if(!disposed && request===traceRequest)traceRows.value=data
-  }catch(e){if(request===traceRequest)traceError.value=e.message}
-  finally{if(request===traceRequest)traceLoading.value=false}
-}
-async function maintain(){busy.value=true;error.value='';try{await props.api('/api/admin/logs/maintenance',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});message.value='维护任务已在后台启动，可刷新状态查看结果。';await loadStatus()}catch(e){error.value=e.message}finally{busy.value=false}}
+import SystemLogTable from './SystemLogTable.vue'
+import SystemReadNotice from './SystemReadNotice.vue'
+import { adminDate, adminRange, adminExportValue } from './admin-time.js'
+import { categoryNames, changedFilters, createSystemRead, emptyPage, pageSnapshot, queryUrl, systemCount } from './system-query.js'
+import './system-workspace.css'
 
-function exportPage(rows){if(!rows.length)return;const keys=Object.keys(rows[0]),escape=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';const data='\uFEFF'+[keys,...rows.map(r=>keys.map(k=>adminExportValue(k,r[k])))].map(r=>r.map(escape).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([data],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='系统日志-当前页.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-onMounted(async()=>{await Promise.all([load(),loadStatus()]);timer=setInterval(()=>{if(!document.hidden && status.value.running)loadStatus()},30000)})
-onUnmounted(()=>{disposed=true;version++;clearInterval(timer)})
+const props = defineProps({ api: Function })
+const base = '/api/admin/logs'
+const demo = isDemoAdmin()
+const confirmMaintenance = useAdminConfirm()
+const tabs = ref('logs')
+const more = ref(false)
+const showStatus = ref(false)
+const maintaining = ref(false)
+const maintenanceError = ref(''), message = ref('')
+const defaults = { level: '', category: '', module: '', path: '', trace_id: '', q: '', http: '', min_ms: '' }
+const levels = [['', '全部'], ['ERROR', '错误'], ['WARN', '警告'], ['INFO', '信息']]
+const exact = [['module', '模块'], ['path', '接口路径'], ['trace_id', '追踪编号'], ['http', '状态'], ['min_ms', '最低耗时']]
+const filterLabel = key => key === 'min_ms' ? filters[key] + ' ms' : filters[key]
+const filters = reactive({ ...adminRange(1), ...defaults })
+const archiveFilters = reactive(adminRange(366))
+const archiveQuery = ref('')
+const logs = createSystemRead(props.api, args => queryUrl(base, args), emptyPage())
+const storage = createSystemRead(props.api, () => base + '/status')
+const index = createSystemRead(props.api, args => queryUrl(base + '/archives', args), emptyPage())
+const file = createSystemRead(props.api, ({ id, ...args }) => queryUrl(base + '/archives/' + encodeURIComponent(id), args), emptyPage())
+const related = createSystemRead(props.api, args => queryUrl(base, args), emptyPage())
+const record = createSystemRead(props.api, ({ id }) => base + '/detail/' + encodeURIComponent(id))
+const dirty = computed(() => changedFilters(filters, logs.applied))
+const archiveDirty = computed(() => !!file.applied && file.applied.q !== archiveQuery.value)
+const fileLocked = computed(() => file.busy || !!file.error || archiveDirty.value)
+const loadedLevels = computed(() => logs.data.levelCounts || Object.fromEntries((logs.data.levels || []).map(item => [item.level, item.total])))
+const allLevels = computed(() => Object.values(loadedLevels.value).reduce((sum, n) => sum + Number(n), 0))
+const activeExact = computed(() => exact.filter(([key]) => filters[key]))
+const status = computed(() => storage.data || {})
+const enabled = computed(() => status.value.archiveEnabled && status.value.r2Enabled)
+const storageLabel = computed(() => storage.error ? '状态读取失败' : !storage.data ? '读取归档状态…'
+  : status.value.running ? '正在维护' : status.value.lastError ? '归档异常' : enabled.value ? '自动归档已启用' : '归档待配置')
+const openedArchive = ref(null)
+const selected = ref(null), traceId = ref('')
+const selectedData = computed(() => record.data || selected.value)
+const sizeText = value => value >= 1048576 ? (value / 1048576).toFixed(1) + ' MB' : ((value || 0) / 1024).toFixed(1) + ' KB'
+let timer, disposed = false
+
+function load(page = 1, size = logs.data.size, paginate = false) {
+  return logs.run({ ...filters, page, size, snapshot: paginate ? pageSnapshot(logs, filters) : undefined })
+}
+function setRecent(days) {
+  Object.assign(filters, adminRange(days))
+  return load()
+}
+function filterLevel(level) {
+  filters.level = level
+  return load()
+}
+function clear() {
+  Object.assign(filters, defaults)
+  more.value = false
+  return load()
+}
+function changeTab(value) {
+  if (tabs.value === value) return
+  tabs.value = value
+  if (value === 'archives' && !index.applied) void loadArchives()
+}
+function loadArchives(page = 1, size = index.data.size) {
+  return index.run({ ...archiveFilters, page, size })
+}
+function closeDetail() {
+  record.clear()
+  selected.value = null
+}
+async function detail(row) {
+  record.clear()
+  selected.value = row
+  if (!openedArchive.value) await record.run({ id: row.id })
+}
+function closeArchive() {
+  closeDetail()
+  file.clear()
+  openedArchive.value = null
+  archiveQuery.value = ''
+}
+function readArchive(row = openedArchive.value, page = 1, size = file.data.size) {
+  if (!row || demo) return
+  if (openedArchive.value?.id !== row.id) {
+    file.clear()
+    archiveQuery.value = ''
+  }
+  openedArchive.value = row
+  return file.run({ id: row.id, page, size, q: archiveQuery.value })
+}
+function closeTrace() {
+  closeDetail()
+  related.clear()
+  traceId.value = ''
+}
+function trace(value, page = 1, size = related.data.size, paginate = false) {
+  if (!value) return
+  closeDetail()
+  if (openedArchive.value) {
+    archiveQuery.value = value
+    return readArchive()
+  }
+  if (traceId.value !== value) related.clear()
+  traceId.value = value
+  // A trace can cross severity, module and category boundaries.
+  const { from, to } = logs.applied || filters
+  const selection = { from, to, trace_id: value }
+  return related.run({ ...selection, page, size, snapshot: paginate ? pageSnapshot(related, selection) : undefined })
+}
+function loadStatus() { return storage.run() }
+async function maintain() {
+  if (demo || maintaining.value || storage.busy || storage.error || status.value.running || !enabled.value) return
+  const confirmed = await confirmMaintenance(
+    '将立即归档超过本地保留期限的日志，回读校验成功后清理相应的本地记录。此操作不影响最近 7 个 UTC 自然日的日志。',
+    '启动日志维护', true
+  )
+  if (!confirmed || disposed || maintaining.value || storage.busy || storage.error || status.value.running || !enabled.value) return
+  maintaining.value = true
+  maintenanceError.value = message.value = ''
+  try {
+    await props.api(base + '/maintenance', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    if (disposed) return
+    message.value = '维护任务已提交，请刷新状态查看进度。'
+    await loadStatus()
+  } catch (e) {
+    maintenanceError.value = e.status ? e.message : '维护请求结果未知，请先刷新状态。'
+  } finally { maintaining.value = false }
+}
+function exportPage(source, blocked) {
+  const rows = source.data.items
+  if (!rows.length || blocked || source.busy || source.error) return
+  const keys = Object.keys(rows[0])
+  const escape = value => '"' + String(value ?? '').replace(/^(?=\s*[=+@-]|[\t\r\n])/, "'").replaceAll('"','""') + '"'
+  const content = '\uFEFF' + [keys, ...rows.map(row => keys.map(key => adminExportValue(key, row[key])))]
+    .map(row => row.map(escape).join(',')).join('\r\n')
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = (source === file ? '归档日志' : '系统日志') + '-第' + source.data.page + '页.csv'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+function poll() {
+  if (!document.hidden && status.value.running && !maintaining.value) void loadStatus()
+}
+onMounted(() => {
+  void load()
+  void loadStatus()
+  timer = setInterval(poll, 30000)
+  document.addEventListener('visibilitychange', poll)
+})
+onUnmounted(() => {
+  disposed = true
+  clearInterval(timer)
+  document.removeEventListener('visibilitychange', poll)
+  for (const read of [logs, storage, index, related, file, record]) read.clear()
+})
 </script>
 <template>
-  <div class="admin-logs">
-    
-    <p v-if="error" role="alert" class="admin-error">{{ error }}</p><p v-if="message" role="status" class="admin-success">{{ message }}</p>
-    <section class="admin-card logs-retention"><div><h2><Archive :size="18"/>保留与自动归档</h2><p>服务器 {{ status.localDays||7 }} 天 · R2 {{ status.r2Retention||'长期保留' }} · {{ status.schedule }}</p><small>本地保留最近 7 个 UTC 自然日。更早的日志压缩加密上传 R2，回读校验通过后清理本地记录。失败时保留本地日志，自动重试。</small><div class="log-security"><ShieldCheck :size="15"/>日志已脱敏，R2 归档加密保存。</div></div><div class="logs-maintenance"><strong :class="{ready:status.archiveEnabled&&status.r2Enabled,working:status.running}">{{ status.running?'正在维护':status.archiveEnabled&&status.r2Enabled?'自动归档已启用':'归档待配置' }}</strong><span>待归档 {{ status.pendingArchiveCapped ? "超过 10,000" : (status.pendingArchive||0) }} 条 · 已归档 {{ status.archiveCount||0 }} 份 · 写入排队 {{ status.queued||0 }}</span><span>上次运行 {{ date(status.lastRun) }} · 成功 {{ date(status.lastSuccess) }}</span><p v-if="status.lastError" class="admin-error">{{ status.lastError }}</p><div><button class="admin-secondary" :disabled="busy" @click="loadStatus"><RefreshCw :size="15"/>刷新状态</button><button class="admin-secondary" :disabled="busy||status.running||!status.archiveEnabled||!status.r2Enabled" @click="maintain">立即维护</button></div></div></section>
-    <nav class="logs-tabs" aria-label="日志来源"><button :class="{active:tab==='logs'}" @click="tab='logs';load()"><Activity :size="15"/>实时日志与异常</button><button :class="{active:tab==='archives'}" @click="tab='archives';openedArchive=null;loadArchives()"><Archive :size="15"/>R2 历史归档</button></nav>
-    <section v-if="tab==='logs'" class="admin-card">
-      <form class="logs-fields" @submit.prevent="load()"><AdminDateRange v-model:from="filters.from" v-model:to="filters.to" label="日期范围" :disabled="busy" :max-days="366" @change="load()" /><label>级别<select v-model="filters.level"><option value="">全部级别</option><option>ERROR</option><option>WARN</option><option>INFO</option></select></label><label>来源<select v-model="filters.category"><option value="">全部来源</option><option v-for="(label,value) in categoryNames" :key="value" :value="value">{{ label }}</option></select></label><label>模块（精确）<input v-model.trim="filters.module" maxlength="200" placeholder="例如 ApiErrors" /></label><label>接口路径（精确）<input v-model.trim="filters.path" maxlength="250" placeholder="例如 /api/admin/videos" /></label><label>追踪编号<input v-model.trim="filters.trace_id" maxlength="32" placeholder="响应中的 X-Trace-ID / traceId" /></label><label>关键词<input v-model.trim="filters.q" maxlength="250" placeholder="异常原因、类型、模块、接口、编号" /></label><div class="logs-filter-actions"><button class="admin-primary" :disabled="busy">{{ busy?'查询中…':'查询日志' }}</button><button type="button" class="admin-secondary" :disabled="busy" @click="Object.assign(filters,{level:'',category:'',module:'',path:'',trace_id:'',q:''});load()">清空条件</button><button type="button" class="admin-secondary" :disabled="busy||!result.items.length" @click="exportPage(result.items)">导出当前页</button></div></form>
-      <div class="logs-counts"><span v-for="level in ['ERROR','WARN','INFO']" :key="level" :class="level.toLowerCase()">{{ level }} <b>{{ result.levels.find(r=>r.level===level)?.total||0 }}</b></span><small>统计对应当前查询范围</small></div>
-      <StudioTableFocus adaptive title="系统日志" :page="result.page" :total="result.total" :error="error">
-      <div class="table-wrap"><table><thead><tr><th>时间 / 级别</th><th>来源 / 模块</th><th>异常 / 原因</th><th>请求 / 耗时</th><th>追踪编号</th><th></th></tr></thead><tbody><tr v-for="r in result.items" :key="r.id"><td>{{ date(r.created_at) }}<small :class="['logs-level',r.level.toLowerCase()]">{{ r.level }}</small></td><td>{{ categoryNames[r.category]||r.category }}<small>{{ r.module }}</small></td><td class="logs-reason"><strong>{{ r.message }}</strong><small>{{ r.reason||r.exception_class||'正常请求' }}</small></td><td>{{ r.method }} {{ r.path||'后台任务' }}<small>HTTP {{ r.status||'—' }} · {{ r.duration_ms }} ms · {{ r.actor }}</small></td><td><button v-if="r.trace_id" class="logs-trace" aria-haspopup="dialog" @click="trace(r.trace_id)">{{ r.trace_id }}</button><span v-else>—</span><AdminCopy :value="r.trace_id" label="追踪编号"/></td><td><button class="admin-secondary" :disabled="busy" aria-haspopup="dialog" @click="detail(r)">详情</button></td></tr><tr v-if="!result.items.length"><td colspan="6" class="logs-empty">{{ busy?'查询中…':'暂无符合条件的日志；系统上线后开始记录。' }}</td></tr></tbody></table></div>
-      <AdminPagination :page="result.page" :size="result.size" :total="result.total" :busy="busy" @update:page="load($event)" @update:size="load(1,$event)" />
+  <div class="sys-page admin-logs">
+    <div class="sys-nav">
+      <nav class="sys-tabs" aria-label="日志来源">
+        <button type="button" :aria-pressed="tabs === 'logs'" @click="changeTab('logs')"><Activity :size="16"/>实时日志与异常</button>
+        <button type="button" :aria-pressed="tabs === 'archives'" @click="changeTab('archives')"><Archive :size="16"/>R2 历史归档</button>
+      </nav>
+      <div class="sys-actions log-options">
+        <button class="sys-quiet status-link" :class="{ problem: storage.error || status.lastError }" aria-haspopup="dialog" @click="showStatus = true">
+          <span class="storage-light" :class="{ ok: enabled && !storage.error && !status.lastError, working: status.running }"></span>
+          {{ storageLabel }}<span v-if="status.queued" class="log-queue">排队 {{ systemCount(status.queued) }}</span>
+          <span class="status-manage">归档管理</span><ChevronDown :size="14"/>
+        </button>
+      </div>
+    </div>
+
+    <section v-if="tabs === 'logs'" class="admin-card sys-panel">
+      <form class="log-form" @submit.prevent="load()">
+        <div class="sys-controls log-main-fields">
+          <div class="log-date">
+            <AdminDateRange v-model:from="filters.from" v-model:to="filters.to" label="日期范围" :max-days="366" @change="load()"/>
+            <div class="sys-actions log-shortcuts">
+              <button type="button" class="sys-link" @click="setRecent(1)">今天</button>
+              <button type="button" class="sys-link" @click="setRecent(7)">近 7 天</button>
+            </div>
+          </div>
+          <label class="log-source">来源
+            <select v-model="filters.category" @change="load()">
+              <option value="">全部来源</option><option v-for="(label, key) in categoryNames" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label class="log-term">关键词
+            <span class="sys-search"><Search :size="16"/><input v-model.trim="filters.q" type="search" maxlength="250" placeholder="异常、接口或编号"/></span>
+          </label>
+          <div class="sys-actions">
+            <button type="button" class="admin-secondary" :class="{ highlighted: more || activeExact.length }" :aria-expanded="more" @click="more = !more">
+              <Filter :size="15"/>精确筛选<span v-if="activeExact.length">{{ activeExact.length }}</span>
+            </button>
+            <button class="admin-primary" :disabled="logs.busy">{{ logs.busy ? '查询中…' : '查询日志' }}</button>
+            <button type="button" class="sys-quiet clear-log" @click="clear">清空条件</button>
+          </div>
+        </div>
+        <div v-if="more" class="sys-controls log-extra">
+          <label>模块（精确）<input v-model.trim="filters.module" maxlength="200" placeholder="例如 ApiErrors"/></label>
+          <label>接口路径（精确）<input v-model.trim="filters.path" maxlength="250" placeholder="例如 /api/home"/></label>
+          <label>HTTP 状态段
+            <select v-model="filters.http" @change="load()">
+              <option value="">全部状态</option>
+              <option value="2xx">2xx 成功</option><option value="3xx">3xx 重定向</option>
+              <option value="4xx">4xx 请求错误</option><option value="5xx">5xx 服务异常</option>
+            </select>
+          </label>
+          <label>最低耗时
+            <select v-model="filters.min_ms" @change="load()">
+              <option value="">全部耗时</option>
+              <option value="500">≥ 500 ms</option><option value="1000">≥ 1 秒</option>
+              <option value="3000">≥ 3 秒</option><option value="5000">≥ 5 秒</option>
+            </select>
+          </label>
+          <label>追踪编号<input v-model.trim="filters.trace_id" maxlength="32" placeholder="X-Trace-ID 或 traceId"/></label>
+        </div>
+        <div v-else-if="activeExact.length" class="sys-actions log-tags">
+          <button v-for="[key, label] in activeExact" :key="key" type="button" class="sys-quiet" :aria-label="'移除' + label + '筛选'" @click="filters[key] = ''; load()">
+            <span class="sys-cut">{{ label }} · {{ filterLabel(key) }}</span><X :size="14"/>
+          </button>
+        </div>
+      </form>
+      <p v-if="dirty && !logs.busy && !logs.error" class="sys-dirty" role="status">筛选已修改，请查询后再翻页或导出。</p>
+      <SystemReadNotice :query="logs" />
+      <hr class="sys-separator"/>
+      <StudioTableFocus title="系统日志" :page="logs.data.page" :disabled="!logs.data.items.length">
+        <template #heading>
+          <div class="sys-row log-tools">
+            <div class="sys-switch logs-counts" role="group" aria-label="按日志级别筛选">
+              <button v-for="[level, label] in levels" :key="level" type="button" :aria-pressed="filters.level === level"
+                :title="level || '全部级别'" @click="filterLevel(level)">
+                <i v-if="level" :class="'mark-' + level"></i>{{ label }}
+                <b v-if="logs.applied && (logs.data.levelCounts || !logs.applied.level || logs.applied.level === level)">{{ systemCount(level ? loadedLevels[level] : (logs.data.levelCounts ? allLevels : logs.data.total)) }}</b>
+              </button>
+            </div>
+            <div class="sys-actions">
+              <span v-if="logs.updated" class="sys-caption last-read" title="1 分钟内翻页沿用计数，刷新可读取最新记录">{{ adminDate(logs.updated).slice(-8) }} 查询</span>
+              <button type="button" class="admin-secondary" :disabled="logs.busy" aria-label="刷新日志" title="刷新日志" @click="load(dirty ? 1 : logs.data.page)"><RefreshCw :size="15"/></button>
+              <button type="button" class="admin-secondary" :disabled="logs.busy || dirty || !!logs.error || !logs.data.items.length" @click="exportPage(logs, dirty)"><Download :size="15"/>导出当前页</button>
+            </div>
+          </div>
+        </template>
+        <template #status><SystemReadNotice :query="logs"/></template>
+        <SystemLogTable :rows="logs.data.items" :busy="logs.busy" label="系统日志列表" traceable @detail="detail" @trace="trace"/>
+        <AdminPagination :page="logs.data.page" :size="logs.data.size" :total="logs.data.total" :busy="logs.busy || dirty" @update:page="load($event, logs.data.size, true)" @update:size="load(1, $event, true)"/>
       </StudioTableFocus>
     </section>
-    <section v-else class="admin-card"><div class="section-head"><div><h2>历史加密归档</h2><p class="admin-hint">选择日志日期查询，后台验证权限后读取解密。不会向浏览器提供 R2 凭证、解密密钥或公共下载地址。</p></div></div><form class="logs-archive-filter" @submit.prevent="loadArchives()"><AdminDateRange v-model:from="archiveFilters.from" v-model:to="archiveFilters.to" label="日期范围" :disabled="busy" :max-days="366" @change="loadArchives()" /><button class="admin-secondary" :disabled="busy">查询归档</button></form><StudioTableFocus adaptive title="历史归档" :page="archives.page" :total="archives.total" :error="error">
-      <div class="table-wrap"><table><thead><tr><th>日志日期</th><th>记录数</th><th>加密文件大小</th><th>归档时间</th><th></th></tr></thead><tbody><tr v-for="a in archives.items" :key="a.id"><td>{{ date(a.coverageFrom) }} — {{ date(a.coverageUntil) }}</td><td>{{ a.record_count }}</td><td>{{ size(a.bytes) }}</td><td>{{ date(a.created_at) }}</td><td><button class="admin-secondary" :disabled="busy" aria-haspopup="dialog" @click="archiveQuery='';readArchive(a)">查看归档内容</button></td></tr><tr v-if="!archives.items.length"><td colspan="5" class="logs-empty">暂无归档。超过 7 个 UTC 自然日的日志会自动归档。</td></tr></tbody></table></div><AdminPagination :page="archives.page" :size="archives.size" :total="archives.total" :busy="busy" @update:page="loadArchives($event)" @update:size="loadArchives(1,$event)" />
+
+    <section v-else class="admin-card sys-panel">
+      <form class="sys-controls archive-fields" @submit.prevent="loadArchives()">
+        <AdminDateRange v-model:from="archiveFilters.from" v-model:to="archiveFilters.to" label="日志日期" :max-days="366" @change="loadArchives()"/>
+        <button class="admin-primary" :disabled="index.busy">查询归档</button>
+        <p class="sys-caption"><ShieldCheck :size="14"/>加密保存，仅在后台验证权限后读取。</p>
+      </form>
+      <SystemReadNotice :query="index"/>
+      <StudioTableFocus title="历史归档" :page="index.data.page" :disabled="!index.data.items.length">
+        <template #heading><h2 class="sys-title"><Archive :size="17"/>历史归档 <span class="sys-muted">共 {{ systemCount(index.data.total) }} 份</span></h2></template>
+        <template #status><SystemReadNotice :query="index"/></template>
+        <div class="table-wrap sys-table archive-list" role="region" aria-label="归档文件" tabindex="0">
+          <table>
+            <thead><tr><th style="width:32%">日志日期 · UTC−7</th><th>记录数</th><th>加密文件大小</th><th style="width:22%">归档时间</th><th style="width:146px">操作</th></tr></thead>
+            <tbody>
+              <tr v-for="item in index.data.items" :key="item.id" class="archive-item">
+                <td>{{ adminDate(item.coverageFrom) }}<br/>至 {{ adminDate(item.coverageUntil) }}</td>
+                <td>{{ systemCount(item.record_count) }} 条</td>
+                <td>{{ sizeText(item.bytes) }}</td>
+                <td><small>归档于 </small>{{ adminDate(item.created_at) }}</td>
+                <td><span v-if="demo" class="sys-muted">演示只读</span><button v-else class="admin-secondary" aria-haspopup="dialog" @click="readArchive(item)">查看归档内容</button></td>
+              </tr>
+              <tr v-if="!index.data.items.length"><td colspan="5" class="sys-empty">{{ index.busy ? '查询中…' : '所选日期暂无归档' }}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <AdminPagination :page="index.data.page" :size="index.data.size" :total="index.data.total" :busy="index.busy" @update:page="loadArchives($event)" @update:size="loadArchives(1, $event)"/>
       </StudioTableFocus>
-      <StudioDialog v-if="openedArchive" title="归档内容" :subtitle="date(openedArchive.coverageFrom)+' — '+date(openedArchive.coverageUntil)"
-        size="full" stable :error="archiveError" @close="closeArchive">
-        <form class="logs-archive-filter" @submit.prevent="readArchive()"><input v-model.trim="archiveQuery" maxlength="250" placeholder="在当前归档内搜索原因、接口或追踪编号" /><button class="admin-secondary" :disabled="archiveLoading">搜索内容</button><button type="button" class="admin-secondary" :disabled="archiveLoading" @click="exportPage(archiveRows.items)">导出当前页</button></form><div class="table-wrap"><table><tbody><tr v-for="r in archiveRows.items" :key="r.id"><td>{{ date(r.created_at) }}</td><td>{{ r.level }}</td><td>{{ r.message }}<small>{{ r.reason }}</small></td><td><button class="admin-secondary" aria-haspopup="dialog" @click="selected=r">详情</button></td></tr><tr v-if="!archiveRows.items.length"><td>{{ archiveLoading ? '正在读取归档…' : '没有匹配记录' }}</td></tr></tbody></table></div><AdminPagination :page="archiveRows.page" :size="archiveRows.size" :total="archiveRows.total" :archiveLoading="archiveLoading" @update:page="readArchive(openedArchive,$event)" @update:size="readArchive(openedArchive,1,$event)" />
+      <StudioDialog v-if="openedArchive" title="归档内容" :subtitle="adminDate(openedArchive.coverageFrom) + ' 至 ' + adminDate(openedArchive.coverageUntil) + ' · UTC−7'"
+        size="full" stable @close="closeArchive">
+        <form class="sys-controls archive-search" @submit.prevent="readArchive()">
+          <span class="sys-search"><Search :size="16"/><input v-model.trim="archiveQuery" type="search" aria-label="搜索当前归档" maxlength="250" placeholder="搜索当前归档内的原因、接口或编号"/></span>
+          <button class="admin-primary" :disabled="file.busy">搜索内容</button>
+          <button type="button" class="admin-secondary" :disabled="fileLocked || !file.data.items.length" @click="exportPage(file, archiveDirty)"><Download :size="15"/>导出当前页</button>
+        </form>
+        <p v-if="archiveDirty && !file.busy && !file.error" class="sys-dirty">搜索词已修改，请先搜索。</p>
+        <SystemReadNotice :query="file"/>
+        <SystemLogTable :rows="file.data.items" :busy="file.busy" label="归档内容" @detail="detail"/>
+        <AdminPagination :page="file.data.page" :size="file.data.size" :total="file.data.total" :busy="fileLocked" @update:page="readArchive(openedArchive, $event)" @update:size="readArchive(openedArchive, 1, $event)"/>
       </StudioDialog>
     </section>
-    <StudioDialog v-if="traceId" title="同一追踪编号的日志" :subtitle="traceId" size="full" stable :error="traceError" @close="closeTrace">
-      <p v-if="traceLoading && !traceRows" role="status" class="studio-status">正在查询日志…</p>
-      <button v-if="traceError" class="admin-secondary" @click="trace(traceId)">重试</button>
-      <template v-if="traceRows">
-        <div class="table-wrap"><table>
-          <thead><tr><th>时间</th><th>级别</th><th>来源 / 模块</th><th>日志</th><th>请求</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="row in traceRows.items" :key="row.id">
-            <td>{{ date(row.created_at) }}</td><td>{{ row.level }}</td><td>{{ categoryNames[row.category] || row.category }} · {{ row.module }}</td>
-            <td>{{ row.message }}</td><td>{{ row.method }} {{ row.path || '后台任务' }}</td><td><button class="admin-secondary" aria-haspopup="dialog" @click="detail(row)">详情</button></td>
-          </tr><tr v-if="!traceRows.items.length"><td colspan="6">当前查询范围内暂无记录</td></tr></tbody>
-        </table></div>
-        <AdminPagination :page="traceRows.page" :size="traceRows.size" :total="traceRows.total" :busy="traceLoading" @update:page="trace(traceId,$event)" @update:size="trace(traceId,1,$event)" />
+
+    <StudioDialog v-if="traceId" title="同一追踪编号的日志" :subtitle="traceId" size="full" stable @close="closeTrace">
+      <div class="sys-row trace-info">
+        <span class="sys-caption">{{ (logs.applied || filters).from }} 至 {{ (logs.applied || filters).to }} · UTC−7 · 包含全部级别与来源</span>
+        <AdminCopy :value="traceId" label="追踪编号"/>
+      </div>
+      <SystemReadNotice :query="related"/>
+      <SystemLogTable :rows="related.data.items" :busy="related.busy" label="追踪明细" @detail="detail"/>
+      <AdminPagination :page="related.data.page" :size="related.data.size" :total="related.data.total" :busy="related.busy" @update:page="trace(traceId, $event, related.data.size, true)" @update:size="trace(traceId, 1, $event, true)"/>
+    </StudioDialog>
+
+    <StudioDialog v-if="selected" class="logs-detail" size="wide" stable title="日志详情"
+      :subtitle="[selected.level, adminDate(selected.created_at), 'UTC−7'].join(' · ')" @close="closeDetail">
+      <p v-if="record.busy" role="status" class="studio-status">正在读取日志…</p>
+      <SystemReadNotice v-else-if="record.error" :query="record"/>
+      <template v-else>
+        <dl class="sys-data">
+          <dt>来源 / 模块</dt><dd>{{ categoryNames[selectedData.category] || selectedData.category || '—' }} · {{ selectedData.module || '—' }}</dd>
+          <dt>请求</dt><dd>{{ selectedData.method }} {{ selectedData.path || '后台任务' }}</dd>
+          <dt>状态 / 耗时</dt><dd>{{ selectedData.status ? 'HTTP ' + selectedData.status : '—' }} · {{ selectedData.duration_ms == null ? '—' : selectedData.duration_ms + ' ms' }} · {{ selectedData.actor || '—' }}</dd>
+          <dt>描述</dt><dd>{{ selectedData.message || '—' }}</dd>
+          <dt>追踪编号</dt><dd>{{ selectedData.trace_id || '—' }} <AdminCopy :value="selectedData.trace_id" label="追踪编号"/></dd>
+          <dt v-if="selectedData.exception_class">异常类型</dt><dd v-if="selectedData.exception_class">{{ selectedData.exception_class }}</dd>
+          <dt v-if="selectedData.reason">原因</dt><dd v-if="selectedData.reason">{{ selectedData.reason }}</dd>
+        </dl>
+        <div class="sys-row stack-title"><h3 class="sys-title">异常堆栈</h3><AdminCopy :value="selectedData.stack" label="堆栈"/></div>
+        <pre :class="{ empty: !selectedData.stack }">{{ selectedData.stack || '此日志没有异常堆栈。' }}</pre>
+        <details v-if="selectedData.reason || selectedData.stack" class="log-rules"><summary>排查参考</summary>
+          <p>先查看原因和堆栈中首个业务代码位置，再查同一追踪编号的请求。超时检查服务连接，数据库异常检查表结构，归档失败检查存储状态。</p>
+        </details>
+      </template>
+      <template v-if="selectedData.trace_id && !traceId && !record.error && !record.busy" #footer>
+        <button class="admin-secondary" @click="trace(selectedData.trace_id)">{{ openedArchive ? '在当前归档中追踪' : '查询该追踪编号' }}</button>
       </template>
     </StudioDialog>
-    <StudioDialog v-if="selected" class="logs-detail" size="wide" stable title="异常详情与排查参考"
-      :subtitle="[selected.level,date(selected.created_at),selected.trace_id||'后台任务'].join(' · ')" :error="detailError" @close="closeDetail">
-      <p v-if="detailLoading" role="status" class="studio-status">正在读取日志…</p>
-      <button v-else-if="detailError" class="admin-secondary" @click="detail(selected)">重试</button>
-      <template v-else><dl><dt>模块</dt><dd>{{ selected.module }}</dd><dt>请求</dt><dd>{{ selected.method }} {{ selected.path||'后台任务' }}</dd><dt>描述</dt><dd>{{ selected.message }}</dd><dt>异常类型</dt><dd>{{ selected.exception_class||'—' }}</dd><dt>根本原因</dt><dd>{{ selected.reason||'无异常堆栈；可按追踪编号查看同请求记录。' }}</dd></dl><div class="logs-reference"><strong>排查顺序</strong><p>先查看根本原因与首个业务代码位置，再按追踪编号查同一请求。网络超时检查服务连通；数据库错误检查表结构和连接；R2 拒绝检查桶权限；转码失败检查 FFmpeg 与片源；支付及回传查看对应订单或事件记录。</p><button v-if="selected.trace_id && !traceId" class="admin-secondary" @click="trace(selected.trace_id)">查询该追踪编号</button></div><pre>{{ selected.stack||'此日志没有异常堆栈。' }}</pre></template>
+
+    <StudioDialog v-if="showStatus" title="保留与自动归档" size="medium" @close="showStatus = false">
+      <SystemReadNotice :query="storage"/>
+      <div v-if="storage.data" class="log-retention">
+        <h3 class="sys-title"><ShieldCheck :size="18"/>{{ storageLabel }}</h3>
+        <p>本地保留最近 {{ status.localDays || 7 }} 个 UTC 自然日，R2 {{ status.r2Retention || '长期保留' }}。较早的日志经压缩加密上传并回读校验成功后才从本地清理。失败会保留原记录并自动重试。</p>
+        <dl class="sys-data">
+          <dt>计划</dt><dd>{{ status.schedule || '—' }}</dd>
+          <dt>待归档</dt><dd>{{ status.pendingArchiveCapped ? '超过 10,000' : systemCount(status.pendingArchive) }} 条</dd>
+          <dt>已归档</dt><dd>{{ systemCount(status.archiveCount) }} 份</dd>
+          <dt>写入排队</dt><dd>{{ systemCount(status.queued) }} 条</dd>
+          <dt>上次运行</dt><dd>{{ adminDate(status.lastRun) }} · UTC−7</dd>
+          <dt>上次成功</dt><dd>{{ adminDate(status.lastSuccess) }} · UTC−7</dd>
+        </dl>
+        <p v-if="status.lastError" role="alert" class="sys-notice">{{ status.lastError }}</p>
+      </div>
+      <p v-else-if="storage.busy" role="status">正在读取归档状态…</p>
+      <p v-if="maintenanceError" role="alert" class="sys-notice">{{ maintenanceError }}</p>
+      <p v-if="message" role="status" class="admin-success">{{ message }}</p>
+      <template #footer>
+        <button class="admin-secondary" :disabled="storage.busy || maintaining" @click="loadStatus"><RefreshCw :size="15"/>刷新状态</button>
+        <button v-if="!demo" class="admin-primary" :disabled="storage.busy || !!storage.error || maintaining || status.running || !enabled" @click="maintain">立即维护</button>
+      </template>
     </StudioDialog>
-    <details class="log-rules"><summary><Info :size="15"/>级别与记录说明</summary><p class="admin-hint">ERROR 表示处理失败；WARN 含业务拒绝、参数错误及外部服务告警；INFO 为接口状态与耗时。日志工作台自身查询不记录访问日志，防止产生大量自查询记录。已有服务器 systemd/journald 的历史日志不受此系统删除。</p></details>
+    <details class="log-rules"><summary><Info :size="15"/>级别与记录说明</summary><p>错误（ERROR）表示处理失败，警告（WARN）包括业务拒绝和外部服务告警，信息（INFO）包括接口状态和耗时。按 UTC−7 查询，默认今天。1 分钟内翻页可复用计数和位置，点击刷新读取最新记录。追踪只保留已查询日期与追踪编号。日志页自身的查询不会产生访问日志。服务器系统日志不受这里的归档操作影响。</p></details>
   </div>
 </template>
-<style scoped>
-.admin-logs{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;container:logs / inline-size}
-.admin-logs h2,.log-security,.log-rules summary,.logs-maintenance strong,.logs-tabs button,.logs-maintenance button{display:inline-flex;align-items:center;gap:7px}
-.admin-logs h2{margin:0;font-size:17px}
-.admin-logs h2 svg,.log-rules summary{color:var(--ui-accent)}
-.logs-retention{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
-.logs-retention p{margin:9px 0;font-size:14px;color:var(--ui-ink)}
-.logs-retention small,.log-security,.logs-maintenance{font-size:13px;color:var(--ui-muted);line-height:1.65;overflow-wrap:anywhere}
-.log-security{display:flex;margin-top:9px}
-.log-security svg{color:var(--ui-teal)}
-.logs-maintenance{display:grid;align-content:start;gap:6px;padding-left:23px;border-left:1px solid var(--ui-line)}
-.logs-maintenance strong{font-size:15px;color:var(--night-warning,#945811)}
-.logs-maintenance strong:before{content:'';width:8px;height:8px;background:currentColor;border-radius:50%}
-.logs-maintenance strong.ready{color:var(--night-success,#08725d)}
-.logs-maintenance strong.working{color:var(--ui-accent)}
-.logs-maintenance .admin-error{color:var(--night-danger,#b02542)}
-.logs-maintenance>div,.logs-filter-actions,.logs-counts,.logs-archive-filter{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
-.logs-tabs{display:flex;gap:8px;flex-wrap:wrap}
-.logs-fields{display:grid;grid-template-columns:minmax(245px,1.35fr) repeat(3,minmax(0,1fr));gap:13px;align-items:end}
-.logs-fields label,.logs-archive-filter label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--ui-muted);min-width:0}
-.logs-fields input,.logs-fields select,.logs-archive-filter input{font:inherit;border:1px solid var(--ui-line);border-radius:9px;background:var(--ui-paper);padding:8px 10px;color:var(--ui-ink);width:100%;min-width:0;margin:0;height:39px}
-.logs-filter-actions{grid-column:1/-1}
-.logs-counts{gap:9px;margin:16px 0;font-size:13px}
-.logs-counts span{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border-radius:8px;font-weight:500}
-.logs-counts span b{font-size:15px;font-weight:650}
-.logs-counts small{font-size:12px;color:var(--ui-muted)}
-.logs-level{display:inline-block!important;padding:3px 7px;border-radius:6px;width:max-content;font-weight:550}
-.admin-logs .error{color:var(--night-danger,#b32941);background:var(--night-danger-soft,#ffedf1)}
-.admin-logs .warn{color:var(--night-warning,#92550f);background:var(--night-warning-soft,#fff4de)}
-.admin-logs .info{color:var(--ui-accent);background:var(--indigo-3)}
-.admin-logs td{font-size:14px;max-width:300px;overflow-wrap:anywhere}
-.admin-logs td small{display:block;color:var(--ui-muted);font-size:13px;line-height:1.6;margin-top:5px}
-.logs-reason strong{font-size:14px;font-weight:500;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.logs-trace{border:0;background:none;color:var(--ui-accent);text-align:left;overflow-wrap:anywhere;cursor:pointer;max-width:130px;font:inherit;font-size:13px}
-.logs-empty{text-align:center;padding:28px;color:var(--ui-muted)}
-.logs-detail dl{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;font-size:14px}
-.logs-detail dt{color:var(--ui-muted)}
-.logs-detail dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap;max-height:230px;overflow:auto}
-.logs-detail pre{padding:18px;background:#152035;color:#e3ebfa;border-radius:10px;font-size:13px;line-height:1.7;max-height:480px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-.logs-reference{background:var(--ui-wash);padding:16px;border-radius:10px;color:var(--ui-muted);font-size:14px;line-height:1.75}
-.logs-reference strong{color:var(--ui-ink)}
-.logs-archive-filter{align-items:flex-end;margin:18px 0}
-.logs-archive-filter>input{max-width:460px}
 
-.log-rules summary{font-size:13px;cursor:pointer}
-@container logs (max-width:900px){
- .logs-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+<style scoped>
+.status-link .storage-light{width:8px;height:8px;border-radius:50%;background:var(--ui-warning);flex:none}
+.status-link .storage-light.ok{background:var(--ui-teal)}
+.status-link .storage-light.working{background:var(--ui-accent)}
+.status-link.problem,.status-link.problem .storage-light{color:var(--ui-danger)}
+.status-link.problem .storage-light{background:currentColor}
+.status-manage{color:var(--ui-accent);border-left:1px solid var(--ui-line);margin-left:5px;padding-left:11px}
+.log-date{flex:1 0 244px;position:relative;min-width:0}
+.log-date .log-shortcuts{position:absolute;right:6px;top:-2px;gap:10px}
+.log-date .sys-link{font-size:12px;min-height:18px}
+.log-source{flex:1 1 134px}
+.log-term{flex:3 1 200px}
+.log-extra{padding-top:13px}
+.log-extra label{flex:1 1 154px}
+.log-extra label:last-child{flex-grow:1.5}
+.log-tags{margin-top:10px}
+.log-tags button{max-width:100%}
+.log-main-fields .admin-secondary.highlighted,.log-tags button{color:var(--ui-accent);background:var(--ui-tint);border-color:var(--indigo-6)}
+.clear-log{min-height:39px}
+.log-tools .sys-actions{flex-wrap:nowrap}
+.log-tools .last-read{font-size:12px;margin-right:3px}
+.logs-counts i{width:7px;height:7px;border-radius:50%;display:inline-block}
+.logs-counts .mark-ERROR{background:var(--ui-danger)}
+.logs-counts .mark-WARN{background:var(--amber-10,#d58b0c)}
+.logs-counts .mark-INFO{background:var(--indigo-9)}
+.logs-counts b{font-weight:600;font-size:14px;color:inherit}
+.logs-counts button{padding-inline:9px}
+.log-retention p,.log-rules{line-height:1.7;font-size:13px;color:var(--ui-muted);overflow-wrap:anywhere}
+.log-rules summary,.archive-fields .sys-caption{display:flex;align-items:center;gap:6px}
+.log-rules summary{cursor:pointer;width:fit-content}
+.log-rules summary svg{color:var(--ui-accent)}
+.log-queue{font-variant-numeric:tabular-nums}
+.stack-title{margin:17px 0 10px}
+.logs-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.65;background:#152035;color:#e3ebfa;padding:15px;border-radius:10px;margin:0 0 15px}
+.logs-detail pre.empty{color:var(--ui-muted);background:var(--ui-wash)}
+.trace-info,.archive-search{margin-bottom:12px}
+.archive-search .sys-search{flex:1 1 260px}
+.archive-fields .sys-caption{margin-left:auto}
+.archive-item small{display:none}
+@container sys-table (max-width:760px){
+  .admin-logs .archive-list .archive-item{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;align-items:center}
+  .archive-item td:first-child,.archive-item td:nth-child(4){grid-column:1/-1}
+  .archive-item td:last-child{grid-column:1/-1}
+  .archive-item td:nth-child(4) small{display:inline}
+  .archive-item br{display:none}
 }
-@container logs (max-width:650px){
- .logs-retention,.logs-fields{grid-template-columns:minmax(0,1fr)}
- .logs-maintenance{padding:14px 0 0;border:none;border-top:1px solid var(--ui-line)}
- .logs-archive-filter{align-items:stretch;flex-direction:column}
- .logs-filter-actions button{flex:auto}
- .logs-tabs button{gap:4px}
- .logs-detail dl{grid-template-columns:64px minmax(0,1fr)}
+@container sys-page (max-width:964px){
+  .log-date{flex:1 1 250px}
+  .log-source{flex:1 1 150px}
+  .log-term{flex:3 1 200px}
+  .log-main-fields .sys-actions{margin-left:auto}
+}
+@container sys-page (max-width:760px){
+  .admin-logs .log-main-fields{display:grid;grid-template-columns:minmax(220px, 1.5fr) minmax(118px, 1fr)}
+  .log-main-fields .sys-actions{gap:7px;grid-column:1/-1;margin:0}
+  .log-term{grid-column:1/-1}
+  .log-options{margin-left:auto}
+  .log-tools .last-read{display:none}
+  .archive-fields .sys-caption{margin:0}
+}
+@container sys-page (max-width:445px){
+  .sys-nav{gap:5px}
+  .admin-logs .sys-tabs{width:100%}
+  .sys-tabs button{flex:1;padding-inline:4px}
+  .log-options{margin:0}
+  .admin-logs .log-main-fields{grid-template-columns:minmax(103px,.74fr) minmax(0,1.4fr)}
+  .log-date{grid-column:1/-1}
+  .log-source{grid-column:1}
+  .log-term{grid-column:2}
+  .admin-logs .log-source select{font-size:14px;padding-left:7px}
+  .admin-logs .log-term input::placeholder{font-size:13px}
+  .log-main-fields .sys-actions{gap:5px}
+  .log-main-fields .sys-actions button{padding:7px 9px!important;font-size:13px!important}
+  .log-extra label,.archive-fields :deep(.admin-date-range){flex-basis:100%}
+  .log-extra label:nth-child(3),.log-extra label:nth-child(4){flex-basis:116px}
+  .logs-counts{gap:3px}
+  .logs-counts button{padding:5px 6px;gap:4px}
+  .logs-counts b{font-size:13px}
+  .log-tools .sys-actions{gap:5px}
+  .admin-logs :deep(.studio-focus-tools>.log-tools){display:contents}
+  .admin-logs .logs-counts{flex:1 0 100%}
+  .admin-logs .log-tools .admin-secondary{padding:6px 9px}
+  .admin-logs :deep(.studio-focus-tools){gap:9px 5px}
 }
 </style>

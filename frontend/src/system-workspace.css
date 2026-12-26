@@ -1,0 +1,110 @@
+/* Shared chrome for system logs and bot traffic; keep these controls local to the two workspaces. */
+.admin-shell .sys-page{
+  --sys-pad:clamp(14px,1.4vw,22px);
+  display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;
+  color:var(--ui-ink);font-size:14px;line-height:1.5;font-variant-numeric:tabular-nums;
+  container:sys-page / inline-size
+}
+.admin-shell .sys-page .sys-panel{padding:var(--sys-pad);min-width:0}
+.sys-page :is(.sys-nav,.sys-row,.sys-actions,.sys-line,.sys-title,.sys-switch,.sys-notice,.sys-tabs){display:flex;align-items:center;gap:8px;min-width:0}
+.sys-page :is(.sys-nav,.sys-row,.sys-actions,.sys-notice){flex-wrap:wrap}
+.sys-page :is(.sys-nav,.sys-row,.sys-notice){justify-content:space-between;gap:12px}
+.sys-page .sys-actions{gap:8px}
+.sys-page .sys-line{gap:6px}
+.sys-page :is(.sys-line,.sys-actions,.sys-title,.sys-link,.sys-nav,.sys-tabs) svg{flex:none}
+.sys-page :is(button,input,select){font-family:inherit;font-variant-numeric:tabular-nums}
+.sys-page button{cursor:pointer}
+.sys-page button:disabled{cursor:default;opacity:.52}
+.sys-page :is(.sys-link,.sys-quiet,.sys-tabs button,.sys-switch button){
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:0;
+  border:0;background:transparent;margin:0;padding:0;font-size:14px;line-height:1.5;text-align:left
+}
+.sys-page .sys-link{color:var(--ui-accent)}
+.sys-page .sys-link:enabled:hover{text-decoration:underline;text-underline-offset:3px}
+.sys-page .sys-quiet{font-size:13px;color:var(--ui-muted);padding:6px 8px;border-radius:7px}
+.sys-page .sys-quiet:enabled:hover{background:var(--ui-tint);color:var(--ui-accent)}
+.sys-page .sys-muted,.sys-page .sys-caption{color:var(--ui-muted);font-size:13px}
+.sys-page .sys-caption{margin:0;line-height:1.6;overflow-wrap:anywhere}
+.sys-page .sys-cut{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sys-page .sys-tabs{gap:4px;padding:4px;background:var(--ui-track);border:1px solid var(--ui-line);border-radius:12px}
+.sys-page .sys-tabs button{padding:7px 14px;color:var(--ui-muted);border-radius:8px;font-weight:550;white-space:nowrap}
+.sys-page .sys-tabs button:hover,.sys-page .sys-switch button:hover{color:var(--ui-ink)}
+.sys-page .sys-tabs button[aria-pressed=true]{background:var(--ui-paper);color:var(--ui-accent);box-shadow:0 1px 4px #182c5916}
+.sys-page .sys-switch{gap:3px;flex-wrap:wrap}
+.sys-page .sys-switch button{padding:6px 10px;border-radius:8px;color:var(--ui-muted);font-size:13px;min-height:34px;white-space:nowrap}
+.sys-page .sys-switch button[aria-pressed=true]{color:var(--ui-accent);background:var(--ui-tint);font-weight:600}
+.admin-shell .sys-page .sys-title{margin:0;font-size:16px;font-weight:650;line-height:1.5}
+.sys-page .sys-title svg{color:var(--ui-accent)}
+.sys-page .sys-notice{border-radius:10px;color:var(--ui-danger);background:var(--night-danger-soft,#fff0f2);padding:10px 13px;margin:10px 0;flex:none}
+.sys-notice>span{flex:1 1 175px;min-width:0;overflow-wrap:anywhere}
+.sys-page .sys-notice button{min-height:32px}
+.sys-page .sys-dirty{color:var(--ui-warning);margin:9px 0 0;font-size:13px;line-height:1.5}
+.sys-page .sys-controls{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;min-width:0}
+.sys-page .sys-controls label,.sys-page .sys-field{display:grid;min-width:0;gap:5px;font-weight:500;color:var(--ui-muted);font-size:13px}
+.admin-shell .sys-page .sys-controls :is(input:not([type=checkbox]),select),.admin-shell .sys-page .sys-field :is(input,select){
+  margin:0;padding:8px 10px;min-width:0;width:100%;height:39px;max-width:100%;
+  color:var(--ui-ink);border:1px solid var(--slate-7);border-radius:9px;background:var(--ui-paper);font-size:14px;font-weight:400
+}
+.sys-page .sys-controls :is(.admin-primary,.admin-secondary){min-height:39px;white-space:nowrap}
+.sys-page .sys-controls .admin-date-range{min-width:0;max-width:100%;gap:5px}
+.sys-page .sys-controls .admin-date-trigger{width:100%;justify-content:space-between}
+.sys-page .sys-controls .admin-date-label{font-size:13px;color:var(--ui-muted);font-weight:500}
+.sys-page .sys-search{position:relative;display:flex;align-items:center;min-width:0}
+.sys-page .sys-search>svg{position:absolute;left:11px;color:var(--ui-muted);pointer-events:none}
+.admin-shell .sys-page .sys-controls .sys-search input[type=search]{padding-left:34px}
+.sys-page .sys-separator{margin:15px 0;border:0;border-top:1px solid var(--ui-line)}
+.sys-page .sys-badge{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;font-size:12px;font-weight:600;line-height:1.5;white-space:nowrap}
+.sys-page :is(.sys-badge.level-ERROR,.sys-badge.is-blocked){background:var(--night-danger-soft,#ffedf0);color:var(--ui-danger)}
+.sys-page .sys-badge.level-WARN{background:var(--night-warning-soft,#fff3d9);color:var(--ui-warning)}
+.sys-page .sys-badge.level-INFO{background:var(--ui-tint);color:var(--ui-accent)}
+.sys-page .sys-badge.is-allowed{background:var(--ui-teal-soft);color:var(--ui-teal)}
+.sys-page .sys-verb{font:600 11px/1.6 ui-monospace,Consolas,monospace;color:var(--ui-muted);border:1px solid var(--ui-line);border-radius:5px;padding:0 5px;flex:none;background:var(--ui-wash)}
+.sys-page .sys-http{font-size:13px;color:var(--ui-teal);font-weight:550}
+.sys-page .sys-http.rejected{color:var(--ui-warning)}
+.sys-page .sys-http.broken{color:var(--ui-danger)}
+.sys-page .sys-table{container:sys-table / inline-size;max-height:clamp(340px,64dvh,900px);overflow:auto;scroll-padding-top:44px;scrollbar-gutter:stable;min-width:0}
+.admin-shell .sys-page .sys-table table{table-layout:fixed;border-collapse:separate;border-spacing:0;min-width:0;width:100%;margin:0}
+.admin-shell .sys-page .sys-table :is(th,td){min-width:0;padding:10px 12px;white-space:normal;overflow-wrap:anywhere;vertical-align:middle;line-height:1.5}
+.admin-shell .sys-page .sys-table th{position:sticky;top:0;z-index:2;color:var(--ui-muted);font-size:13px;white-space:nowrap;background:var(--ui-wash)}
+.admin-shell .sys-page .sys-table td{color:var(--ui-ink);font-size:14px}
+.admin-shell .sys-page .sys-table tbody tr:last-child td{border-bottom:0}
+.admin-shell .sys-page .sys-table td small{font-size:12px;color:var(--ui-muted);line-height:1.5}
+.admin-shell .sys-page .sys-table .sys-empty{color:var(--ui-muted);text-align:center;padding:40px 12px}
+.admin-shell .sys-page .sys-table:focus-visible{outline:2px solid var(--indigo-8);outline-offset:2px}
+.sys-page .sys-table[aria-busy=true] table{opacity:.68}
+.sys-page .sys-table .studio-copy{flex:none}
+.admin-shell .sys-page .studio-focus-tools{margin:14px 0 12px}
+.admin-shell .sys-page .studio-focus-tools>.studio-expand-table{margin-left:0}
+.admin-shell .sys-page .studio-focus-tools>.sys-row{flex:1 1 auto}
+.admin-shell .sys-page .admin-pagination{padding-top:12px;margin:0}
+.sys-page .sys-data{margin:0;display:grid;grid-template-columns:94px minmax(0,1fr);gap:0;line-height:1.65;font-size:14px}
+.sys-page .sys-data :is(dt,dd){padding:10px 0;margin:0;border-bottom:1px solid var(--ui-line);min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.sys-page .sys-data dt{color:var(--ui-muted)}
+.sys-page .sys-data dd{color:var(--ui-ink)}
+@container sys-table (max-width:920px){
+  .admin-shell .sys-page .sys-table :is(th,td){padding:9px 7px}
+}
+@container sys-table (max-width:760px){
+  .admin-shell .sys-page .sys-table :is(table,tbody){display:block}
+  .admin-shell .sys-page .sys-table thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  .admin-shell .sys-page .sys-table tbody tr{padding:11px 12px;border-bottom:1px solid var(--ui-line)}
+  .admin-shell .sys-page .sys-table tbody tr:last-child{border-bottom:none}
+  .admin-shell .sys-page .sys-table tbody tr:is(:hover,:focus-within){background:var(--indigo-2)}
+  .admin-shell .sys-page .sys-table tbody tr:is(:hover,:focus-within)>td:not([class*=selected]){background:transparent}
+  .admin-shell .sys-page .sys-table tbody td:not([colspan]){width:auto;border:0;padding:0;white-space:normal;font-size:13px;min-width:0}
+  .admin-shell .sys-page .sys-table tbody tr:has(td[colspan]){display:block}
+  .admin-shell .sys-page .sys-table .sys-empty{display:block;width:100%}
+}
+@container sys-page (max-width:700px){
+  .admin-shell .sys-page .sys-panel{padding:13px}
+  .sys-page .sys-controls{gap:9px}
+  .sys-page .sys-tabs button{font-size:13px;padding:7px 9px}
+  .sys-page .sys-tabs{max-width:100%}
+  .sys-page .sys-data{grid-template-columns:72px minmax(0,1fr)}
+  .sys-page .sys-caption{font-size:12px}
+  .admin-shell .sys-page .studio-focus-tools>.sys-row{flex:1 1 150px}
+  .admin-shell .sys-page .studio-focus-tools>.studio-expand-table{margin-left:auto}
+}
+@media(max-width:600px) {
+  .admin-shell .sys-page .sys-controls :is(input:not([type=checkbox]),select),.admin-shell .sys-page .sys-field :is(input,select){font-size:16px}
+}
