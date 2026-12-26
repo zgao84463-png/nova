@@ -30,6 +30,33 @@ class TrafficIntegrationTest {
     @Autowired TrafficService traffic;@Autowired BillingService billing;@Autowired JdbcTemplate jdbc;@Autowired MockMvc mvc;@Autowired ObjectMapper json;@Autowired ConversionWorker worker;
     @Autowired AdminCatalogService catalogFixture;
     @Autowired PlaybackQualityService quality;
+    @Test void funnelJoinsCurrentVisitsToLegacyEventCollation() {
+        Map<String,Object> link=link(product());
+        String visit=TrafficValues.uuid();
+        quality.start(visit,link,"Android","US");
+        jdbc.update("UPDATE nova_playback_quality SET created_at=UTC_TIMESTAMP()-INTERVAL 2 MINUTE WHERE visit_id=?",visit);
+        // Shadows the test table on this transaction's connection only. Keep the order-id
+        // collation aligned with the local order table and vary only the legacy event columns.
+        jdbc.execute("CREATE TEMPORARY TABLE nova_ad_event ("+
+            "visit_id CHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,link_id BIGINT,mode VARCHAR(12),"+
+            "event_name VARCHAR(32),content_id VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,"+
+            "order_id CHAR(32), KEY ix_visit(visit_id,link_id)) ENGINE=InnoDB");
+        try {
+            jdbc.update("INSERT INTO nova_ad_event(visit_id,link_id,mode,event_name,content_id) "+
+                "VALUES (?,?,'live','ViewContent',?)",visit,link.get("id"),link.get("drama_id")+":2");
+            Map<String,Object> report=quality.funnel(Collections.singletonMap("link",link.get("id").toString()));
+            Map<?,?> totals=(Map<?,?>)report.get("total");
+            assertEquals(1L,totals.get("visits"));
+            assertEquals(1L,totals.get("episode2"));
+            assertEquals(0L,totals.get("paid"));
+            for (String invalid:Arrays.asList("0"+link.get("id"),"01x","99999999999999999999999")) {
+                Map<?,?> none=(Map<?,?>)quality.funnel(Collections.singletonMap("link",invalid)).get("total");
+                assertEquals(0L,none.get("visits"));
+            }
+        } finally {
+            jdbc.execute("DROP TEMPORARY TABLE nova_ad_event");
+        }
+    }
     @Test void visitFunnelCountsEachLandingOnceAndExcludesSimulatedAndRenewalPayments() throws Exception {
         Map<String,Object> link=link(product());
         String visit=TrafficValues.uuid(),other=TrafficValues.uuid();

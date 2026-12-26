@@ -1,6 +1,7 @@
 package com.shortdrama.service.impl;
 
 import com.shortdrama.config.SiteWorkspaceContext;
+import com.shortdrama.config.PlaybackQualitySchema;
 import com.shortdrama.service.PlaybackQualityService;
 import com.shortdrama.service.SubmittedCardPayment;
 import com.shortdrama.service.PlaybackStartup;
@@ -167,10 +168,24 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
         for(int i=0;i<DIMS.size();i++){
             String value=filters.getOrDefault(DIMS.get(i),"");
             if(!value.isEmpty()){
-                where.append(" AND BINARY q.").append(fields[i]).append("=BINARY ?");
-                args.add(value);
+                if ("link_id".equals(fields[i]) || "drama_id".equals(fields[i])) {
+                    // Keep the old exact-string semantics for non-canonical numbers.
+                    long id;
+                    try { id=Long.parseLong(value); }
+                    catch(NumberFormatException invalid){ where.append(" AND 1=0"); continue; }
+                    if (!Long.toString(id).equals(value)){ where.append(" AND 1=0"); continue; }
+                    where.append(" AND q.").append(fields[i]).append("=?");
+                    args.add(id);
+                } else {
+                    where.append(" AND BINARY q.").append(fields[i]).append("=BINARY ?");
+                    args.add(value);
+                }
             }
         }
+        // Older event tables use unicode_ci, while newly created quality tables default
+        // to 0900_ai_ci. Convert only the smaller, time-filtered side, leaving the indexed
+        // event column untouched. Read the current site's metadata (also works in demo).
+        String collation=PlaybackQualitySchema.visitCollation(jdbc);
         String sql="SELECT bucket,COUNT(*) visits,SUM(played) plays,SUM(episode2) episode2,SUM(episode3) episode3,"+
             "SUM(paywall) paywalls,SUM(checkout) checkouts,SUM(paid) paid FROM ("+
             "SELECT q.visit_id,CASE WHEN q.playing_ms IS NULL THEN 4 WHEN q.frame_ms IS NULL THEN 3 "+
@@ -182,7 +197,7 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
             "MAX(CASE WHEN e.event_name='InitiateCheckout' THEN 1 ELSE 0 END) checkout,"+
             "MAX(CASE WHEN e.event_name='Purchase' AND o.mode NOT IN ('mock','stripe_test') AND "+
             SubmittedCardPayment.SETTLED+" AND "+SubmittedCardPayment.activePurchase("o")+" THEN 1 ELSE 0 END) paid "+
-            "FROM nova_playback_quality q LEFT JOIN nova_ad_event e ON e.visit_id=q.visit_id AND e.link_id=q.link_id "+
+            "FROM nova_playback_quality q LEFT JOIN nova_ad_event e ON e.visit_id=q.visit_id COLLATE "+collation+" AND e.link_id=q.link_id "+
             "AND e.mode='live' AND e.event_name IN ('ViewContent','PaywallView','InitiateCheckout','Purchase') "+
             "LEFT JOIN nova_payment_order o ON e.event_name='Purchase' AND o.id=e.order_id "+
             where+" GROUP BY q.visit_id,q.drama_id,q.playing_ms,q.frame_ms) by_visit GROUP BY bucket ORDER BY bucket";
