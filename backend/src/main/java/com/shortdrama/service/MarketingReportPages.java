@@ -36,7 +36,7 @@ public final class MarketingReportPages {
 
     public static List<Object> key(String session,Long owner,Map<String,String> query){
         Map<String,String> filters=new TreeMap<>(query);
-        filters.remove("snapshot");filters.remove("page");filters.remove("size");
+        filters.remove("snapshot");filters.remove("hasDaily");filters.remove("page");filters.remove("size");
         return Arrays.asList(SiteWorkspaceContext.current(),DemoDataSourceContext.isDemo(),session,owner,AdminTime.today(),filters);
     }
     public synchronized long generation(){return generation;}

@@ -325,7 +325,11 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         List<Object> key=session==null?null:MarketingReportPages.key(session,scope,q);
         long revision=pages.generation();
         Map<String,Object> existing=pages.find(q.get("snapshot"),key,f.page,f.size);
-        if(existing!=null)return existing;
+        if(existing!=null){
+            // The dashboard already holds this snapshot's full daily series. Avoid sending it again.
+            if ("1".equals(q.get("hasDaily"))) existing.remove("roiDaily");
+            return existing;
+        }
         boolean admin=scope==null;
         Map<String,Object> rules=settings();
         History history=history(f,q);
@@ -352,6 +356,10 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         Map<String,Object> freshness=freshness(rows);
         Map<String,Object> metadata=map("generatedAt",Instant.now().toString(),"freshness",freshness,"comparison",comparison(rows,f.dramaView(),rules),"overview",overview(f,history),"summary",summary,"trend",days.values(),"dimension",f.dimension,"currency",f.currency,"from",f.from.toString(),"to",f.to.toString(),"note",scope==null?NOTE:"收入按下单时的投流链接归属，仅计真实主动付款。按 UTC−7 统计。","ledgerNote","ROI 仅使用广告账户消耗。剧集消耗仅供对账，不计算分剧 ROI。累计消耗截至所选结束日。充值按实际到账日期统计并排除自动续订；不混合币种。","timeZone","UTC−7");
         if(history!=null)metadata.put("historyAsOf",history.built.toString());
+        if ("1".equals(q.get("dashboard"))) {
+            metadata.put("thresholds",rules);
+            if (!f.dramaView()) metadata.put("roiDaily",dashboardRoi(f,rows,history));
+        }
         return pages.remember(revision,key,rows,metadata,f.page,f.size);
     }
 
@@ -388,6 +396,32 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
             Map<String,Object> r=roiDate(dates,str(fact.get("day")));
             r.put("revenue0",number(r.get("revenue0"))+number(fact.get("revenueMinor")));
         }
+        return finishRoiDates(dates);
+    }
+
+    /** One snapshot for both tables. CUSTOMERS assigns a subject to a single cohort
+     * and resource. Retention and cross-day distinct customers are never summed here.
+     * A late receipt on its own must not introduce a day absent from the ROI ledger. */
+    private Map<String,Object> dashboardRoi(Filter f,List<Map<String,Object>> batches,History history) {
+        Map<String,Map<String,Object>> byDate=new TreeMap<>(Collections.reverseOrder());
+        for(Map<String,Object> batch:batches) {
+            boolean recorded=Boolean.TRUE.equals(batch.get("spendRecorded"));
+            long customers=number(batch.get("customers"));
+            long active=number(batch.get("firstRevenueMinor"));
+            if (!recorded && customers==0 && active==0) continue;
+            Map<String,Object> row=roiDate(byDate,str(batch.get("day")));
+            if (recorded) {
+                row.put("spendRecorded",true);
+                row.put("spendMinor",number(row.get("spendMinor"))+number(batch.get("spendMinor")));
+            }
+            row.put("customers",number(row.get("customers"))+customers);
+            row.put("revenue0",number(row.get("revenue0"))+active);
+        }
+        List<Map<String,Object>> dates=finishRoiDates(byDate);
+        return roiView(f,history,dates,1,Math.max(1,dates.size()));
+    }
+
+    private List<Map<String,Object>> finishRoiDates(Map<String,Map<String,Object>> dates) {
         LocalDate today=AdminTime.today();
         for(Map<String,Object> r:dates.values()){
             List<Map<String,Object>> windows=new ArrayList<>();long spend=number(r.get("spendMinor"));LocalDate date=LocalDate.parse(str(r.get("day")));
@@ -406,8 +440,13 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         return map("spendMinor",spend,"customers",customers,"windows",windows);
     }
     @Override @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ) public Map<String,Object> roiSummary(Map<String,String> q,Long scope){
-        Filter f=new Filter(q,scope);History history=history(f,q);List<Map<String,Object>> rows=roiDates(f,history);int start=Math.min(rows.size(),(f.page-1)*f.size),end=Math.min(rows.size(),start+f.size);
-        Map<String,Object> result=map("items",rows.subList(start,end),"summary",roiTotals(rows),"total",rows.size(),"page",f.page,"pageSize",f.size,"days",ROI_DAYS,"currency",f.currency,"from",f.from.toString(),"to",f.to.toString(),"timeZone","UTC−7","note",ROI_NOTE);
+        Filter f=new Filter(q,scope);
+        History history=history(f,q);
+        return roiView(f,history,roiDates(f,history),f.page,f.size);
+    }
+    private Map<String,Object> roiView(Filter f,History history,List<Map<String,Object>> rows,int page,int size){
+        int start=Math.min(rows.size(),(page-1)*size),end=Math.min(rows.size(),start+size);
+        Map<String,Object> result=map("items",rows.subList(start,end),"summary",roiTotals(rows),"total",rows.size(),"page",page,"pageSize",size,"days",ROI_DAYS,"currency",f.currency,"from",f.from.toString(),"to",f.to.toString(),"timeZone","UTC−7","note",ROI_NOTE);
         if(history!=null)result.put("historyAsOf",history.built.toString());
         return result;
     }

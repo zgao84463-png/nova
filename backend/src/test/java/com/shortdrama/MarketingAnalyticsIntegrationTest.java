@@ -40,6 +40,48 @@ class MarketingAnalyticsIntegrationTest {
     Map<String,String> q(){Map<String,String> q=new HashMap<>();q.put("from",day.toString());q.put("to",day.toString());q.put("operatorId",String.valueOf(a));q.put("dimension","OPERATOR");return q;}
     JsonNode report(Long scope) throws Exception{return json.valueToTree(service.report(q(),scope));}
     @BeforeEach void setup(){marker="roi"+uuid();a=operator("a");b=operator("b");account="same-"+uuid();drama=TestCatalogFixture.create(catalog,jdbc,uuid(),"ROI drama");other=TestCatalogFixture.create(catalog,jdbc,uuid(),"Foreign drama");linkA=link(a,drama);linkB=link(b,other);user=customer(linkA,AdminTime.utcStart(day).plusMinutes(1));foreign=customer(linkB,AdminTime.utcStart(day).plusMinutes(1));owner=new MockHttpSession();access.login(marker+"a","test-only-password",owner);admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);}
+    @Test void dashboardSharesAnExactDailyLedgerAcrossTables() throws Exception {
+        pay(user,2350,0,"stripe","USD");
+        pay(user,880,1,"stripe","USD");
+        pay(user,760,3,"mock","USD");
+        String renewal=pay(user,1810,2,"stripe","USD");
+        jdbc.update("UPDATE nova_payment_order SET charge_type='RENEWAL' WHERE id=?",renewal);
+        for(Long owner:Arrays.asList(null,a,b))for(String dimension:Arrays.asList("OPERATOR","ACCOUNT")){
+            Map<String,String> params=q();
+            params.remove("operatorId");
+            params.put("dimension",dimension);
+            params.put("to",day.plusDays(4).toString());
+            params.put("size","100");
+            for (String currency:Arrays.asList("USD","EUR")) {
+                params.put("currency",currency);
+                params.put("dashboard","1");
+                JsonNode dashboard=json.valueToTree(service.report(params,owner));
+                JsonNode standalone=json.valueToTree(service.roiSummary(params,owner));
+                JsonNode daily=dashboard.path("roiDaily");
+                assertEquals(standalone.path("items"),daily.path("items"));
+                assertEquals(standalone.path("summary"),daily.path("summary"));
+                assertEquals(standalone.path("total"),daily.path("total"));
+                assertTrue(dashboard.path("thresholds").has("profitRoi"));
+            }
+        }
+        Map<String,String> query=q();
+        query.remove("operatorId");query.put("size","1");query.put("dashboard","1");
+        Map<String,Object> first=service.page(query,null,admin.getId());
+        assertTrue(first.containsKey("roiDaily"));
+        assertNotNull(first.get("snapshot"));
+        query.put("snapshot",first.get("snapshot").toString());
+        query.put("page","2");query.put("hasDaily","1");
+        Map<String,Object> second=service.page(query,null,admin.getId());
+        assertEquals(first.get("snapshot"),second.get("snapshot"));
+        assertFalse(second.containsKey("roiDaily"));
+        query.remove("hasDaily");
+        assertTrue(service.page(query,null,admin.getId()).containsKey("roiDaily"));
+        query.put("hasDaily","1");
+        assertTrue(service.page(query,null,"different-session").containsKey("roiDaily"));
+        query.put("dimension","DRAMA");
+        assertFalse(service.page(query,null,admin.getId()).containsKey("roiDaily"));
+    }
+
     @Test void pagesShareOneScopedSnapshotUntilExplicitRefreshOrMutation() throws Exception {
         Map<String,String> query=q();
         query.remove("operatorId");query.put("size","1");
