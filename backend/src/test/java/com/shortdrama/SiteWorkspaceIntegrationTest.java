@@ -112,6 +112,34 @@ class SiteWorkspaceIntegrationTest {
   final Runnable[] captured={null};scoped(GLOWS,()->captured[0]=SiteWorkspaceContext.capture(()->{assertEquals(GLOWS,SiteWorkspaceContext.current());throw new IllegalStateException("fixture");}));
   assertThrows(ExecutionException.class,()->worker.submit(captured[0]).get());assertEquals(NOVA,worker.submit(SiteWorkspaceContext::current).get());
  }finally{worker.shutdownNow();}}
+ @Test void scheduledPlaybackAlertRequiresTwoDistinctPasses() throws Exception {
+  PlaybackQualityService checker=new com.shortdrama.service.impl.PlaybackQualityServiceImpl(jdbc);
+  SiteWorkspaceScheduling.SiteScheduler scheduler=new SiteWorkspaceScheduling.SiteScheduler();
+  scheduler.initialize();
+  long linkId=7001922L;
+  try {
+   for(String site:Arrays.asList(NOVA,GLOWS)) scoped(site,()->{
+    Map<String,Object> link=new HashMap<>();
+    link.put("id",linkId);link.put("drama_id",7001922);link.put("operator_name","scheduled-fixture");
+    for(int i=0;i<30;i++) checker.start(UUID.randomUUID().toString().replace("-",""),link,"iPhone FBAV/1","US");
+    jdbc.update("UPDATE nova_playback_quality SET created_at=UTC_TIMESTAMP()-INTERVAL 2 MINUTE WHERE link_id=?",linkId);
+   });
+   for(int round=1;round<=3;round++){
+    if(round==3)for(String site:Arrays.asList(NOVA,GLOWS)) scoped(site,()->
+      jdbc.update("UPDATE nova_playback_quality SET playing_ms=900 WHERE link_id=?",linkId));
+    scheduler.schedule(checker::check,new Date()).get(10,TimeUnit.SECONDS);
+    for(String site:Arrays.asList(NOVA,GLOWS))try(SiteWorkspaceContext.Scope scope=SiteWorkspaceContext.use(site)){
+     Map<String,Object> health=checker.alerts();
+     assertTrue(((Number)health.get("visits")).intValue()>=30);
+     boolean alerted=((Map<?,?>)health.get("active")).keySet().stream().anyMatch(k->k.toString().contains("7001922"));
+     assertEquals(round==2,alerted,site+" round "+round);
+    }
+   }
+  }finally{
+   scheduler.shutdown();
+   for(String site:Arrays.asList(NOVA,GLOWS))scoped(site,()->jdbc.update("DELETE FROM nova_playback_quality WHERE link_id=?",linkId));
+  }
+ }
  @Test void schedulerVisitsEachWebsiteOnce() throws Exception {SiteWorkspaceScheduling.SiteScheduler scheduler=new SiteWorkspaceScheduling.SiteScheduler();scheduler.initialize();try{
   List<String> visited=Collections.synchronizedList(new ArrayList<>());CountDownLatch latch=new CountDownLatch(2);
   scheduler.schedule(()->{visited.add(SiteWorkspaceContext.current());latch.countDown();},new Date());

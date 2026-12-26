@@ -158,29 +158,28 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
     }
     @Override @Scheduled(initialDelay=60000,fixedDelay=300000)
     public synchronized void check() {
-        for(String site:SiteWorkspaceContext.sites()) {
-            try(SiteWorkspaceContext.Scope ignored=SiteWorkspaceContext.use(site)) {
-                Snapshot next=new Snapshot(),prev=snapshots.get(site);
-                next.time=now();
-                LocalDateTime end=next.time.minusSeconds(30);
-                Stats total=new Stats();
-                Map<String,Stats> groups=new TreeMap<>();
-                jdbc.query(SELECT,(RowCallbackHandler) r->{
-                    total.add(r);
-                    String key="剧 "+r.getString(4)+" · "+r.getString(1)+" / "+r.getString(2);
-                    groups.computeIfAbsent(key,k->new Stats()).add(r);
-                },end.minusMinutes(30),end);
-                next.visits=total.visits;
-                total.evaluate("全站推广",next.pending);
-                groups.forEach((key,value)->value.evaluate(key,next.pending));
-                if(prev!=null && !prev.time.isBefore(next.time.minusMinutes(11))) {
-                    next.pending.forEach((key,value)->{
-                        if(prev.pending.containsKey(key)) next.active.put(key,value);
-                    });
-                }
-                snapshots.put(site,next);
-                jdbc.update("DELETE FROM nova_playback_quality WHERE created_at<? LIMIT 5000",end.minusDays(8));
-            } catch(RuntimeException ex) { LOG.warn("Playback quality check failed for {}",site,ex); }
+        // SiteWorkspaceScheduling already dispatches exactly one pass per website.
+        // Running a second loop here would count one failing window twice.
+        String site=SiteWorkspaceContext.current();
+        Snapshot next=new Snapshot(),prev=snapshots.get(site);
+        next.time=now();
+        LocalDateTime end=next.time.minusSeconds(30);
+        Stats total=new Stats();
+        Map<String,Stats> groups=new TreeMap<>();
+        jdbc.query(SELECT,(RowCallbackHandler) r->{
+            total.add(r);
+            String key="剧 "+r.getString(4)+" · "+r.getString(1)+" / "+r.getString(2);
+            groups.computeIfAbsent(key,k->new Stats()).add(r);
+        },end.minusMinutes(30),end);
+        next.visits=total.visits;
+        total.evaluate("全站推广",next.pending);
+        groups.forEach((key,value)->value.evaluate(key,next.pending));
+        if(prev!=null && !prev.time.isBefore(next.time.minusMinutes(11))) {
+            next.pending.forEach((key,value)->{
+                if(prev.pending.containsKey(key)) next.active.put(key,value);
+            });
         }
+        snapshots.put(site,next);
+        jdbc.update("DELETE FROM nova_playback_quality WHERE created_at<? LIMIT 5000",end.minusDays(8));
     }
 }
