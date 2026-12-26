@@ -58,7 +58,8 @@ public class VideoTranscodeServiceImpl implements VideoTranscodeService {
                 }
             };
             stage = "FFmpeg 处理";
-            encoder.transcode(source, work, progress);
+            if (job.getEpisodeNumber() == 1) encoder.firstEpisode(source, work, progress);
+            else encoder.transcode(source, work, progress);
             String prefix = hlsPrefix(job);
             // 提前记录准确版本路径，分片上传失败后也能按素材安全清理该版本。
             jdbc.update("UPDATE nova_transcode_job SET output_path=? WHERE id=?", "r2:" + prefix + "index.m3u8", jobId);
@@ -66,6 +67,11 @@ public class VideoTranscodeServiceImpl implements VideoTranscodeService {
             try (DirectoryStream<Path> stream = Files.newDirectoryStream(work, "*.ts")) { for (Path part : stream) segments.add(part); }
             stage = "上传 HLS 分片";
             segmentUploader.upload(prefix, segments, progress);
+            // Upload child playlists after segments, then publish the master last.
+            for (String child : Arrays.asList("mobile.m3u8","main.m3u8")) {
+                if (Files.isRegularFile(work.resolve(child)))
+                    storage.put(prefix+child, work.resolve(child), "application/vnd.apple.mpegurl");
+            }
             // 清单最后上传，全部完成前继续使用旧片源。
             String key = prefix + "index.m3u8";
             stage = "发布 HLS 清单";

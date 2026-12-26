@@ -18,6 +18,9 @@ public class TranscodeProperties {
     @Min(2) @Max(10) private int segmentSeconds = 6;
     @Min(1) @Max(16) private int uploadConcurrency = 4;
     private String ffprobePath = "";
+    private boolean adaptiveFirst = true;
+    public boolean isAdaptiveFirst() { return adaptiveFirst; }
+    public void setAdaptiveFirst(boolean enabled) { adaptiveFirst = enabled; }
 
     /** 0 表示自动分配；每个任务最多 8 个编码线程，为请求和对象存储留出资源。 */
     public int effectiveThreads() {

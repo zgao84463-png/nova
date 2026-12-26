@@ -30,6 +30,35 @@ public class HlsTranscoder {
             ? (executable.getParent() == null ? probeName : executable.resolveSibling(probeName).toString()) : settings.getFfprobePath();
     }
 
+    /**
+     * On new first episodes only, use aligned 2 s keyframes for two renditions.
+     * Stage separately: a failed optional encode must never leak half a playlist.
+     */
+    public String firstEpisode(Path source, Path work, IntConsumer progress) throws Exception {
+        if (!settings.isAdaptiveFirst()) return transcode(source, work, progress);
+        JsonNode metadata = probe(source, work);
+        JsonNode video = null;
+        for (JsonNode track : metadata.path("streams")) {
+            if ("video".equals(track.path("codec_type").asText())) { video = track; break; }
+        }
+        if (video == null || Math.min(video.path("width").asInt(), video.path("height").asInt()) < 540)
+            return transcode(source, work, progress);
+        Path stage = Files.createTempDirectory(work, "adaptive-");
+        double duration = metadata.path("format").path("duration").asDouble(0);
+        try {
+            run(source, stage, false, duration, p -> progress.accept(15 + (p-15)*2/3), "main");
+            run(source, stage, false, duration, p -> progress.accept(45 + (p-15)/3), "mobile");
+            HlsLadder.write(stage);
+        } catch (IOException | IllegalStateException ex) {
+            log.warn("Adaptive first episode unavailable, using single rendition ({})", ex.getClass().getSimpleName());
+            return transcode(source, work, progress);
+        }
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(stage, "*.{m3u8,ts}")) {
+            for (Path file : files) Files.move(file, work.resolve(file.getFileName()));
+        }
+        return "adaptive";
+    }
+
     /** 返回实际处理方式；快速切片失败时清理未发布分片，自动回退到编码。 */
     public String transcode(Path source, Path work, IntConsumer progress) throws Exception {
         JsonNode metadata = probe(source, work);
@@ -104,15 +133,25 @@ public class HlsTranscoder {
 
     /** 使用 FFmpeg 的实际处理时间更新进度，而非在编码期间一直显示固定百分比。 */
     private void run(Path source, Path work, boolean copy, double duration, IntConsumer progress) throws Exception {
+        run(source, work, copy, duration, progress, null);
+    }
+    private void run(Path source, Path work, boolean copy, double duration, IntConsumer progress, String variant) throws Exception {
+        boolean mobile = "mobile".equals(variant);
+        int seconds = variant == null ? settings.getSegmentSeconds() : 2;
+        Path manifest = work.resolve(variant == null ? "index.m3u8" : variant + ".m3u8");
+        String segment = (variant == null ? "segment" : variant) + "-%05d.ts";
         List<String> command = new ArrayList<>(Arrays.asList(ffmpeg, "-nostdin", "-hide_banner", "-y", "-filter_threads", "1",
             "-threads", String.valueOf(settings.effectiveThreads()), "-i", source.toString(), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"));
         if (copy) command.addAll(Arrays.asList("-c:v", "copy", "-c:a", "copy"));
-        else command.addAll(Arrays.asList("-c:v", "libx264", "-preset", settings.getPreset(), "-crf", String.valueOf(settings.getCrf()),
-            "-threads", String.valueOf(settings.effectiveThreads()), "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:a", "aac", "-b:a", "128k", "-force_key_frames", "expr:gte(t,n_forced*" + settings.getSegmentSeconds() + ")"));
-        command.addAll(Arrays.asList("-f", "hls", "-hls_time", String.valueOf(settings.getSegmentSeconds()), "-hls_list_size", "0",
-            "-hls_playlist_type", "vod", "-hls_flags", "independent_segments", "-hls_segment_filename", work.resolve("segment-%05d.ts").toString(),
-            "-progress", "pipe:1", "-nostats", work.resolve("index.m3u8").toString()));
+        else command.addAll(Arrays.asList("-c:v", "libx264", "-preset", settings.getPreset(), "-crf", String.valueOf(mobile ? Math.max(26,settings.getCrf()+3) : settings.getCrf()),
+            "-threads", String.valueOf(settings.effectiveThreads()), "-pix_fmt", "yuv420p", "-vf", mobile ?
+                "scale='if(gte(iw,ih),-2,360)':'if(gte(iw,ih),360,-2)'" : "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:a", "aac", "-b:a", mobile ? "80k" : "128k", "-force_key_frames", "expr:gte(t,n_forced*" + seconds + ")"));
+        if (variant != null) command.addAll(Arrays.asList("-sc_threshold","0","-flags","+cgop"));
+        if (mobile) command.addAll(Arrays.asList("-maxrate","700k","-bufsize","1400k"));
+        command.addAll(Arrays.asList("-f", "hls", "-hls_time", String.valueOf(seconds), "-hls_list_size", "0",
+            "-hls_playlist_type", "vod", "-hls_flags", "independent_segments", "-hls_segment_filename", work.resolve(segment).toString(),
+            "-progress", "pipe:1", "-nostats", manifest.toString()));
         Path progressFile = work.resolve("progress.log");
         Process process = new ProcessBuilder(command).redirectOutput(progressFile.toFile()).redirectError(work.resolve(copy ? "ffmpeg-copy.log" : "ffmpeg.log").toFile()).start();
         log.info("HLS 处理方式：{}，编码线程：{}", copy ? "直接切片" : settings.getPreset() + " 编码", settings.effectiveThreads());
@@ -127,7 +166,7 @@ public class HlsTranscoder {
                     catch (NumberFormatException ignored) { }
                 }
             }
-            if (process.exitValue() != 0 || !Files.isRegularFile(work.resolve("index.m3u8")))
+            if (process.exitValue() != 0 || !Files.isRegularFile(manifest))
                 throw new IllegalStateException("FFmpeg 转码失败，请检查原片视频轨道及 H.264/AAC 支持");
             progress.accept(60);
         } finally { stop(process); }

@@ -33,6 +33,24 @@ class HlsTranscoderTest {
         } finally { if (process.isAlive()) { process.destroyForcibly(); process.waitFor(); } }
     }
     private HlsTranscoder encoder(TranscodeProperties settings) { return new HlsTranscoder(ffmpeg, settings, new ObjectMapper()); }
+    @Test void firstEpisodeProducesTwoAlignedPlayableVariants() throws Exception {
+        Path movie=root.resolve("portrait.mp4"),work=Files.createDirectory(root.resolve("variants"));
+        run(Arrays.asList(ffmpeg,"-hide_banner","-y","-f","lavfi","-i","testsrc2=size=540x960:rate=24",
+                "-f","lavfi","-i","sine=frequency=330:sample_rate=48000","-t","5.25","-c:v","libx264",
+                "-threads","2","-preset","veryfast","-c:a","aac",movie.toString()));
+        TranscodeProperties props=new TranscodeProperties();
+        props.setEncoderThreads(2);
+        assertEquals("adaptive",encoder(props).firstEpisode(movie,work,p->{}));
+        String master=new String(Files.readAllBytes(work.resolve("index.m3u8")),"UTF-8");
+        assertTrue(master.contains("mobile.m3u8")&&master.contains("main.m3u8"),master);
+        for(String file:Arrays.asList("main.m3u8","mobile.m3u8","index.m3u8"))
+            run(Arrays.asList(ffmpeg,"-v","error","-xerror","-i",work.resolve(file).toString(),"-f","null","-"));
+        props.setAdaptiveFirst(false);
+        Path normal=Files.createDirectory(root.resolve("single"));
+        assertNotEquals("adaptive",encoder(props).firstEpisode(movie,normal,p->{}));
+        assertFalse(Files.exists(normal.resolve("mobile.m3u8")));
+    }
+
     private void playable(Path work) throws Exception {
         String playlist = new String(Files.readAllBytes(work.resolve("index.m3u8")), "UTF-8");
         assertTrue(playlist.contains("#EXT-X-ENDLIST")); assertTrue(playlist.contains("#EXT-X-INDEPENDENT-SEGMENTS"));
