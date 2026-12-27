@@ -7,6 +7,7 @@ import { onMounted,reactive,ref } from 'vue'
 import AdminDateRange from './AdminDateRange.vue'
 import AdminPagination from './AdminPagination.vue'
 import AdminRenewalRecoveryHistory from './AdminRenewalRecoveryHistory.vue'
+import StripeOrderDiagnosis from './StripeOrderDiagnosis.vue'
 import { adminDate,adminRange } from './admin-time.js'
 const props=defineProps({api:Function})
 const filters=reactive({...adminRange(1),source:'',environment:'live',order_id:'',code:''})
@@ -30,6 +31,7 @@ onMounted(()=>load())
       <AdminRenewalRecoveryHistory ref="recovery" :api="props.api" />
     </StudioDialog>
     <StudioDialog v-if="failure" title="支付失败关联详情" :subtitle="failure.order_id || '未关联订单'" size="wide" @close="failure=null">
+      <StripeOrderDiagnosis :api="props.api" :order-id="failure.order_id" :failure-id="failure.id" :mode="failure.environment==='test' ? 'stripe_test' : 'stripe'" />
       <dl class="studio-pairs">
         <template v-for="[label,value] in [
           ['发生时间',adminDate(failure.happened_at)],['来源',sources[failure.source] || failure.source],

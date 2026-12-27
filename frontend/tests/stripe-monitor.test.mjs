@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accountFailures, accountReport, amounts, dailyReport, money, problem, rate, siteFailures } from '../src/stripe-monitor.js'
+import { accountFailures, accountReport, amounts, dailyReport, disputeReason, money, problem, rate, siteFailures, stripeLink } from '../src/stripe-monitor.js'
 import { adminReadTimeout } from '../src/admin-read.js'
 
 test('a dedicated-key error does not prompt a change to the checkout account', () => {
@@ -81,6 +81,41 @@ test('only actual 403 resource denials prompt a read-access request',()=>{
     events:{error:'authentication'},disputes:{error:'permission'}})
   assert.deepEqual(report.missing,['balance','disputes'])
   assert.equal(report.errors.length,4)
+})
+
+test('site initial results count confirmations separately without treating validation as a decline',()=>{
+  const client=[
+    {failureCode:'card_declined',reason:'银行卡被拒',events:4,formError:0,lastAt:'now'},
+    {failureCode:'incomplete_number',reason:'卡号未填写完整',events:12,formError:1,lastAt:'now'}
+  ]
+  const events=[{failureCode:'card_declined',events:6,initialEvents:0,renewalEvents:5}]
+  const initial=siteFailures(events,'initial',client)
+  assert.deepEqual([initial.total,initial.browser,initial.stripe],[4,4,0])
+  assert.equal(initial.items[0].browser,true)
+  const all=siteFailures(events,'all',client)
+  assert.deepEqual([all.total,all.browser,all.stripe],[10,4,6])
+  assert.equal(all.items.length,2)
+  assert.equal(siteFailures(events,'renewal',client).total,5)
+  assert.equal(siteFailures(events,'other',client).total,1)
+  assert.equal(siteFailures(events,'initial').total,0)
+})
+
+test('disputes and declines have distinct labels and links can only target Stripe objects',()=>{
+  assert.equal(disputeReason('fraudulent'),'涉嫌欺诈')
+  assert.equal(stripeLink('payments','pi_123'),'https://dashboard.stripe.com/payments/pi_123')
+  assert.equal(stripeLink('disputes','du_987',true),'https://dashboard.stripe.com/test/disputes/du_987')
+  for (const id of ['pi_123_secret_value','pi_/.','https://example.org','ch_1']) assert.equal(stripeLink('payments',id),'')
+  assert.equal(stripeLink('customers','pi_123'),'')
+  assert.equal(accountReport({disputes:{rows:[{status:'appeal_needs_response'}]}}).pending.length,1)
+})
+
+test('a fast balance preview includes neither imaginary zero transactions nor missing-scope alerts',()=>{
+  const summary=accountReport({access:{chargesEnabled:true},balance:{available:[]},partial:true})
+  assert.equal(summary.succeeded,undefined)
+  assert.equal(summary.pending,undefined)
+  assert.equal(summary.failed,undefined)
+  assert.deepEqual(summary.alerts,[])
+  assert.deepEqual(summary.errors,[])
 })
 
 test('Stripe outcome classifications supplement the shared issuer dictionary without inferring a bank decision',()=>{

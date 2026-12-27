@@ -393,7 +393,7 @@ onMounted(async()=>{
       </StudioDialog>
     </section>
     <AdminOrderDialog v-if="may('details')" ref="orderDetailsDialog" v-model:status="orderStatus" v-model:order-id="orderId"
-      :details="orderRows" :paid="paidDetail" :busy="orderBusy" :error="orderError" :allow-export="may('export')"
+      :details="orderRows" :paid="paidDetail" :busy="orderBusy" :error="orderError" :allow-export="may('export')" :diagnostics-api="restricted ? undefined : api"
       @load="loadOrders" @close="closeOrderDetails" @export="may('export') && exportPage(orderRows.items,paidDetail?'成交订单明细':'提交订单明细')" />
     <details v-if="!detailScope" class="report-note"><summary>归因、成交与导出说明</summary><p class="admin-hint">币种仅筛选订单，访问行为保留。正式注册按建号时的有效点击归属。提交订单按下单日，成交、付费用户和金额按到账日统计（UTC−7）。投手与账户按链接当前配置汇总；广告 ID / 名称来自进入网站时保存的参数。此报表的访问与成交漏斗仅包含投流归因数据，不包含自然流量；未提供广告花费，暂不计算 ROAS / ROI。CSV 明细和分组仅导出当前页；分组按当前可见列导出。回传接收是技术投递状态，不代表真实收入。</p></details>
   </div>

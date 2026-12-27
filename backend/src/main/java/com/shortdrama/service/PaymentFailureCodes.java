@@ -247,15 +247,17 @@ public final class PaymentFailureCodes {
     }
     /** Client reports are untrusted. Only allow known labels into operator views. */
     public static String browserReason(String code,String decline,String message){
-        String specific=name(decline);
-        if(specific!=null)return specific;
+        return Objects.toString(name(browserCode(code,decline,message)),"支付未完成，未提供具体原因");
+    }
+    /** Normalize only exact, known codes/messages. Do not reflect arbitrary client text. */
+    public static String browserCode(String code,String decline,String message){
+        if(name(decline)!=null)return clean(decline);
         String m=Objects.toString(message,"").trim().toLowerCase(Locale.ROOT);
-        if(m.equals("your card does not support this type of purchase."))return name("card_not_supported");
-        if(m.equals("your card has insufficient funds."))return name("insufficient_funds");
-        String known=name(code);
-        if(known!=null)return known;
-        if(m.equals("your card has been declined.")||m.equals("your card was declined."))return name("card_declined");
-        return "支付未完成，未提供具体原因";
+        if(m.equals("your card does not support this type of purchase."))return "card_not_supported";
+        if(m.equals("your card has insufficient funds."))return "insufficient_funds";
+        if(name(code)!=null)return clean(code);
+        if(m.equals("your card has been declined.")||m.equals("your card was declined."))return "card_declined";
+        return "";
     }
     /** Number of documented codes, for coverage reporting. */
     public static int size(){return STRIPE.size()+NETWORK.size()+MAC.size()+SYSTEM.size();}

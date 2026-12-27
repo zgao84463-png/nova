@@ -474,7 +474,7 @@ onMounted(() => {
         <button v-if="paymentError" type="button" class="admin-secondary" @click="loadPayments(paymentTarget)">重试</button>
         <p v-if="paymentBusy && !payments" class="studio-status" role="status">正在读取充值明细…</p>
         <template v-if="payments"><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>订单</th><th>客户</th><th>金额</th><th>类型</th><th>到账时间（UTC−7）</th><th>广告账户</th></tr></thead><tbody><tr v-for="p in payments.items" :key="p.id"><td><button type="button" class="batch-order-link" aria-haspopup="dialog" @click="order=p">{{ p.id }}</button></td><td>{{ p.subject }}</td><td :data-metric="metricTone('income',p.price_minor)">{{ money(p.price_minor) }}</td><td>{{ p.charge_type === 'RENEWAL' ? '续费' : '首单 / 复购' }}</td><td>{{ adminDate(p.paid_at) }}</td><td>{{ p.account_id }}</td></tr><tr v-if="!payments.items.length"><td colspan="6" class="marketing-empty">该批次暂无真实支付</td></tr></tbody></table></div><AdminPagination :page="paymentPage" :size="20" :total="payments.total" :busy="paymentBusy" @update:page="loadPayments($event)" /></template>
-        <AdminOrderDetail v-if="order" :order="order" :api="api" @close="order=null"/>
+        <AdminOrderDetail v-if="order" :order="order" :api="api" :diagnostics-api="operator ? undefined : api" @close="order=null"/>
       </StudioDialog>
       <footer class="marketing-note marketing-footnote"><p>{{ data.note }}</p><p>{{ data.ledgerNote }} 未关联投流链接的订单计入未分配。新增客户按正式注册来源统计，先以游客结账的客户保留首次结账批次。正式注册人数和实际到账请查看「每日对账」。</p></footer>
     </template>

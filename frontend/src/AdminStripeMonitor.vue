@@ -4,6 +4,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { Activity, ArrowUpRight, Banknote, BellRing, CalendarClock, ChevronRight, CircleAlert, CircleCheck, CreditCard, Landmark, RefreshCw, RotateCcw, ShieldAlert, Wallet, Webhook } from '@lucide/vue'
 import AdminDateRange from './AdminDateRange.vue'
 import StripeFailurePanel from './StripeFailurePanel.vue'
+import StripeDisputeList from './StripeDisputeList.vue'
 import StripeTrend from './StripeTrend.vue'
 import { adminDate, adminDay, adminRange } from './admin-time.js'
 import { accountReport, amounts, dailyReport, money, problem, rate, resources, stripeAccess } from './stripe-monitor.js'
@@ -52,23 +53,39 @@ const clipped = computed(() => [['charges','扣款'],['refunds','退款'],['even
   .map(([key,name]) => name + '仅取最近 ' + snapshot.value[key].rows.length + ' 条').join('，'))
 const attempts = computed(() => snapshot.value?.charges?.attempts)
 const blockedRetries = computed(() => account.value?.failed?.filter(row => row.failure === 'previously_declined_do_not_retry').length || 0)
-const failedRefunds = computed(() => snapshot.value?.refunds.rows?.filter(r => r.status === 'failed').length)
+const failedRefunds = computed(() => snapshot.value?.refunds?.rows?.filter(r => r.status === 'failed').length)
 const enabled = state => state == null ? '未知' : state ? '正常' : '暂停'
 let request, timer, lastRead = 0
 async function load(reset = false) {
   request?.abort()
   const controller = new AbortController()
   request = controller
-  if (reset) data.value = null
+  if (reset || data.value?.snapshot?.partial) { data.value = null; stale.value = false }
   busy.value = true
   error.value = ''
   lastRead = Date.now()
   today.value = adminDay()
   if (followToday.value) range.value = adminRange(7)
-  const params = view.value === 'account' ? {profile:profile.value} : {...range.value, currency:currency.value}
+  const accountView = view.value === 'account'
+  const params = accountView ? {profile:profile.value, preview:'true'} : {...range.value, currency:currency.value}
   try {
-    const next = await props.api('/api/admin/stripe-monitor/' + view.value + '?' + new URLSearchParams(params), {signal:controller.signal})
+    let next = await props.api('/api/admin/stripe-monitor/' + view.value + '?' + new URLSearchParams(params), {signal:controller.signal})
     if (controller.signal.aborted) return
+    if (accountView && (next.snapshot?.partial || next.snapshot?.refreshing)) {
+      profiles.value = next.profiles
+      profile.value = next.profile
+      // Keep an existing complete view during a manual refresh. Never reuse it after an account switch.
+      if (!data.value || data.value.profile !== next.profile || data.value.environment !== next.environment || next.snapshot.refreshing)
+        data.value = next
+      stale.value = !!next.snapshot.refreshing
+      const bound = next.profile
+      next = await props.api('/api/admin/stripe-monitor/account?' + new URLSearchParams({profile:bound}), {signal:controller.signal})
+      if (controller.signal.aborted) return
+      if (next.profile !== bound || next.environment !== data.value.environment) {
+        data.value = null
+        throw new Error('账户或环境已变更，请刷新')
+      }
+    }
     data.value = next
     stale.value = false
     if (next.profiles) { profiles.value = next.profiles; profile.value = next.profile }
@@ -140,7 +157,12 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <p v-if="error" class="sm-notice bad" role="alert">{{ error }}{{ data ? '，保留上次读取结果' : '' }}</p>
-    <p v-if="busy && !data" class="sm-panel sm-empty" role="status">正在读取{{ view==='account' ? ' Stripe 账户状态和交易' : '本站订单与订阅' }}…</p>
+    <p v-if="busy && !data && view==='site'" class="sm-panel sm-empty" role="status">正在读取本站订单与订阅…</p>
+    <div v-if="busy && !data && view==='account'" class="sm-metrics" role="status" aria-label="正在读取账户概况">
+      <article v-for="label in ['可用余额','待结算余额','成功实扣额','成功退款额']" :key="label" class="sm-panel sm-metric">
+        <h3>{{ label }}</h3><span class="sm-skeleton" aria-hidden="true"></span><small>正在读取</small>
+      </article>
+    </div>
     <div v-if="snapshot?.error" class="sm-panel sm-empty" role="alert">
       <CircleAlert :size="22"/>{{ problem(snapshot.error) }}
       <button v-if="snapshot.error==='unconfigured'" class="sm-link" @click="$emit('navigate','billing')">查看收款配置 <ArrowUpRight :size="15"/></button>
@@ -163,13 +185,19 @@ onBeforeUnmount(() => {
       </details>
       <p v-if="clipped" class="sm-notice warn" role="status">{{ clipped }}，相关图表和汇总仅覆盖这些记录。</p>
       <div class="sm-metrics metric-tiles">
-        <article v-for="[icon,label,value,note,tone] in cards" :key="label" class="sm-panel sm-metric" :data-metric="tone">
+        <article v-for="([icon,label,value,note,tone],i) in cards" :key="label" class="sm-panel sm-metric" :data-metric="tone">
           <h3><component :is="icon" :size="17"/>{{ label }}</h3>
-          <strong>{{ value }}</strong>
-          <small>{{ note }}</small>
+          <template v-if="snapshot?.partial && i>=2">
+            <span v-if="busy" class="sm-skeleton" aria-hidden="true"></span>
+            <small>{{ busy ? '正在汇总近 24 小时交易' : '交易暂未加载' }}</small>
+          </template>
+          <template v-else><strong>{{ value }}</strong><small>{{ note }}</small></template>
         </article>
       </div>
-      <template v-if="account">
+      <p v-if="snapshot?.partial" class="sm-panel sm-caption" role="status">
+        {{ busy ? '账户概况已更新，正在汇总扣款、退款、提现、争议和回调。' : '当前仅显示账户概况，请刷新重试。' }}
+      </p>
+      <template v-else-if="account">
         <div class="sm-grid">
           <article class="sm-panel">
             <div v-if="snapshot.charges.error || !snapshot.charges.rows.length" class="sm-empty">近 24 小时{{ snapshot.charges.error ? '扣款数据不可用' : '没有扣款' }}</div>
@@ -210,19 +238,9 @@ onBeforeUnmount(() => {
               <span :class="{bad:p.status==='failed',good:p.status==='paid'}">{{ status[p.status] || p.status }}</span>
             </div>
           </article>
-          <article class="sm-panel">
-            <h3><ShieldAlert :size="17"/>争议待回复 <b :data-metric="metricTone('warning', account.pending?.length)">{{ account.pending?.length ?? '—' }}</b></h3>
-            <p class="sm-foot">按举证截止时间排序 · 已查看最近 {{ snapshot.disputes.rows?.length ?? '—' }} 笔争议</p>
-            <p v-if="snapshot.disputes.error" class="sm-empty">{{ problem(snapshot.disputes.error) }}</p>
-            <p v-else-if="!account.pending.length" class="sm-empty">已查看的争议中没有待回复项</p>
-            <div v-for="(d,i) in account.pending?.slice(0,5)" :key="i" class="sm-row">
-              <div><strong>{{ money(d.amount,d.currency) }}</strong><small>{{ d.reason }}</small></div>
-              <span :class="{bad:d.due && d.due*1000-Date.parse(updated)<48*3600000}">{{ d.due ? (d.due*1000<Date.parse(updated) ? '已过期 ' : '截止 ') + stamp(d.due) : '无截止时间' }}</span>
-            </div>
-            <button class="sm-link" @click="$emit('navigate','disputes')">进入争议审核 <ChevronRight :size="15"/></button>
-          </article>
+          <StripeDisputeList :key="profile" :disputes="snapshot.disputes" :pending="account.pending" :updated="updated" :test="data.environment==='test'" @review="$emit('navigate','disputes')" />
         </div>
-        <p class="sm-caption">账户快照保留 60 秒。仅展示所选账户的只读信息，金额按原币种列出。完整流水以 Stripe 为准。</p>
+        <p class="sm-caption">60 秒内复用账户快照。刷新期间可先显示 5 分钟内的上次结果，金额按原币种列出。完整流水以 Stripe 为准。</p>
       </template>
 
       <template v-else-if="report">
@@ -257,7 +275,7 @@ onBeforeUnmount(() => {
               </table>
             </div>
           </article>
-          <StripeFailurePanel :events="data.failures"/>
+          <StripeFailurePanel :api="api" :range="data" :events="data.failures" :confirmations="data.confirmations" />
         </div>
       </template>
     </template>
@@ -322,6 +340,7 @@ onBeforeUnmount(() => {
 .sm-grants{padding:10px 15px;background:var(--ui-paper);border:1px solid var(--ui-line);border-radius:10px}
 .sm-grants summary,.sm-definition summary{color:var(--ui-accent);cursor:pointer;font-weight:600;list-style:revert}
 .sm-definition{margin-top:12px}
+.sm-skeleton{display:block;background:var(--ui-track);width:72%;height:26px;border-radius:6px}
 .sm-blocked{color:var(--ui-warning);font-size:13px;margin:12px 0 0}
 .sm-blocked a{color:var(--ui-accent);display:inline-flex;align-items:center;gap:4px}
 .sm-grants p,.sm-definition p{margin:8px 0 0}

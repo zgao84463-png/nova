@@ -1,3 +1,15 @@
+import { label as disputeLabel, isOpen } from './dispute-review.js'
+
+export function disputeReason(reason) {
+  return ({ fraudulent:'涉嫌欺诈', duplicate:'重复扣款', subscription_canceled:'取消订阅后仍收费' })[reason] || disputeLabel(reason,true)
+}
+
+export function stripeLink(kind,id,test=false) {
+  const valid = kind==='payments' ? /^pi_[a-zA-Z0-9]+$/ : kind==='disputes' ? /^(?:dp|du)_[a-zA-Z0-9]+$/ : null
+  if (!valid || !valid.test(id || '')) return ''
+  return 'https://dashboard.stripe.com/' + (test ? 'test/' : '') + kind + '/' + id
+}
+
 // Stripe amounts use API minor units. ISK and UGX keep two places for backwards compatibility.
 const whole = new Set('BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF VND VUV XAF XOF XPF'.split(' '))
 const thousandths = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND'])
@@ -70,13 +82,20 @@ export function accountFailures(charges) {
   return ranked([...groups.values()])
 }
 
-export function siteFailures(rows, stage = 'all') {
-  return ranked(rows.map(row => {
+export function siteFailures(rows, stage = 'all', confirmations = []) {
+  const items = rows.map(row => {
     const initial = Number(row.initialEvents || 0), renewal = Number(row.renewalEvents || 0)
     const counts = { all: Number(row.events), initial, renewal, other: Number(row.events) - initial - renewal }
     const time = stage === 'all' ? row.lastAt : row[stage + 'At']
     return { code: row.failureCode, label: failureLabel(row.failureCode, row.reason), count: counts[stage], last: time, counts }
-  }))
+  })
+  const stripe = items.reduce((sum,row) => sum + row.count, 0)
+  const client = ['all','initial'].includes(stage) ? confirmations.filter(row => !Number(row.formError)).map(row => ({
+    code: row.failureCode, label: row.reason, count: Number(row.events), last: row.lastAt, browser: true,
+    counts: { initial: Number(row.events), renewal: 0, other: 0 }
+  })) : []
+  const report = ranked([...items, ...client])
+  return { ...report, stripe, browser: report.total - stripe }
 }
 
 function ranked(rows) {
@@ -86,6 +105,7 @@ function ranked(rows) {
 export const problem = code => ({
   permission: '缺少读取权限', authentication: '密钥验证失败', limited: '读取频率受限', timeout: '读取超时',
   unconfigured: '未配置当前环境的 Stripe 密钥', mismatch: '密钥与所选账户不匹配',
+  order_mismatch: '支付记录和订单归属不一致，已停止显示该笔 Stripe 数据',
   monitor_credential: '独立监控密钥配置不可用，请检查服务器加密配置。收款配置未变更。',
   monitor_identity: '暂时无法确认监控密钥与收款账户一致，请稍后刷新或检查账户读取权限。',
   busy: '读取任务繁忙，请稍后再试', interrupted: '读取中断'
@@ -96,7 +116,7 @@ export function accountReport(snapshot) {
   const succeeded = charges?.rows?.filter(c => c.status === 'succeeded')
   const failed = charges?.rows?.filter(c => c.status === 'failed')
   const returned = refunds?.rows?.filter(r => r.status === 'succeeded')
-  const pending = disputes?.rows?.filter(d => ['needs_response', 'warning_needs_response'].includes(d.status))
+  const pending = disputes?.rows?.filter(d => isOpen(d.status))
     .sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity))
   const alerts = []
   if (access?.chargesEnabled === false) alerts.push('账户已暂停收款')

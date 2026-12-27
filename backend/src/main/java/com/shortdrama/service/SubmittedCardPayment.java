@@ -17,6 +17,14 @@ public final class SubmittedCardPayment {
     }
     public static final String SETTLED="o.status='PAID' AND o.price_minor>0 AND o.paid_at<=UTC_TIMESTAMP(3)";
 
+    /** Only a confirmation against an existing checkout counts as a submitted card payment. */
+    public static final String BROWSER_CONFIRMATION =
+            "f.source='BROWSER' AND f.stage='CONFIRM' AND f.event_type='client.reported'" +
+            " AND f.code IN ('paymentFailed','card_declined','insufficient_funds','fraudulent','generic_decline'," +
+            "'do_not_honor','transaction_not_allowed','authentication_required','payment_intent_authentication_failure')" +
+            " AND EXISTS (SELECT 1 FROM nova_stripe_checkout checkout WHERE checkout.order_id=o.id" +
+            " AND checkout.environment=f.environment)";
+
     public static final String CONDITION =
             "o.mode IN ('stripe','stripe_test') AND "+activePurchase("o")+" AND o.price_minor>0" +
             " AND (o.status='PAID' OR EXISTS (" +
@@ -27,11 +35,7 @@ public final class SubmittedCardPayment {
             " AND f.payment_intent_id REGEXP '^pi_[A-Za-z0-9]+$') OR" +
             " (f.event_type='invoice.payment_failed' AND (f.error_type='card_error' OR f.decline_code<>'')) OR" +
             " (f.event_type='invoice.payment_action_required' AND f.payment_intent_id REGEXP '^pi_[A-Za-z0-9]+$')))" +
-            " OR (f.source='BROWSER' AND f.stage='CONFIRM' AND f.event_type='client.reported'" +
-            " AND f.code IN ('paymentFailed','card_declined','insufficient_funds','fraudulent','generic_decline'," +
-            "'do_not_honor','transaction_not_allowed','authentication_required','payment_intent_authentication_failure')" +
-            " AND EXISTS (SELECT 1 FROM nova_stripe_checkout checkout WHERE checkout.order_id=o.id" +
-            " AND checkout.environment=f.environment)))))";
+            " OR (" + BROWSER_CONFIRMATION + "))))";
 
     /** Counts settled orders and unpaid orders with evidence of a payment submission. Uses the order alias o. */
     public static final String STATISTICAL_ORDER = "(o.status='PAID' OR (" + CONDITION + "))";

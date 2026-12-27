@@ -4,10 +4,11 @@ import { adminBase } from './admin-routing.js'
 import { adminDate, adminDay } from './admin-time.js'
 import AdminCopy from './AdminCopy.vue'
 import StudioDialog from './StudioDialog.vue'
+import StripeOrderDiagnosis from './StripeOrderDiagnosis.vue'
 
 // A list row already has its snapshot. A receipt from a batch needs an exact,
 // authorised lookup by payment day. Never substitute a neighbouring row.
-const props = defineProps({ order: {type:Object,required:true}, api: Function })
+const props = defineProps({ order: {type:Object,required:true}, api: Function, diagnosticsApi: Function })
 defineEmits(['close'])
 const item = ref(props.api ? null : props.order)
 const loading = ref(false), error = ref('')
@@ -45,7 +46,8 @@ const pairs = computed(()=>{
     :stable="!!api" :error="error" @close="$emit('close')">
     <p v-if="loading" class="studio-status" role="status">正在读取订单…</p>
     <button v-else-if="error" type="button" class="admin-secondary" @click="load">重试</button>
-    <dl v-else-if="item" class="studio-pairs orders-detail">
+    <StripeOrderDiagnosis v-if="item && diagnosticsApi" :api="diagnosticsApi" :order-id="item.id" :mode="item.mode" />
+    <dl v-if="item" class="studio-pairs orders-detail">
       <template v-for="[label,value] in pairs" :key="label">
         <dt>{{ label }}</dt>
         <dd>{{ value ?? '—' }}<AdminCopy v-if="['订单编号','邮箱','支付凭证'].includes(label)" :value="value" :label="label" /></dd>

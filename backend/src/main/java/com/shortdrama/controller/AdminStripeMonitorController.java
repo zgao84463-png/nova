@@ -37,8 +37,25 @@ public class AdminStripeMonitorController {
     }
 
     @GetMapping("/account")
-    public R account(HttpSession session, HttpServletResponse response, @RequestParam(defaultValue="") String profile) {
+    public R account(HttpSession session, HttpServletResponse response, @RequestParam(defaultValue="") String profile,
+                     @RequestParam(defaultValue="false") boolean preview) {
         authorize(session, response);
-        return R.data(monitor.account(profile));
+        return R.data(monitor.account(profile, preview));
+    }
+
+    @GetMapping("/orders/{id}")
+    public R order(HttpSession session, HttpServletResponse response, @PathVariable String id,
+                   @RequestParam(required=false) Long failure) {
+        authorize(session, response);
+        return R.data(monitor.order(id, failure));
+    }
+
+    @GetMapping("/initial")
+    public R initial(HttpSession session, HttpServletResponse response, @RequestParam String from,
+                     @RequestParam String to, @RequestParam String currency,
+                     @RequestParam(defaultValue="false") boolean stripeOnly,
+                     @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="20") int size) {
+        authorize(session, response);
+        return R.data(monitor.initial(from, to, currency, stripeOnly, page, size));
     }
 }

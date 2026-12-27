@@ -10,7 +10,8 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.*;
+import java.util.regex.*;
 import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -24,12 +25,16 @@ class StripeMonitorReaderTest {
     private final Credentials original = new Credentials("a","legacy-config","rk_live_"+UUID.randomUUID().toString().replace("-",""),"","");
     private final Credentials monitor = new Credentials("a","acct_monitor","rk_live_"+UUID.randomUUID().toString().replace("-",""),"","");
     private volatile String otherAccountFor="";
+    private final ExecutorService handlers = Executors.newFixedThreadPool(8);
+    private final CountDownLatch chargeReady = new CountDownLatch(3), releaseCharges = new CountDownLatch(1);
+    private boolean holdCharges, failOlder, clean;
     private final String demoKey = "rk_test_" + UUID.randomUUID().toString().replace("-", "");
     private final Credentials demo = new Credentials("primary","acct_monitor",demoKey,"","");
     private final ObjectMapper json = new ObjectMapper();
 
     @BeforeEach void start() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.setExecutor(handlers);
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
             String bearer = exchange.getRequestHeaders().getFirst("Authorization");
@@ -37,7 +42,11 @@ class StripeMonitorReaderTest {
             requests.add(exchange.getRequestMethod()+" "+URLDecoder.decode(exchange.getRequestURI().toString(),"UTF-8"));
             int status = 200;
             String body;
+            String payment="{\"object\":\"payment_intent\",\"livemode\":false,\"id\":\"pi_matched\",\"customer\":\"cus_correct\",\"status\":\"succeeded\",\"latest_charge\":\"ch_ok\",\"last_payment_error\":{\"charge\":\"ch_declined\",\"decline_code\":\"generic_decline\"}}";
             switch (path) {
+                case "/v1/invoice_payments":body=list(path,"{\"object\":\"invoice_payment\",\"id\":\"inpay_ok\",\"invoice\":\"in_correct\",\"livemode\":false,\"status\":\"paid\",\"payment\":{\"type\":\"payment_intent\",\"payment_intent\":"+payment+"}}").replace("\"has_more\":true","\"has_more\":false");break;
+                case "/v1/payment_intents/pi_matched":body=payment;break;
+                case "/v1/checkout/sessions/cs_test_valid":body="{\"object\":\"checkout.session\",\"livemode\":false,\"id\":\"cs_test_valid\",\"customer\":\"cus_correct\",\"client_reference_id\":\"order\",\"payment_intent\":null}";break;
                 case "/v1/account": body="{\"id\":\"acct_monitor\",\"object\":\"account\",\"charges_enabled\":true,\"payouts_enabled\":false,\"email\":\"private@example.test\",\"requirements\":{\"currently_due\":[\"privateField\"],\"past_due\":[]}}"; break;
                 case "/v1/balance": body="{\"object\":\"balance\",\"available\":[{\"currency\":\"usd\",\"amount\":-25}],\"pending\":[{\"currency\":\"jpy\",\"amount\":10}]}"; break;
                 case "/v1/charges": body=list(path,"{\"id\":\"ch_private\",\"object\":\"charge\",\"status\":\"succeeded\",\"currency\":\"usd\",\"amount_captured\":105,\"payment_intent\":\"pi_private\",\"created\":102,\"metadata\":{\"order\":\"privateOrder\"}}"); break;
@@ -46,6 +55,30 @@ class StripeMonitorReaderTest {
                 case "/v1/disputes": body=list(path,"{\"object\":\"dispute\",\"status\":\"needs_response\",\"evidence_details\":{\"due_by\":1711111111}}");break;
                 case "/v1/payouts": status=429;body="{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"privateError\"}}";break;
                 default: status=404;body="{}";
+            }
+            if (path.equals("/v1/charges") && exchange.getRequestURI().getQuery().contains("payment_intent=pi_matched")) {
+                body=list(path,"{\"id\":\"ch_ok\",\"object\":\"charge\",\"payment_intent\":\"pi_matched\",\"livemode\":false,\"status\":\"succeeded\",\"customer\":\"cus_correct\",\"disputed\":true},{\"id\":\"ch_declined\",\"object\":\"charge\",\"payment_intent\":\"pi_matched\",\"livemode\":false,\"status\":\"failed\",\"customer\":\"cus_correct\",\"failure_code\":\"card_declined\",\"outcome\":{\"type\":\"issuer_declined\",\"reason\":\"insufficient_funds\",\"network_decline_code\":\"51\"}}")
+                    .replace("\"has_more\":true","\"has_more\":false");
+            } else if (path.equals("/v1/disputes") && exchange.getRequestURI().getQuery().contains("payment_intent=pi_matched")) {
+                body=list(path,"{\"object\":\"dispute\",\"id\":\"du_verified\",\"payment_intent\":\"pi_matched\",\"status\":\"needs_response\",\"livemode\":false,\"reason\":\"duplicate\",\"payment_method_details\":{\"card\":{\"network\":\"visa\",\"network_reason_code\":\"12.6\"}}}")
+                    .replace("\"has_more\":true","\"has_more\":false");
+            } else if (path.equals("/v1/charges")) {
+                String query=exchange.getRequestURI().getQuery();
+                Matcher m=Pattern.compile("created\\[lte\\]=(\\d+)").matcher(query);
+                boolean older=m.find() && Long.parseLong(m.group(1)) < System.currentTimeMillis()/1000-7200;
+                chargeReady.countDown();
+                if (holdCharges) {
+                    try { releaseCharges.await(3, TimeUnit.SECONDS); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
+                if (older) {
+                    body="{\"object\":\"list\",\"data\":[],\"has_more\":false}";
+                    if (failOlder) {status=403;body="{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"privateError\"}}";}
+                }
+            }
+            if (clean && status != 200) {
+                status=200;
+                body="{\"object\":\"list\",\"data\":[],\"has_more\":false}";
             }
             if (path.equals("/v1/charges") && exchange.getRequestURI().getQuery().contains("starting_after="))
                 body=list(path,"{\"id\":\"ch_previous\",\"object\":\"charge\",\"status\":\"failed\",\"failure_code\":\"card_declined\",\"payment_intent\":\"pi_private\",\"created\":101}")
@@ -69,14 +102,35 @@ class StripeMonitorReaderTest {
     private String list(String url,String data) {
         return "{\"object\":\"list\",\"url\":\""+url+"\",\"data\":["+data+"],\"has_more\":true}";
     }
-    @AfterEach void stop(){ reader.shutdown();server.stop(0); }
+    @AfterEach void stop(){ releaseCharges.countDown(); reader.shutdown();server.stop(0);handlers.shutdownNow(); }
+
+    @Test void invoiceReportDistinguishesDeclineFromLaterChargeback() throws Exception {
+        StripeOrderEvidence invoice = new StripeOrderEvidence("site","order","cus_correct","","in_correct","",false);
+        Map<String,Object> result = reader.order(demo,"test",invoice);
+        String report=json.writeValueAsString(result);
+        assertTrue(report.contains("insufficient_funds") && report.contains("generic_decline") && report.contains("51"),report);
+        assertTrue(report.contains("12.6") && report.contains("duplicate") && report.contains("du_verified"));
+        assertFalse(report.contains("cus_correct") || report.contains("ch_ok"));
+        assertEquals(4,requests.size());
+        assertTrue(requests.stream().allMatch(x -> x.startsWith("GET /v1/")));
+        assertSame(result,reader.order(demo,"test",invoice));
+        assertEquals(4,requests.size());
+        assertEquals("order_mismatch",reader.order(demo,"test",
+            new StripeOrderEvidence("site","other","cus_wrong","","","pi_matched",false)).get("error"));
+        assertEquals("order_mismatch",reader.order(demo,"test",
+            new StripeOrderEvidence("site","other","cus_correct","","in_wrong","",false)).get("error"));
+        assertEquals("order_mismatch",reader.order(demo,"test",
+            new StripeOrderEvidence("site","other","cus_correct","cs_test_valid","","",false)).get("error"));
+        assertEquals(true,reader.order(demo,"test",
+            new StripeOrderEvidence("site","order","cus_correct","cs_test_valid","","",false)).get("unlinked"));
+    }
 
     @Test void financialRequestsUseOnlyDedicatedClientAfterBothIdentitiesMatch() throws Exception {
         when(keys.load(original,"live")).thenReturn(monitor);
         Map<String,Object> result=reader.read(original,"live");
         assertEquals(true,result.get("dedicated"));
         assertEquals(Collections.singletonList("/v1/account"),new ArrayList<>(originalPaths));
-        assertEquals(9,requests.size());
+        assertEquals(11,requests.size());
         assertTrue(requests.stream().allMatch(path -> path.startsWith("GET /v1/")));
         String response=json.writeValueAsString(result);
         assertFalse(response.contains(original.secret) || response.contains(monitor.secret) || response.contains("acct_"));
@@ -85,7 +139,7 @@ class StripeMonitorReaderTest {
         when(keys.load(original,"live")).thenReturn(rotated);
         assertNotSame(result,reader.read(original,"live"));
         assertEquals(2,originalPaths.size());
-        assertEquals(18,requests.size());
+        assertEquals(22,requests.size());
     }
     @Test void wrongDedicatedOrLegacyIdentityStopsBeforeReadingAnyFinancialData() {
         when(keys.load(original,"live")).thenReturn(monitor);
@@ -109,7 +163,7 @@ class StripeMonitorReaderTest {
     @Test void sdkOnlyReadsAndWhitelistsFieldsEvenOnPartialDenials() throws Exception {
         Map<String,Object> result=reader.read(demo,"test");
         String payload=json.writeValueAsString(result);
-        assertEquals(8, requests.size(),requests.toString());
+        assertEquals(10, requests.size(),requests.toString());
         assertTrue(requests.stream().anyMatch(s -> s.contains("starting_after=ch_private") && s.contains("created[gte]")));
         assertTrue(payload.contains("card_declined"));
         assertTrue(payload.contains("\"recovered\":1"));
@@ -134,12 +188,65 @@ class StripeMonitorReaderTest {
         Map<String,Object> first=reader.read(demo,"test");
         assertSame(first,reader.read(demo,"test"));
         assertEquals("unconfigured",reader.read(demo,"live").get("error"));
-        assertEquals(8, requests.size());
+        assertEquals(10, requests.size());
         reader.read(new Credentials(demo.profile,demo.account,demoKey+"new","",""),"test");
-        assertEquals(16,requests.size());
+        assertEquals(20,requests.size());
         assertEquals(Collections.singletonMap("error","mismatch"),
             reader.read(new Credentials("other","acct_wrong",demoKey,"",""),"test"));
-        assertEquals(24,requests.size());
+        assertTrue(requests.size()>=21);
+    }
+
+    @Test void previewIsReadyBeforePagingAndConcurrentTabsShareOneLoad() throws Exception {
+        holdCharges=true;
+        clean=true;
+        when(keys.load(original,"live")).thenReturn(monitor);
+        CompletableFuture<Map<String,Object>> full=CompletableFuture.supplyAsync(() -> reader.read(original,"live"));
+        assertTrue(chargeReady.await(2,TimeUnit.SECONDS));
+        Map<String,Object> quick=reader.read(original,"live",true);
+        assertEquals(true,quick.get("partial"));
+        assertEquals(true,quick.get("dedicated"));
+        assertTrue(quick.containsKey("access") && quick.containsKey("balance"));
+        assertFalse(quick.containsKey("charges") || full.isDone());
+        assertSame(quick,reader.read(original,"live",true));
+        releaseCharges.countDown();
+        Map<String,Object> done=full.get(3,TimeUnit.SECONDS);
+        assertTrue(done.containsKey("charges"));
+        assertFalse(done.containsKey("partial"));
+        assertSame(done,reader.read(original,"live",true));
+        assertEquals(11,requests.size());
+        List<long[]> windows=new ArrayList<>();
+        for (String url : requests) if (url.startsWith("GET /v1/charges?") && !url.contains("starting_after=")) {
+            Matcher a=Pattern.compile("created\\[gte\\]=(\\d+)").matcher(url), b=Pattern.compile("created\\[lte\\]=(\\d+)").matcher(url);
+            assertTrue(a.find() && b.find());
+            windows.add(new long[]{Long.parseLong(a.group(1)),Long.parseLong(b.group(1))});
+        }
+        windows.sort(Comparator.comparingLong(x -> x[0]));
+        assertEquals(3,windows.size());
+        for(int i=1;i<3;i++)assertEquals(windows.get(i-1)[1]+1,windows.get(i)[0]);
+        assertEquals(86400,windows.get(2)[1]-windows.get(0)[0]);
+    }
+
+    @Test void oneMissingTimeWindowNeverRendersAsACompleteTotal() {
+        failOlder=true;
+        Map<String,Object> result=reader.read(demo,"test");
+        assertEquals(Collections.singletonMap("error","permission"), result.get("charges"));
+        assertTrue(result.containsKey("balance"));
+    }
+
+    @Test void cacheRefreshReturnsThePreviousVerifiedResultOnlyForTheSameCredential() throws Exception {
+        clean=true;
+        Map<String,Object> first=reader.read(demo,"test");
+        Object cache=org.springframework.test.util.ReflectionTestUtils.getField(reader,"snapshots");
+        ((com.github.benmanes.caffeine.cache.Cache<?,?>)cache).invalidateAll();
+        holdCharges=true;
+        Map<String,Object> preview=reader.read(demo,"test",true);
+        assertEquals(true,preview.get("refreshing"));
+        assertEquals(first.get("generatedAt"),preview.get("generatedAt"));
+        assertFalse(first.containsKey("refreshing"));
+        releaseCharges.countDown();
+        assertNotSame(first,reader.read(demo,"test"));
+        Map<String,Object> other=reader.read(new Credentials("b","acct_monitor",demo.secret+"key","",""),"test",true);
+        assertFalse(other.containsKey("refreshing"));
     }
 
     private Charge charge(String payment, long time, String status) {

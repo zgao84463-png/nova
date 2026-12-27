@@ -4,8 +4,9 @@ import {ref, watch, computed} from 'vue'
 import { X, Download, ArrowUpRight, Search, ReceiptText } from '@lucide/vue'
 import AdminPagination from './AdminPagination.vue'
 import AdminCopy from './AdminCopy.vue'
+import StripeOrderDiagnosis from './StripeOrderDiagnosis.vue'
 import {adminDate} from './admin-time.js'
-const props=defineProps({details:{type:Object,required:true},busy:Boolean,allowExport:Boolean,paid:Boolean,error:String})
+const props=defineProps({details:{type:Object,required:true},busy:Boolean,allowExport:Boolean,paid:Boolean,error:String,diagnosticsApi:Function})
 const status=defineModel('status',{type:String,default:''})
 const orderId=defineModel('orderId',{type:String,default:''})
 const emit=defineEmits(['load','export','close'])
@@ -74,6 +75,7 @@ watch(rows,()=>{expanded.value='';if(scroller.value)scroller.value.scrollTo?.(0,
     </dialog>
   </Teleport>
   <StudioDialog v-if="expandedRow" title="订单归因详情" size="wide" :subtitle="expandedRow.id" @close="expanded=''">
+    <StripeOrderDiagnosis v-if="diagnosticsApi" :api="diagnosticsApi" :order-id="expandedRow.id" :mode="expandedRow.mode" />
     <dl class="studio-pairs">
       <dt>套餐</dt><dd>{{ expandedRow.title || '—' }}</dd>
       <dt>订单金额</dt><dd>{{ amount(expandedRow) }}</dd>

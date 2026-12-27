@@ -157,7 +157,7 @@ onUnmounted(()=>{++generation;++listVersion})
         <tr v-if="!orders.items.length"><td colspan="8" class="orders-empty">{{ busy||listBusy?'正在查询订单…':'没有匹配的订单，请调整日期或筛选条件。' }}</td></tr>
       </tbody></table></div><AdminPagination :page="orders.page" :size="orders.size" :total="orders.total" :busy="busy||listBusy" @update:page="loadOrders($event)" @update:size="loadOrders(1,$event)" />
       </StudioTableFocus>
-      <AdminOrderDetail v-if="selected" :order="selected" @close="selected=null" />
+      <AdminOrderDetail v-if="selected" :order="selected" :diagnostics-api="api" @close="selected=null" />
     </section>
     <details class="orders-definitions"><summary>统计口径说明</summary><p>金额以订单快照和服务器已确认支付为准，按支付时间统计；创建订单及成功率按所选区间创建的同批订单计算，因此成功订单数可能与成功率分子不同。游客首次进入结账时计为注册，仅浏览不计入。账户合并后按最早的注册时间统计，同一账户只计一人。首日指用户注册当天下单，首日成功数和金额按区间内支付统计。订阅续购指同一账户已有更早的已支付时间订阅，不代表自动续费。所有金额按单一币种汇总，不做汇率换算。默认包含测试订单，测试部分不能作为实际到账收入；本次测试金额 {{ money(summary.mockRevenueMinor) }}，正式订单金额 {{ money(summary.liveRevenueMinor) }}。今日 / 昨日固定按统计时区，不随顶部区间移动；新增用户和全站累计按对应标注统计。投手按归因链接当前配置显示，历史删除链接保留归因，无法关联账户的历史订单仍保留。详情及 CSV 只包含当前页数据。</p></details>
     <AdminPaymentFailures :api="api" />

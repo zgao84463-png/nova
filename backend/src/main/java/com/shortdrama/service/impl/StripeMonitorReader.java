@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Function;
+import java.util.function.BiFunction;
 import javax.annotation.PreDestroy;
 import org.springframework.stereotype.Component;
 
@@ -26,10 +27,21 @@ public class StripeMonitorReader {
     private final StripeMonitorKey monitorKey;
     private final Cache<String,Boolean> verifiedAccounts = Caffeine.newBuilder()
         .maximumSize(8).expireAfterWrite(10, TimeUnit.MINUTES).build();
-    private final Cache<String,Map<String,Object>> snapshots = Caffeine.newBuilder()
+    private final Cache<String,Load> snapshots = Caffeine.newBuilder()
         .maximumSize(32).expireAfterWrite(60, TimeUnit.SECONDS).build();
-    private final ExecutorService workers = new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,
-        new ArrayBlockingQueue<>(16), task -> {
+    private final Cache<String,Map<String,Object>> recent = Caffeine.newBuilder()
+        .maximumSize(32).expireAfterWrite(5, TimeUnit.MINUTES).build();
+    private final Cache<String,Map<String,Object>> orderReports = Caffeine.newBuilder()
+        .maximumSize(128).expireAfterWrite(60, TimeUnit.SECONDS).build();
+    // Coordinators may wait for SDK requests; never put both jobs on the same bounded pool.
+    private final ExecutorService coordinators = new ThreadPoolExecutor(2,2,0,TimeUnit.SECONDS,
+        new SynchronousQueue<>(), task -> {
+            Thread thread = new Thread(task, "stripe-monitor-coordinator");
+            thread.setDaemon(true);
+            return thread;
+        });
+    private final ExecutorService workers = new ThreadPoolExecutor(6,6,0,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(20), task -> {
             Thread thread = new Thread(task, "stripe-monitor-read");
             thread.setDaemon(true);
             return thread;
@@ -37,9 +49,23 @@ public class StripeMonitorReader {
 
     public StripeMonitorReader(StripeMonitorKey monitorKey) { this.monitorKey = monitorKey; }
 
-    @PreDestroy public void shutdown() { workers.shutdownNow(); }
+    @PreDestroy public void shutdown() { coordinators.shutdownNow(); workers.shutdownNow(); }
+
+    private static final class Load {
+        final CompletableFuture<Map<String,Object>> preview = new CompletableFuture<>();
+        final CompletableFuture<Map<String,Object>> complete = new CompletableFuture<>();
+
+        void finish(Map<String,Object> result) {
+            complete.complete(result);
+            preview.complete(result);
+        }
+    }
 
     Map<String,Object> read(Credentials credentials, String env) {
+        return read(credentials, env, false);
+    }
+
+    Map<String,Object> read(Credentials credentials, String env, boolean preview) {
         if (credentials.secret == null || !credentials.secret.matches("[sr]k_" + env + "_[a-zA-Z0-9]{20,}"))
             return fields("error", "unconfigured");
         Credentials dedicated;
@@ -49,14 +75,81 @@ public class StripeMonitorReader {
             return fields("error", "monitor_credential");
         }
         // Both key rotations and account switches invalidate cached identity and financial data.
-        String key = env + "/" + credentials.profile + "/" + credentials.account + "/" + fingerprint(credentials.secret);
-        if (dedicated == null)
-            return snapshots.get(key, ignored -> snapshot(client(credentials.secret), credentials.account, null));
-        String binding = key + "/" + dedicated.account + "/" + fingerprint(dedicated.secret);
-        return snapshots.get(binding, ignored -> dedicatedSnapshot(binding, credentials, dedicated));
+        String binding = scope(credentials, env, dedicated);
+        try {
+            Load load = snapshots.get(binding, ignored -> start(binding, credentials, dedicated));
+            if (load.complete.isDone() || !preview) return load.complete.get(18, TimeUnit.SECONDS);
+            Map<String,Object> previous = recent.getIfPresent(binding);
+            if (previous != null && (dedicated == null || verifiedAccounts.getIfPresent(binding) != null)) {
+                Map<String,Object> cached = new LinkedHashMap<>(previous);
+                cached.put("refreshing", true);
+                return cached;
+            }
+            Map<String,Object> early = load.preview.get(18, TimeUnit.SECONDS);
+            return load.complete.getNow(early);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return fields("error", "interrupted");
+        } catch (TimeoutException ex) {
+            return fields("error", "timeout");
+        } catch (ExecutionException | RejectedExecutionException ex) {
+            return fields("error", "busy");
+        }
     }
 
-    private Map<String,Object> dedicatedSnapshot(String binding, Credentials original, Credentials dedicated) {
+    private Load start(String binding, Credentials original, Credentials dedicated) {
+        Load load = new Load();
+        coordinators.execute(() -> {
+            try {
+                Map<String,Object> result = authorized(binding, original, dedicated, (client, verified) ->
+                    snapshot(client, dedicated == null ? original.account : dedicated.account, verified, load, dedicated != null));
+                if (!result.containsKey("error") && result.values().stream().noneMatch(
+                    v -> v instanceof Map && ((Map<?,?>)v).containsKey("error"))) recent.put(binding, result);
+                else recent.invalidate(binding);
+                load.finish(result);
+            } catch (RuntimeException ex) {
+                recent.invalidate(binding);
+                load.finish(fields("error", "unavailable"));
+            }
+        });
+        return load;
+    }
+
+    private static String scope(Credentials credentials, String env, Credentials dedicated) {
+        String key = env + "/" + credentials.profile + "/" + credentials.account + "/" + fingerprint(credentials.secret);
+        return dedicated == null ? key : key + "/" + dedicated.account + "/" + fingerprint(dedicated.secret);
+    }
+
+    Map<String,Object> order(Credentials original, String env, StripeOrderEvidence reference) {
+        if (original.secret == null || !original.secret.matches("[sr]k_" + env + "_[a-zA-Z0-9]{20,}"))
+            return fields("error", "unconfigured");
+        Credentials dedicated;
+        try {
+            dedicated = monitorKey.load(original, env);
+        } catch (IllegalStateException ex) {
+            return fields("error", "monitor_credential");
+        }
+        String binding = scope(original, env, dedicated);
+        return orderReports.get(binding + "/" + fingerprint(reference.scope()), ignored ->
+            authorized(binding, original, dedicated, (client, verified) -> {
+                try {
+                    if (dedicated == null && original.account != null && original.account.startsWith("acct_")
+                        && !original.account.equals(client.v1().accounts().retrieveCurrent().getId()))
+                        return fields("error", "mismatch");
+                    return reference.read(client);
+                } catch (StripeException ex) {
+                    return fields("error", problem(ex));
+                } catch (IllegalArgumentException ex) {
+                    return fields("error", "order_mismatch");
+                } catch (RuntimeException ex) {
+                    return fields("error", "unavailable");
+                }
+            }));
+    }
+
+    private Map<String,Object> authorized(String binding, Credentials original, Credentials dedicated,
+                                         BiFunction<StripeClient,Account,Map<String,Object>> request) {
+        if (dedicated == null) return request.apply(client(original.secret), null);
         // The legacy profile stores a placeholder, not a Stripe account ID. Check /v1/account
         // with both clients before requesting any financial resources. Never merge two snapshots.
         StripeClient monitor = client(dedicated.secret);
@@ -79,9 +172,7 @@ public class StripeMonitorReader {
                 return fields("error", "monitor_identity");
             }
         }
-        Map<String,Object> result = snapshot(monitor, dedicated.account, verified);
-        if (!result.containsKey("error")) result.put("dedicated", true);
-        return result;
+        return request.apply(monitor, verified);
     }
 
     StripeClient client(String key) {
@@ -98,13 +189,17 @@ public class StripeMonitorReader {
         }
     }
 
-    private Map<String,Object> snapshot(StripeClient client, String accountId, Account verified) {
+    private Map<String,Object> snapshot(StripeClient client, String accountId, Account verified, Load load, boolean dedicated) {
         Instant now = Instant.now();
         long since = now.getEpochSecond() - 86400L;
         Map<String,Callable<Map<String,Object>>> calls = new LinkedHashMap<>();
         calls.put("access", () -> access(verified == null ? client.v1().accounts().retrieveCurrent() : verified, accountId));
         calls.put("balance", () -> balance(client.v1().balance().retrieve()));
-        calls.put("charges", () -> charges(client, since, now.getEpochSecond()));
+        // Inclusive, non-overlapping seconds. Each list retains Stripe's newest-first cursor order.
+        long end = now.getEpochSecond();
+        calls.put("charges0", () -> chargeWindow(client, end - 28799, end));
+        calls.put("charges1", () -> chargeWindow(client, end - 57599, end - 28800));
+        calls.put("charges2", () -> chargeWindow(client, since, end - 57600));
         calls.put("refunds", () -> recent(client.v1().refunds().list(RefundListParams.builder().setLimit(100L)
             .setCreated(RefundListParams.Created.builder().setGte(since).setLte(now.getEpochSecond()).build()).build()), 500,
             r -> fields("status", r.getStatus(), "amount", r.getAmount(), "currency", r.getCurrency(), "created", r.getCreated())));
@@ -112,38 +207,50 @@ public class StripeMonitorReader {
             p -> fields("status", p.getStatus(), "arrival", p.getArrivalDate(), "amount", p.getAmount(),
                 "currency", p.getCurrency(), "failure", p.getFailureCode())));
         calls.put("disputes", () -> page(client.v1().disputes().list(DisputeListParams.builder().setLimit(100L).build()),
-            d -> fields("status", d.getStatus(), "due", d.getEvidenceDetails() == null ? null : d.getEvidenceDetails().getDueBy(),
-                "amount", d.getAmount(), "currency", d.getCurrency(), "reason", d.getReason())));
+            StripeOrderEvidence::dispute));
         calls.put("events", () -> page(client.v1().events().list(EventListParams.builder().setLimit(100L)
             .setDeliverySuccess(false).setCreated(EventListParams.Created.builder().setGte(since).build()).build()),
             e -> fields("type", e.getType(), "created", e.getCreated(), "pending", e.getPendingWebhooks())));
 
         Map<String,Object> result = fields("generatedAt", now.toString());
+        if (dedicated) result.put("dedicated", true);
+        List<Future<Map<String,Object>>> futures = new ArrayList<>();
+        List<Map<String,Object>> chargeParts = new ArrayList<>();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
         try {
-            // Bound total time and concurrency across all tabs. A missing resource permission affects just that section.
-            List<Future<Map<String,Object>>> futures = workers.invokeAll(calls.values(), 12, TimeUnit.SECONDS);
+            for (Callable<Map<String,Object>> call : calls.values()) futures.add(workers.submit(call));
             int index = 0;
             for (String name : calls.keySet()) {
+                Map<String,Object> section;
                 try {
-                    Map<String,Object> section = futures.get(index++).get();
-                    if ("mismatch".equals(section.get("error"))) return fields("error","mismatch");
-                    result.put(name, section);
+                    section = futures.get(index++).get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
                 } catch (ExecutionException ex) {
-                    result.put(name, fields("error", problem(ex.getCause())));
-                } catch (CancellationException ex) {
-                    result.put(name, fields("error", "timeout"));
+                    section = fields("error", problem(ex.getCause()));
+                } catch (TimeoutException | CancellationException ex) {
+                    section = fields("error", "timeout");
+                }
+                if ("mismatch".equals(section.get("error"))) return fields("error","mismatch");
+                if (name.startsWith("charges")) chargeParts.add(section);
+                else result.put(name, section);
+                if ("balance".equals(name)) {
+                    Map<String,Object> early = new LinkedHashMap<>(result);
+                    early.put("partial", true);
+                    load.preview.complete(early);
                 }
             }
+            result.put("charges", combineCharges(chargeParts));
         } catch (RejectedExecutionException ex) {
             return fields("error","busy");
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             return fields("error","interrupted");
+        } finally {
+            for (Future<?> job : futures) if (!job.isDone()) job.cancel(true);
         }
         return result;
     }
 
-    private static String problem(Throwable ex) {
+    static String problem(Throwable ex) {
         if (ex instanceof StripeException) {
             Integer status = ((StripeException) ex).getStatusCode();
             if (Integer.valueOf(403).equals(status)) return "permission";
@@ -172,13 +279,50 @@ public class StripeMonitorReader {
         return fields("available", available, "pending", pending);
     }
 
-    private static Map<String,Object> charges(StripeClient client, long since, long until) throws StripeException {
+    private static Map<String,Object> chargeWindow(StripeClient client, long since, long until) throws StripeException {
+        List<Attempt> items = new ArrayList<>();
+        StripeCollection<Charge> charges = client.v1().charges().list(ChargeListParams.builder().setLimit(100L)
+            .setCreated(ChargeListParams.Created.builder().setGte(since).setLte(until).build()).build());
+        for (Charge charge : charges.autoPagingIterable()) {
+            if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+            items.add(new Attempt(charge));
+            if (items.size() > 1000) break;
+        }
+        return fields("items", items);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String,Object> combineCharges(List<Map<String,Object>> parts) {
         AttemptSummary attempts = new AttemptSummary();
-        Map<String,Object> result = recent(client.v1().charges().list(ChargeListParams.builder().setLimit(100L)
-            .setCreated(ChargeListParams.Created.builder().setGte(since).setLte(until).build()).build()), 1000, attempts::observe);
-        result.put("attempts", attempts.totals());
-        result.put("reasons", attempts.reasons);
-        return result;
+        List<Map<String,Object>> rows = new ArrayList<>();
+        boolean more = false;
+        // Never present an incomplete series as a successful 24-hour total.
+        for (Map<String,Object> window : parts) {
+            if (window.containsKey("error")) return window;
+            for (Attempt attempt : (List<Attempt>) window.get("items")) {
+                if (rows.size() == 1000) { more = true; break; }
+                rows.add(attempts.observe(attempt));
+            }
+        }
+        return fields("rows", rows, "more", more, "attempts", attempts.totals(), "reasons", attempts.reasons);
+    }
+
+    private static final class Attempt {
+        final String id, status, currency, failure;
+        final Long captured;
+        final long created;
+
+        Attempt(Charge charge) {
+            id = charge.getPaymentIntent();
+            status = charge.getStatus();
+            currency = charge.getCurrency();
+            captured = charge.getAmountCaptured();
+            created = Objects.requireNonNull(charge.getCreated());
+            Charge.Outcome outcome = charge.getOutcome();
+            String code = StripeFailureReasons.token(outcome == null ? null : outcome.getReason());
+            if (code.isEmpty()) code = StripeFailureReasons.token(charge.getFailureCode());
+            failure = "failed".equals(status) ? (code.isEmpty() ? "unknown" : code) : null;
+        }
     }
 
     // Only keep identifiers during this projection. Neither the DTO nor the 60-second cache
@@ -190,27 +334,27 @@ public class StripeMonitorReader {
         private int linkedFailures, unlinkedFailures;
 
         Map<String,Object> observe(Charge charge) {
-            String id = charge.getPaymentIntent();
+            return observe(new Attempt(charge));
+        }
+
+        private Map<String,Object> observe(Attempt attempt) {
+            String id = attempt.id;
             boolean linked = id != null && id.matches("pi_[a-zA-Z0-9]+");
-            long created = Objects.requireNonNull(charge.getCreated());
-            String failure = null;
-            if ("failed".equals(charge.getStatus())) {
+            long created = attempt.created;
+            String failure = attempt.failure;
+            if ("failed".equals(attempt.status)) {
                 if (linked) {
                     linkedFailures++;
                     firstFailure.merge(id, created, Math::min);
                 } else {
                     unlinkedFailures++;
                 }
-                Charge.Outcome outcome = charge.getOutcome();
-                failure = StripeFailureReasons.token(outcome == null ? null : outcome.getReason());
-                if (failure.isEmpty()) failure = StripeFailureReasons.token(charge.getFailureCode());
-                if (failure.isEmpty()) failure = "unknown";
                 reasons.putIfAbsent(failure, Objects.toString(PaymentFailureCodes.name(failure), PaymentFailureCodes.UNKNOWN));
-            } else if (linked && "succeeded".equals(charge.getStatus())) {
+            } else if (linked && "succeeded".equals(attempt.status)) {
                 lastSuccess.merge(id, created, Math::max);
             }
-            return fields("status", charge.getStatus(), "captured", charge.getAmountCaptured(),
-                "currency", charge.getCurrency(), "created", created, "failure", failure);
+            return fields("status", attempt.status, "captured", attempt.captured,
+                "currency", attempt.currency, "created", created, "failure", failure);
         }
 
         Map<String,Object> totals() {
@@ -241,7 +385,7 @@ public class StripeMonitorReader {
         return fields("rows", rows, "more", source.getHasMore());
     }
 
-    private static Map<String,Object> fields(Object... pairs) {
+    static Map<String,Object> fields(Object... pairs) {
         Map<String,Object> map = new LinkedHashMap<>();
         for (int i = 0; i < pairs.length; i += 2) map.put((String) pairs[i], pairs[i+1]);
         return map;
