@@ -1,8 +1,28 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accountFailures, accountReport, failureSources, filterCharges, chargeHours, chargesInHour, amounts, dailyReport, disputeReason, money, problem, rate, siteFailures, stripeLink, intentOutcomes } from '../src/stripe-monitor.js'
+import { accountFailures, accountReport, failureSources, filterCharges, chargeHours, chargesInHour, amounts, dailyReport,
+  disputeReason, money, problem, rate, siteFailures, stripeLink, intentOutcomes, receiptTiming, settlementOptions } from '../src/stripe-monitor.js'
 import { adminReadTimeout } from '../src/admin-read.js'
 import { canRetryRead, evidenceStatus, orderTimeline } from '../src/stripe-details.js'
+
+test('settlement counts cover the full group, independent of the filtered page',()=>{
+  const summary={groupsTotal:40,paid:11,unmatched:29,paidAmount:8700}
+  const options=settlementOptions(summary,true)
+  assert.deepEqual(options.map(x=>[x.id,x.count]),[['all',40],['paid',11],['unmatched',29]])
+  assert.equal(options[0].label,'全部账单')
+  assert.equal(settlementOptions(summary,false)[0].label,'全部订单')
+  assert.equal(rate(summary.paid,summary.groupsTotal),'27.5%')
+})
+
+test('local receipt timing uses UTC-7 and never assumes payment followed a failure',()=>{
+  const item={firstAt:'2024-02-29T10:00:00Z'}
+  const describe=paidAt=>receiptTiming({...item,paidAt},'2024-02-29')
+  assert.equal(describe(null),'')
+  assert.equal(describe('2024-02-29T09:59:59Z'),'早于本组首次失败')
+  assert.equal(describe(item.firstAt),'')
+  assert.equal(describe('2024-03-01T06:59:59Z'),'')
+  assert.equal(describe('2024-03-01T07:00:00Z'),'选期后入账')
+})
 
 test('only temporary Stripe read failures offer an immediate retry',()=>{
   for(const code of ['timeout','busy','unavailable','interrupted']) assert.equal(canRetryRead(code),true)

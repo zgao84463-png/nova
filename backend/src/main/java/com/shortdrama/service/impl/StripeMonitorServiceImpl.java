@@ -151,7 +151,7 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
     @Override
     @Transactional(readOnly=true)
     public Map<String,Object> initial(String from, String to, String currency, boolean stripeOnly, int page, int size) {
-        return records(from,to,currency,"initial","events",stripeOnly,page,size);
+        return records(from,to,currency,"initial","events","all",stripeOnly,page,size);
     }
 
     private static final String FAILURE_FROM = " FROM nova_payment_failure f LEFT JOIN nova_payment_order o ON o.id=f.order_id AND o.mode=? ";
@@ -162,15 +162,76 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
         "CASE WHEN f.stage='RENEWAL' THEN f.amount_minor ELSE COALESCE(f.amount_minor,o.price_minor) END AS amount," +
         "f.attempt_count AS attemptCount,f.next_retry_at AS nextRetryAt,f.source,f.code,f.decline_code,f.message";
 
+    // A renewal event usually names the original checkout. Only the separate, verified
+    // receipt for this invoice can settle the cycle. Every join below is to a unique key.
+    // Use an indexed equality as well as binary equality for case-sensitive Stripe IDs.
+    private static final String RENEWAL_RECEIPT =
+        " LEFT JOIN nova_stripe_invoice i ON i.id=f.invoice_id AND CAST(i.id AS BINARY)="+INVOICE_KEY+
+        " AND i.billing_reason IN ('subscription_cycle','subscription_update')"+
+        " LEFT JOIN nova_stripe_subscription s ON s.id=i.subscription_id AND CAST(s.id AS BINARY)=CAST(i.subscription_id AS BINARY)"+
+        " AND s.environment=f.environment AND s.order_id=o.id AND s.subject=o.subject"+
+        " AND (f.subscription_id='' OR CAST(s.id AS BINARY)=CAST(f.subscription_id AS BINARY))"+
+        " LEFT JOIN nova_stripe_checkout c ON c.order_id=s.order_id AND c.environment=f.environment"+
+        " AND c.customer_id<>'' AND CAST(c.customer_id AS BINARY)=CAST(s.customer_id AS BINARY)"+
+        " AND (COALESCE(c.subscription_id,'')='' OR CAST(c.subscription_id AS BINARY)=CAST(s.id AS BINARY))"+
+        " LEFT JOIN nova_stripe_order_account original ON original.order_id=o.id"+
+        " LEFT JOIN nova_stripe_order_account binding ON binding.order_id=i.order_id"+
+        " LEFT JOIN (SELECT o.id,o.title,o.status,o.mode,o.subject,o.currency,o.provider_ref,o.price_minor,o.created_at,o.paid_at"+
+        " FROM nova_payment_order o WHERE "+SubmittedCardPayment.SETTLED+") receipt"+
+        " ON receipt.id=i.order_id AND receipt.id<>o.id AND c.order_id IS NOT NULL"+
+        " AND receipt.mode=o.mode AND receipt.subject=o.subject AND receipt.currency=o.currency"+
+        " AND receipt.currency=COALESCE(NULLIF(f.currency,''),o.currency) AND CAST(receipt.provider_ref AS BINARY)="+INVOICE_KEY+
+        " AND (binding.profile_id IS NULL OR binding.profile_id=COALESCE(original.profile_id,"+
+        " (SELECT MIN(legacy.id) FROM nova_stripe_account_profile legacy WHERE legacy.is_legacy=TRUE"+
+        " AND legacy.environment=f.environment HAVING COUNT(*)=1),'base'))";
+
+    private static String failureGroups(boolean renewal, boolean repeated, String where) {
+        String key=renewal ? INVOICE_KEY : "CAST(o.id AS BINARY)";
+        String matched=renewal ? "receipt.id IS NOT NULL" :
+            SubmittedCardPayment.SETTLED+" AND o.currency=COALESCE(NULLIF(f.currency,''),o.currency) AND "+
+                SubmittedCardPayment.activePurchase("o");
+        String alias=renewal ? "receipt" : "o";
+        // Reject conflicting evidence within a group. One payment contributes its
+        // recorded amount just once, even when many callbacks refer to the same bill.
+        return "SELECT "+key+" AS groupKey,COUNT(*) AS eventCount,"+
+            " MIN(f.happened_at) AS firstAt,MAX(f.happened_at) AS lastAt,"+
+            " IF(MIN("+matched+"),MAX("+alias+".paid_at),NULL) AS paidAt,"+
+            " IF(MIN("+matched+"),MAX("+alias+".price_minor),NULL) AS paidAmount"+
+            FAILURE_FROM+(renewal ? RENEWAL_RECEIPT : "")+where+
+            " AND "+(renewal ? VALID_INVOICE : "o.id IS NOT NULL")+" GROUP BY "+key+
+            (repeated ? " HAVING COUNT(*)>1" : "");
+    }
+
+    private Map<String,Object> groupSummary(String groups, List<Object> args, String settlement) {
+        Map<String,Object> summary=jdbc.queryForMap(
+            "SELECT COUNT(*) AS groupsTotal,COALESCE(SUM(eventCount),0) AS eventsTotal,"+
+            " COUNT(paidAt) AS paid,COALESCE(SUM(paidAmount),0) AS paidAmount,"+
+            " COALESCE(SUM(IF(paidAt IS NULL,0,eventCount)),0) AS paidEvents FROM ("+groups+") g",args.toArray());
+        long count=((Number)summary.get("groupsTotal")).longValue(), events=((Number)summary.get("eventsTotal")).longValue();
+        long paid=((Number)summary.get("paid")).longValue(), paidEvents=((Number)summary.get("paidEvents")).longValue();
+        summary.put("unmatched",count-paid);
+        boolean onlyPaid="paid".equals(settlement), onlyUnmatched="unmatched".equals(settlement);
+        Map<String,Object> out=new LinkedHashMap<>();
+        out.put("summary",summary);
+        out.put("settlement",settlement);
+        out.put("total",onlyPaid ? paid : onlyUnmatched ? count-paid : count);
+        out.put("events",onlyPaid ? paidEvents : onlyUnmatched ? events-paidEvents : events);
+        return out;
+    }
+
     @Override
     @Transactional(readOnly=true)
-    public Map<String,Object> records(String from, String to, String currency, String stage, String view, boolean stripeOnly, int page, int size) {
+    public Map<String,Object> records(String from, String to, String currency, String stage, String view,
+                                      String settlement, boolean stripeOnly, int page, int size) {
         LocalDate[] days = range(from,to,currency);
         if (page<1 || page>100000 || !Arrays.asList(10,20,50,100).contains(size))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"分页参数无效");
         boolean grouped=!"events".equals(view);
-        if (grouped && (!"renewal".equals(stage) || !Arrays.asList("invoices","repeated").contains(view)))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"仅续费支持按账单查看");
+        boolean renewal="renewal".equals(stage), initial="initial".equals(stage);
+        if (grouped && (!(initial || renewal) || !("repeated".equals(view) || (renewal ? "invoices" : "orders").equals(view))))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"初始支付按订单合并，续费按账单合并");
+        if (!"all".equals(settlement) && (!grouped || !Arrays.asList("paid","unmatched").contains(settlement)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请在合并视图选择有效的入账状态");
         LocalDateTime low=AdminTime.utcStart(days[0]), high=AdminTime.utcStart(days[1].plusDays(1));
         String filter;
         switch (stage) {
@@ -189,12 +250,9 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
         if (browser) Collections.addAll(args,currency,low,high);
         // Group before pagination. The same subscription may have several cycles, and
         // missing or invalid invoice identifiers must never collapse into a single row.
-        String groups="SELECT "+INVOICE_KEY+" AS invoiceKey, COUNT(*) AS eventCount,"+
-            " MIN(f.happened_at) AS firstAt, MAX(f.happened_at) AS lastAt"+sql+
-            " AND "+VALID_INVOICE+" GROUP BY "+INVOICE_KEY+
-            ("repeated".equals(view) ? " HAVING COUNT(*)>1" : "");
+        String groups=grouped ? failureGroups(renewal,"repeated".equals(view),where) : null;
         Map<String,Object> out=grouped
-            ? jdbc.queryForMap("SELECT COUNT(*) AS total, COALESCE(SUM(eventCount),0) AS events FROM ("+groups+") g",args.toArray())
+            ? groupSummary(groups,args,settlement)
             : jdbc.queryForMap("SELECT COUNT(*) AS total, COUNT(DISTINCT o.id) AS orders," +
                 "COUNT(DISTINCT CASE WHEN f.stage='RENEWAL' AND "+VALID_INVOICE+" THEN "+INVOICE_KEY+" END) AS invoices"+
                 sql,args.toArray());
@@ -204,17 +262,20 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
         if (grouped) {
             // MySQL 5.7 compatible. Resolve ties on the event ID, not its insertion
             // time. Reapply the very same site/currency scope on the outer query.
-            String pageSql=groups+" ORDER BY lastAt DESC,invoiceKey ASC LIMIT ? OFFSET ?";
+            String match="paid".equals(settlement) ? " WHERE paidAt IS NOT NULL" :
+                "unmatched".equals(settlement) ? " WHERE paidAt IS NULL" : "";
+            String pageSql="SELECT * FROM ("+groups+") scoped"+match+" ORDER BY lastAt DESC,groupKey ASC LIMIT ? OFFSET ?";
             List<Object> bindings=new ArrayList<>();
             bindings.add(config.mode());
             bindings.addAll(args);
             Collections.addAll(bindings,size,(page-1)*size);
             bindings.addAll(args.subList(1,args.size()));
-            items=jdbc.queryForList(RECORD_COLUMNS+",f.invoice_id AS invoiceKey,g.eventCount,g.firstAt"+
-                FAILURE_FROM+" JOIN ("+pageSql+") g ON g.lastAt=f.happened_at AND g.invoiceKey="+INVOICE_KEY+
-                where+" ORDER BY g.lastAt DESC,g.invoiceKey ASC,f.id DESC",bindings.toArray());
+            String key=renewal ? "f.invoice_id" : "o.id";
+            items=jdbc.queryForList(RECORD_COLUMNS+","+key+" AS groupKey,g.eventCount,g.firstAt,g.paidAt,g.paidAmount"+
+                FAILURE_FROM+" JOIN ("+pageSql+") g ON g.lastAt=f.happened_at AND g.groupKey=CAST("+key+" AS BINARY)"+
+                where+" ORDER BY g.lastAt DESC,g.groupKey ASC,f.id DESC",bindings.toArray());
             Set<String> seen=new HashSet<>();
-            items.removeIf(row -> !seen.add((String)row.remove("invoiceKey")));
+            items.removeIf(row -> !seen.add((String)row.remove("groupKey")));
         } else {
             Collections.addAll(args,size,(page-1)*size);
             items=jdbc.queryForList(RECORD_COLUMNS+sql+" ORDER BY f.happened_at DESC,f.id DESC LIMIT ? OFFSET ?",args.toArray());
@@ -225,7 +286,7 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
             item.put("reason","BROWSER".equals(item.get("source")) ? PaymentFailureCodes.browserReason(code,decline,message)
                 : PaymentFailureCodes.label(code,decline));
         }
-        out.put("items",AdminTime.utcRows(items,"atTime","nextRetryAt","firstAt"));
+        out.put("items",AdminTime.utcRows(items,"atTime","nextRetryAt","firstAt","paidAt"));
         out.put("view",view);
         out.put("page",page);
         out.put("size",size);
@@ -338,13 +399,11 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
         result.put("moreLocal",history.size()>20);
         result.put("renewal",renewal);
         if (!renewal) result.put("order",orderSummary(row));
-        else if (!invoice.isEmpty()) {
-            List<Map<String,Object>> receipts=jdbc.queryForList(ORDER_SCOPE+
-                "WHERE o.mode=? AND o.provider_ref=? AND CAST(i.id AS BINARY)=? AND i.billing_reason IN ('subscription_cycle','subscription_update')",
-                env,env,env,config.mode(),invoice,invoice);
-            if (receipts.size()==1 && Objects.equals(receipts.get(0).get("profile_id"),row.get("profile_id"))
-                && customer.equals(receipts.get(0).get("customer_id")))
-                result.put("order",orderSummary(receipts.get(0)));
+        else if (invoice.matches("in_[A-Za-z0-9]+")) {
+            List<Map<String,Object>> receipts=jdbc.queryForList("SELECT receipt.*"+FAILURE_FROM+RENEWAL_RECEIPT+
+                " WHERE f.id=? AND f.order_id=? AND f.environment=? AND f.source='STRIPE' AND receipt.id IS NOT NULL",
+                config.mode(),failure,id,env);
+            if (receipts.size()==1) result.put("order",orderSummary(receipts.get(0)));
         }
         if (customer.isEmpty() || (session.isEmpty() && invoice.isEmpty() && intent.isEmpty()))
             result.put("provider",Collections.singletonMap("unlinked",true));

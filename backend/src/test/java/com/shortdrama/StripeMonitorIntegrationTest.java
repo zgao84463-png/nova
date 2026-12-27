@@ -48,6 +48,8 @@ class StripeMonitorIntegrationTest {
         operator.setAttribute("NOVA_OPERATOR_ID",123L);
         for (String route:new String[]{"account","account?preview=true","site","orders/"+id(),"initial?from=2024-02-29&to=2024-02-29&currency=USD",
             "records?from=2024-02-29&to=2024-02-29&currency=USD&stage=all",
+            "records?from=2024-02-29&to=2024-02-29&currency=USD&stage=initial&view=orders&settlement=paid",
+            "records?from=2024-02-29&to=2024-02-29&currency=USD&stage=renewal&view=invoices&settlement=unmatched",
             "records?from=2024-02-29&to=2024-02-29&currency=USD&stage=renewal&view=repeated","records/"+id()+"?profile=base"}) {
             mvc.perform(get(URL+route)).andExpect(status().isForbidden());
             mvc.perform(get(URL+route).session(operator)).andExpect(status().isForbidden());
@@ -109,6 +111,147 @@ class StripeMonitorIntegrationTest {
         mvc.perform(get(url.replace("currency=USD","currency=EUR")+"&view=invoices").session(admin()))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0))
             .andExpect(jsonPath("$.data.events").value(0)).andExpect(jsonPath("$.data.items").isEmpty());
+    }
+
+    private static final String RENEWALS=URL+"records?from=2024-02-29&to=2024-02-29&currency=USD&stage=renewal";
+    private static final String INITIAL=URL+"records?from=2024-02-29&to=2024-02-29&currency=USD&stage=initial";
+
+    private String receipt(String original, String invoice, LocalDateTime paid) {
+        String sub="sub_"+original;
+        jdbc.update("INSERT INTO nova_stripe_subscription(id,order_id,subject,customer_id,environment,status,updated_at)"+
+            " VALUES (?,?,'monitor','cus_private','test','active',?)",sub,original,start);
+        String cycle=order("stripe_test","USD","RENEWAL",start,paid);
+        jdbc.update("UPDATE nova_payment_order SET provider_ref=?,price_minor=89 WHERE id=?",invoice,cycle);
+        jdbc.update("INSERT INTO nova_stripe_invoice(id,subscription_id,order_id,billing_reason,period_end,created_at)"+
+            " VALUES (?,?,?,'subscription_update',?,?)",invoice,sub,cycle,start.plusMonths(1),start);
+        return cycle;
+    }
+
+    @Test void renewalPaymentMatchesOnlyItsOwnCycleAndCountsTheRecordedAmountOnceEvenOutsideTheFilter() throws Exception {
+        String original=order("stripe_test","USD","INITIAL",start.minusDays(1),start.minusDays(1));
+        linkCheckout(original);
+        LocalDateTime paid=start.plusDays(2);
+        String cycle=receipt(original,"in_Bill",paid);
+        renewalEvent(original,"in_Bill",start,"USD","insufficient_funds");
+        long selected=renewalEvent(original,"in_Bill",start.plusHours(1),"USD","card_declined");
+        renewalEvent(original,"in_bill",start.plusHours(2),"USD","card_declined");
+        renewalEvent(original,"in_Unpaid",start.plusHours(3),"USD","card_declined");
+        renewalEvent(original,"in_Bill",start.plusDays(1),"USD","outside");
+        jdbc.update("UPDATE nova_payment_failure SET amount_minor=150 WHERE order_id=?",original);
+        String url=RENEWALS+"&view=invoices";
+        mvc.perform(get(url+"&settlement=paid").session(admin())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.summary.groupsTotal").value(3))
+            .andExpect(jsonPath("$.data.summary.eventsTotal").value(4))
+            .andExpect(jsonPath("$.data.summary.paid").value(1))
+            .andExpect(jsonPath("$.data.summary.paidAmount").value(89))
+            .andExpect(jsonPath("$.data.summary.unmatched").value(2))
+            .andExpect(jsonPath("$.data.total").value(1)).andExpect(jsonPath("$.data.events").value(2))
+            .andExpect(jsonPath("$.data.items[0].atTime").value(AdminTime.isoUtc(start.plusHours(1))))
+            .andExpect(jsonPath("$.data.items[0].amount").value(150))
+            .andExpect(jsonPath("$.data.items[0].paidAmount").value(89))
+            .andExpect(jsonPath("$.data.items[0].paidAt").value(AdminTime.isoUtc(paid)))
+            .andExpect(jsonPath("$.data.items[0].failureId").value(selected))
+            .andExpect(content().string(not(containsString("private"))))
+            .andExpect(content().string(not(containsString("in_Bill"))))
+            .andExpect(content().string(not(containsString(cycle))));
+        mvc.perform(get(url+"&settlement=unmatched").session(admin()))
+            .andExpect(jsonPath("$.data.total").value(2)).andExpect(jsonPath("$.data.events").value(2))
+            .andExpect(jsonPath("$.data.items[0].paidAt").doesNotExist())
+            .andExpect(jsonPath("$.data.items[1].paidAmount").doesNotExist());
+        mvc.perform(get(RENEWALS+"&view=repeated&settlement=unmatched").session(admin()))
+            .andExpect(jsonPath("$.data.summary.groupsTotal").value(1))
+            .andExpect(jsonPath("$.data.summary.paid").value(1))
+            .andExpect(jsonPath("$.data.total").value(0)).andExpect(jsonPath("$.data.items").isEmpty());
+        mvc.perform(get(URL+"orders/"+original+"?failure="+selected).session(admin()))
+            .andExpect(jsonPath("$.data.order.id").value(cycle))
+            .andExpect(jsonPath("$.data.order.amount").value(89))
+            .andExpect(jsonPath("$.data.order.paidAt").value(AdminTime.isoUtc(paid)));
+    }
+
+    @Test void rejectConflictingOrIncompleteRenewalReceiptsInBothSummaryAndSelectedFailure() throws Exception {
+        String original=order("stripe_test","USD","INITIAL",start,start);
+        linkCheckout(original);
+        String cycle=receipt(original,"in_Exact",start.plusHours(1));
+        long event=renewalEvent(original,"in_Exact",start,"USD","card_declined");
+        String url=RENEWALS+"&view=invoices&settlement=paid";
+        mvc.perform(get(url).session(admin())).andExpect(jsonPath("$.data.total").value(1));
+        for(String change : new String[]{"status='FAILED'","paid_at=NULL","paid_at=UTC_TIMESTAMP()+INTERVAL 1 DAY",
+            "price_minor=0","mode='stripe'","currency='JPY'","subject='other'","provider_ref='in_exact'"}) {
+            jdbc.update("UPDATE nova_payment_order SET "+change+" WHERE id=?",cycle);
+            mvc.perform(get(url).session(admin())).andExpect(jsonPath("$.data.total").value(0))
+                .andExpect(jsonPath("$.data.summary.unmatched").value(1));
+            jdbc.update("UPDATE nova_payment_order SET status='PAID',paid_at=?,price_minor=89,mode='stripe_test',"+
+                "currency='USD',subject='monitor',provider_ref='in_Exact' WHERE id=?",start.plusHours(1),cycle);
+        }
+        jdbc.update("UPDATE nova_stripe_invoice SET billing_reason='subscription_create' WHERE order_id=?",cycle);
+        mvc.perform(get(url).session(admin())).andExpect(jsonPath("$.data.total").value(0));
+        jdbc.update("UPDATE nova_stripe_invoice SET billing_reason='subscription_cycle' WHERE order_id=?",cycle);
+        jdbc.update("UPDATE nova_payment_failure SET subscription_id='sub_wrong' WHERE id=?",event);
+        mvc.perform(get(url).session(admin())).andExpect(jsonPath("$.data.total").value(0));
+        jdbc.update("UPDATE nova_payment_failure SET subscription_id=? WHERE id=?","sub_"+original,event);
+        jdbc.update("UPDATE nova_stripe_subscription SET environment='live' WHERE order_id=?",original);
+        mvc.perform(get(url).session(admin())).andExpect(jsonPath("$.data.total").value(0));
+        jdbc.update("UPDATE nova_stripe_subscription SET environment='test',customer_id='cus_Private' WHERE order_id=?",original);
+        mvc.perform(get(url).session(admin())).andExpect(jsonPath("$.data.total").value(0));
+        jdbc.update("UPDATE nova_stripe_subscription SET customer_id='cus_private' WHERE order_id=?",original);
+        mvc.perform(get(url).session(admin())).andExpect(jsonPath("$.data.total").value(1));
+        jdbc.update("INSERT INTO nova_stripe_order_account(order_id,profile_id) VALUES (?,?)",cycle,id());
+        mvc.perform(get(url).session(admin())).andExpect(jsonPath("$.data.total").value(0));
+        mvc.perform(get(URL+"orders/"+original+"?failure="+event).session(admin()))
+            .andExpect(jsonPath("$.data.order").doesNotExist());
+    }
+
+    @Test void groupedInitialOrdersRetainBrowserRulesAndUseTheLatestTiedEvent() throws Exception {
+        String paid=order("stripe_test","USD","INITIAL",start,start.plusDays(1));
+        String pending=order("stripe_test","USD","INITIAL",start,null);
+        linkCheckout(paid);
+        linkCheckout(pending);
+        browser(paid,"paymentFailed");
+        browser(paid,"incomplete_number");
+        browser(paid,"card_declined");
+        browser(pending,"paymentFailed");
+        failure(pending,"test","insufficient_funds");
+        Long latest=jdbc.queryForObject("SELECT MAX(id) FROM nova_payment_failure WHERE order_id=?",Long.class,paid);
+        String url=INITIAL+"&view=orders";
+        mvc.perform(get(url+"&settlement=paid").session(admin())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.summary.groupsTotal").value(2))
+            .andExpect(jsonPath("$.data.summary.eventsTotal").value(3))
+            .andExpect(jsonPath("$.data.summary.paidAmount").value(123))
+            .andExpect(jsonPath("$.data.summary.unmatched").value(1))
+            .andExpect(jsonPath("$.data.total").value(1)).andExpect(jsonPath("$.data.events").value(2))
+            .andExpect(jsonPath("$.data.items[0].orderId").value(paid))
+            .andExpect(jsonPath("$.data.items[0].failureId").value(latest))
+            .andExpect(jsonPath("$.data.items[0].source").value("BROWSER"))
+            .andExpect(jsonPath("$.data.items[0].eventCount").value(2))
+            .andExpect(content().string(not(containsString("private"))));
+        mvc.perform(get(url+"&settlement=unmatched").session(admin()))
+            .andExpect(jsonPath("$.data.items[0].orderId").value(pending))
+            .andExpect(jsonPath("$.data.items[0].source").value("STRIPE"))
+            .andExpect(jsonPath("$.data.items[0].eventCount").value(1))
+            .andExpect(jsonPath("$.data.items[0].paidAt").doesNotExist());
+        mvc.perform(get(INITIAL+"&view=repeated").session(admin())).andExpect(jsonPath("$.data.total").value(1));
+        mvc.perform(get(url+"&stripeOnly=true").session(admin())).andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.summary.paid").value(0));
+        for (String invalid:new String[]{INITIAL+"&settlement=paid",url+"&settlement=bad",RENEWALS+"&view=orders",
+            INITIAL+"&view=invoices",INITIAL.replace("initial","other")+"&view=repeated"})
+            mvc.perform(get(invalid).session(admin())).andExpect(status().isBadRequest());
+    }
+
+    @Test void settlementFilterRunsBeforePaginationAndKeepsSummaryAcrossPages() throws Exception {
+        for(int i=0;i<24;i++) {
+            String oid=order("stripe_test","USD","INITIAL",start,i%2==0 ? start.plusDays(1) : null);
+            failure(oid,"test","insufficient_funds");
+            if (i%2==0) failure(oid,"test","card_declined");
+        }
+        String url=INITIAL+"&view=orders&size=10&page=7&settlement=";
+        for (String state:new String[]{"paid","unmatched"}) {
+            mvc.perform(get(url+state).session(admin())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.page").value(2)).andExpect(jsonPath("$.data.total").value(12))
+                .andExpect(jsonPath("$.data.items.length()").value(2))
+                .andExpect(jsonPath("$.data.events").value(state.equals("paid") ? 24 : 12))
+                .andExpect(jsonPath("$.data.summary.paidAmount").value(12*123))
+                .andExpect(jsonPath("$.data.summary.groupsTotal").value(24));
+        }
     }
 
     @Test void renewalDetailsNeverShowOriginalPaidOrderAsSettlementForAnUnpaidCycle() throws Exception {

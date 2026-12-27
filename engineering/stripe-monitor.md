@@ -29,6 +29,19 @@
 - 本站报表按 UTC−7 跨日刷新时，日期随新报表一同更新，失败时沿用旧报表日期。已打开的站内明细保留打开时的范围，翻页失败后点「重试」继续读取所请求的页码和每页条数。
 - 复用现有 [Stripe Java SDK](https://github.com/stripe/stripe-java)、[Chart.js 堆叠柱形图](https://github.com/chartjs/Chart.js/blob/master/docs/charts/bar.md) 和[交互模式](https://github.com/chartjs/Chart.js/blob/master/docs/configuration/interactions.md)、[vue-chartjs](https://github.com/apertureless/vue-chartjs) 和本站分页组件。仅分析已经读取的扣款和本地账单事件。分段并发使用原线程池，任一时段未完成不显示完整统计。查询不会创建扣款、更新订阅或改动重试策略。
 
+## 本站失败记录与入账
+
+在「本站交易」选择日期和币种，打开「初始支付」或「续费」的逐单详情。默认逐条展示失败记录。初始支付可按订单合并，沿用回调优先、排除表单校验和「仅看回调」的口径。续费按当期发票合并，同一订阅的不同账期分开计算。两个阶段均可选择「仅多次失败」，只看选期内至少有两条失败记录的组。日期按 UTC−7 的失败发生日筛选。
+
+- 点击「本站已入账」或「未匹配入账」筛选列表。上方计数、入账占比与合计金额覆盖当前合并视图的全部页，下方显示筛选后的组数和失败事件数。切换入账状态回到第一页，保留每页条数。
+- 初始支付只核对本站同一主动支付订单。续费要求当期发票、收款凭证、订阅、原订单、结账客户和收款配置一致，且有独立续费订单。仅认可同一环境、币种、正金额、付款时间不晚于查询时刻的已付订单。无法核实的组不计入已入账金额。未匹配不代表 Stripe 确认未支付。
+- 金额按实际入账订单计算，每组只计一次，未扣退款和手续费。即使尝试金额和本期入账金额不同，也不会用尝试金额代替入账。按时间标注「选期后入账」或「早于本组首次失败」。这张表无法证明某次重试导致付款成功，也不能和按付款日统计的收入直接相加。
+- 例如同一账单在选期内失败三次，选期结束后本站记入一笔 11.99 USD 的续费。合并视图显示一张账单、三条失败事件、一笔入账，金额为 11.99 USD。另一期没有匹配收款记录的账单仍单独列出。
+
+接口沿用 `GET /api/admin/stripe-monitor/records`，初始支付使用 `stage=initial&view=orders`，续费使用 `stage=renewal&view=invoices`。两个阶段均支持 `view=repeated`。合并后可传 `settlement=all|paid|unmatched`，返回全组 `summary` 和筛选后的 `total`、`events`、`items`。默认 `view=events` 和旧版 `/initial` 保持逐条口径。分组、核对和过滤都在分页前完成，列表不返回发票号、客户编号或原始失败消息。
+
+参考 [Stripe 订阅示例](https://github.com/stripe-samples/subscription-use-cases) 和 [Stripe 订阅事件说明](https://docs.stripe.com/billing/subscriptions/webhooks)，复用本站已验证入账的账单、订单表、SubmittedCardPayment 规则及 [Spring JDBC](https://github.com/spring-projects/spring-framework/tree/main/spring-jdbc)。合并查询只读本地数据，无需增加 SDK 请求、定时任务或数据库表。展开单笔详情仍按原有权限读取 Stripe。
+
 ## 逐单核对
 
 ### 从监控打开详情

@@ -1,5 +1,5 @@
 import { label as disputeLabel, isOpen } from './dispute-review.js'
-import { adminDate } from './admin-time.js'
+import { adminDate, adminDay } from './admin-time.js'
 
 export function disputeReason(reason) {
   return ({ fraudulent:'涉嫌欺诈', duplicate:'重复扣款', subscription_canceled:'取消订阅后仍收费' })[reason] || disputeLabel(reason,true)
@@ -34,6 +34,23 @@ export function amounts(rows, field = 'amount') {
 }
 
 export const rate = (n, total) => total > 0 ? (100 * n / total).toFixed(1) + '%' : '—'
+
+// A local receipt is current evidence, not a claim about which retry succeeded.
+export function receiptTiming(item, to) {
+  if (!item.paidAt) return ''
+  if (adminDay(item.paidAt) > to) return '选期后入账'
+  if (Date.parse(item.paidAt) < Date.parse(item.firstAt)) return '早于本组首次失败'
+  return ''
+}
+
+export function settlementOptions(summary, renewal) {
+  const group = renewal ? '账单' : '订单'
+  return [
+    {id:'all', label:'全部'+group, count:summary.groupsTotal, tone:'volume'},
+    {id:'paid', label:'本站已入账', count:summary.paid, tone:'income'},
+    {id:'unmatched', label:'未匹配入账', count:summary.unmatched, tone:'warning'}
+  ]
+}
 
 export function dailyReport(site) {
   const payments = new Map(site.payments.map(item => [item.day, item]))

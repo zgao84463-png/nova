@@ -146,6 +146,26 @@ class SiteWorkspaceIntegrationTest {
   assertEquals(NOVA,SiteWorkspaceContext.current());
  }
  @Test void unknownHostFailsClosed() throws Exception {mvc.perform(get("/api/billing/products").with(r->{r.setServerName("unknown.example");return r;})).andExpect(status().isBadRequest());}
+ @Test void stripeMonitorGroupsOnlyFailuresOnSelectedSite() throws Exception {
+   String id=TrafficValues.uuid();
+   String url="/api/admin/stripe-monitor/records?from=2024-02-29&to=2024-02-29&currency=USD"+
+       "&stage=renewal&view=invoices&settlement=unmatched";
+   String environment=stripeConfig.isTest() ? "test" : "live";
+   try {
+     scoped(GLOWS,()->jdbc.update("INSERT INTO nova_payment_failure(dedupe_key,environment,source,stage,"+
+         "event_type,invoice_id,currency,message,reason,advice,happened_at,created_at) VALUES (?,?,'STRIPE','RENEWAL',"+
+         "'invoice.payment_failed',?,'USD','','','','2024-02-29 09:00:00','2024-02-29 09:00:00')",id,environment,"in_"+id));
+     mvc.perform(get(url).session(admin())).andExpect(status().isOk())
+         .andExpect(jsonPath("$.data.summary.groupsTotal").value(0));
+     mvc.perform(get(url).session(admin()).header("X-Nova-Site",GLOWS)).andExpect(status().isOk())
+         .andExpect(jsonPath("$.data.summary.groupsTotal").value(1))
+         .andExpect(jsonPath("$.data.summary.unmatched").value(1))
+         .andExpect(jsonPath("$.data.total").value(1))
+         .andExpect(jsonPath("$.data.items[0].groupKey").doesNotExist());
+   } finally {
+     scoped(GLOWS,()->jdbc.update("DELETE FROM nova_payment_failure WHERE dedupe_key=?",id));
+   }
+ }
  @Test void stripeMonitorReadsOnlyCurrentSiteEvents() throws Exception {
    String event="evt_monitor"+UUID.randomUUID().toString().replace("-","");
    Integer initial=jdbc.queryForObject("SELECT COUNT(*) FROM nova_stripe_event WHERE processed_at>=UTC_TIMESTAMP(3)-INTERVAL 24 HOUR",Integer.class);
