@@ -3,6 +3,7 @@ package com.shortdrama.service.impl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shortdrama.service.StripeAccountService.Credentials;
 import com.stripe.StripeClient;
+import com.stripe.model.Charge;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
@@ -30,7 +31,7 @@ class StripeMonitorReaderTest {
             switch (path) {
                 case "/v1/account": body="{\"id\":\"acct_monitor\",\"object\":\"account\",\"charges_enabled\":true,\"payouts_enabled\":false,\"email\":\"private@example.test\",\"requirements\":{\"currently_due\":[\"privateField\"],\"past_due\":[]}}"; break;
                 case "/v1/balance": body="{\"object\":\"balance\",\"available\":[{\"currency\":\"usd\",\"amount\":-25}],\"pending\":[{\"currency\":\"jpy\",\"amount\":10}]}"; break;
-                case "/v1/charges": body=list(path,"{\"id\":\"ch_private\",\"object\":\"charge\",\"status\":\"succeeded\",\"currency\":\"usd\",\"amount_captured\":105,\"metadata\":{\"order\":\"privateOrder\"}}"); break;
+                case "/v1/charges": body=list(path,"{\"id\":\"ch_private\",\"object\":\"charge\",\"status\":\"succeeded\",\"currency\":\"usd\",\"amount_captured\":105,\"payment_intent\":\"pi_private\",\"created\":102,\"metadata\":{\"order\":\"privateOrder\"}}"); break;
                 case "/v1/refunds": status=403;body="{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"privateError\"}}";break;
                 case "/v1/events": body=list(path,"{\"object\":\"event\",\"type\":\"invoice.payment_failed\",\"pending_webhooks\":2,\"data\":{\"object\":{\"id\":\"privateObject\"}}}");break;
                 case "/v1/disputes": body=list(path,"{\"object\":\"dispute\",\"status\":\"needs_response\",\"evidence_details\":{\"due_by\":1711111111}}");break;
@@ -38,7 +39,7 @@ class StripeMonitorReaderTest {
                 default: status=404;body="{}";
             }
             if (path.equals("/v1/charges") && exchange.getRequestURI().getQuery().contains("starting_after="))
-                body=list(path,"{\"id\":\"ch_previous\",\"object\":\"charge\",\"status\":\"failed\",\"failure_code\":\"card_declined\"}")
+                body=list(path,"{\"id\":\"ch_previous\",\"object\":\"charge\",\"status\":\"failed\",\"failure_code\":\"card_declined\",\"payment_intent\":\"pi_private\",\"created\":101}")
                     .replace("\"has_more\":true","\"has_more\":false");
             byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type","application/json");
@@ -65,6 +66,8 @@ class StripeMonitorReaderTest {
         assertEquals(8, requests.size(),requests.toString());
         assertTrue(requests.stream().anyMatch(s -> s.contains("starting_after=ch_private") && s.contains("created[gte]")));
         assertTrue(payload.contains("card_declined"));
+        assertTrue(payload.contains("\"recovered\":1"));
+        assertTrue(requests.stream().anyMatch(s -> s.contains("/charges?") && s.contains("created[lte]")));
         assertTrue(requests.stream().allMatch(s -> s.startsWith("GET /v1/")), requests.toString());
         assertTrue(requests.stream().anyMatch(s -> s.contains("/events?") && s.contains("delivery_success=false")
             && s.contains("created[gte]") && s.contains("limit=100")));
@@ -91,5 +94,38 @@ class StripeMonitorReaderTest {
         assertEquals(Collections.singletonMap("error","mismatch"),
             reader.read(new Credentials("other","acct_wrong",demoKey,"",""),"test"));
         assertEquals(24,requests.size());
+    }
+
+    private Charge charge(String payment, long time, String status) {
+        Charge c = new Charge();
+        if (payment != null) c.setPaymentIntent(payment);
+        c.setCreated(time);
+        c.setStatus(status);
+        return c;
+    }
+
+    @Test void separatesRepeatedFailuresFromSubsequentSuccessWithoutReturningIds() throws Exception {
+        StripeMonitorReader.AttemptSummary attempts = new StripeMonitorReader.AttemptSummary();
+        attempts.observe(charge("pi_one",30,"succeeded"));
+        Charge first = charge("pi_one",20,"failed");
+        first.setFailureCode("card_declined");
+        Charge.Outcome outcome = new Charge.Outcome();
+        outcome.setReason("insufficient_funds");
+        first.setOutcome(outcome);
+        Map<String,Object> row = attempts.observe(first);
+        assertEquals("insufficient_funds",row.get("failure"));
+        assertFalse(json.writeValueAsString(row).contains("pi_one"));
+        attempts.observe(charge("pi_one",10,"failed"));
+        attempts.observe(charge("pi_two",80,"failed"));
+        attempts.observe(charge("pi_two",70,"succeeded"));
+        attempts.observe(charge("pi_two",90,"pending"));
+        attempts.observe(charge(null,45,"failed"));
+        attempts.observe(charge("not_an_intent",41,"failed"));
+        Map<String,Object> totals = attempts.totals();
+        assertEquals(2,totals.get("failedIntents"));
+        assertEquals(1,totals.get("repeatFailures"));
+        assertEquals(2,totals.get("unlinkedFailures"));
+        assertEquals(1,totals.get("recovered"));
+        assertFalse(json.writeValueAsString(totals).contains("pi_"));
     }
 }

@@ -3,9 +3,10 @@ import { amountTone, metricTone } from './admin-metrics.js'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { Activity, ArrowUpRight, Banknote, BellRing, CalendarClock, ChevronRight, CircleAlert, CircleCheck, CreditCard, Landmark, RefreshCw, RotateCcw, ShieldAlert, Wallet, Webhook } from '@lucide/vue'
 import AdminDateRange from './AdminDateRange.vue'
+import StripeFailurePanel from './StripeFailurePanel.vue'
 import StripeTrend from './StripeTrend.vue'
 import { adminDate, adminDay, adminRange } from './admin-time.js'
-import { accountReport, amounts, dailyReport, money, problem, rate } from './stripe-monitor.js'
+import { accountReport, amounts, dailyReport, money, problem, rate, resources, stripeAccess } from './stripe-monitor.js'
 
 const props = defineProps({ api: Function, site: String, night: Boolean })
 defineEmits(['navigate'])
@@ -33,7 +34,7 @@ const cards = computed(() => {
       [Wallet, '可用余额', displayAmount(balance, balance.available), 'Stripe 账户当前可用金额', amountTone('income',balance,balance.available)],
       [CalendarClock, '待结算余额', displayAmount(balance, balance.pending), '尚未转为可用', amountTone('warning',balance,balance.pending)],
       [Banknote, '成功实扣额', displayAmount(charges, succeeded, 'captured'), succeeded ? '近 24 小时 · 成功 ' + succeeded.length + ' 笔' : '扣款数据不可用', amountTone('income',charges,succeeded,'captured')],
-      [RotateCcw, '成功退款额', displayAmount(refunds, returned), returned ? '近 24 小时 · 成功 ' + returned.length + ' 笔' : '退款数据不可用', amountTone('spend',refunds,returned)]
+      [RotateCcw, '成功退款额', displayAmount(refunds, returned), returned ? '近 24 小时 · 成功 ' + returned.length + ' 笔 · 失败 ' + failedRefunds.value + ' 笔' : '退款数据不可用', amountTone('spend',refunds,returned)]
     ]
   }
   if (!total.value) return []
@@ -49,7 +50,7 @@ const accountErrors = computed(() => account.value?.errors.join('，'))
 const clipped = computed(() => [['charges','扣款'],['refunds','退款'],['events','事件'],['disputes','争议']]
   .filter(([key]) => snapshot.value?.[key]?.more)
   .map(([key,name]) => name + '仅取最近 ' + snapshot.value[key].rows.length + ' 条').join('，'))
-const failedCharges = computed(() => account.value?.failed?.slice(0, 5))
+const attempts = computed(() => snapshot.value?.charges?.attempts)
 const failedRefunds = computed(() => snapshot.value?.refunds.rows?.filter(r => r.status === 'failed').length)
 const enabled = state => state == null ? '未知' : state ? '正常' : '暂停'
 let request, timer, lastRead = 0
@@ -152,6 +153,12 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="account?.alerts.length" class="sm-notice bad" role="alert"><BellRing :size="17"/>{{ account.alerts.join('，') }}</p>
       <p v-if="accountErrors" class="sm-notice warn" role="status"><CircleAlert :size="17"/>{{ accountErrors }}</p>
+      <details v-if="account?.missing.length" class="sm-grants" :key="profile">
+        <summary>如何补齐 {{ account.missing.length }} 项只读权限</summary>
+        <p>请由账户管理员核对所选{{ data.environment === 'live' ? '正式' : '测试' }}账户的受限密钥。下列资源只需读取权限，其他权限保持原样。</p>
+        <ul><li v-for="name in account.missing" :key="name">{{ resources[name] }} · {{ stripeAccess[name] }} → Read</li></ul>
+        <p>无需在此输入密钥。权限生效后，等 60 秒再刷新。<a href="https://docs.stripe.com/keys" target="_blank" rel="noopener noreferrer">Stripe 权限说明 <ArrowUpRight :size="14"/></a></p>
+      </details>
       <p v-if="clipped" class="sm-notice warn" role="status">{{ clipped }}，相关图表和汇总仅覆盖这些记录。</p>
       <div class="sm-metrics metric-tiles">
         <article v-for="[icon,label,value,note,tone] in cards" :key="label" class="sm-panel sm-metric" :data-metric="tone">
@@ -165,19 +172,19 @@ onBeforeUnmount(() => {
           <article class="sm-panel">
             <div v-if="snapshot.charges.error || !snapshot.charges.rows.length" class="sm-empty">近 24 小时{{ snapshot.charges.error ? '扣款数据不可用' : '没有扣款' }}</div>
             <StripeTrend v-else :snapshot="snapshot" :night="night"/>
-            <p class="sm-foot">扣款按创建时间统计，成功率只计算成功和失败的尝试。退款按退款创建时间单独统计。</p>
-          </article>
-          <article class="sm-panel">
-            <h3><ShieldAlert :size="17"/>争议待回复 <b :data-metric="metricTone('warning', account.pending?.length)">{{ account.pending?.length ?? '—' }}</b></h3>
-            <p class="sm-foot">按举证截止时间排序 · 已查看最近 {{ snapshot.disputes.rows?.length ?? '—' }} 笔争议</p>
-            <p v-if="snapshot.disputes.error" class="sm-empty">{{ problem(snapshot.disputes.error) }}</p>
-            <p v-else-if="!account.pending.length" class="sm-empty">已查看的争议中没有待回复项</p>
-            <div v-for="(d,i) in account.pending?.slice(0,5)" :key="i" class="sm-row">
-              <div><strong>{{ money(d.amount,d.currency) }}</strong><small>{{ d.reason }}</small></div>
-              <span :class="{bad:d.due && d.due*1000-Date.parse(updated)<48*3600000}">{{ d.due ? (d.due*1000<Date.parse(updated) ? '已过期 ' : '截止 ') + stamp(d.due) : '无截止时间' }}</span>
+            <div v-if="attempts" class="sm-attempts">
+              <div><small>发生失败的支付意图</small><strong>{{ attempts.failedIntents }} 笔</strong></div>
+              <div><small>其中后续成功</small><strong :data-metric="metricTone('income',attempts.recovered)">{{ attempts.recovered }} 笔</strong></div>
+              <div><small>重复失败</small><strong :data-metric="metricTone('warning',attempts.repeatFailures)">{{ attempts.repeatFailures }} 次</strong></div>
+              <div><small>无法关联</small><strong>{{ attempts.unlinkedFailures }} 次</strong></div>
             </div>
-            <button class="sm-link" @click="$emit('navigate','disputes')">进入争议审核 <ChevronRight :size="15"/></button>
+            <details class="sm-definition">
+              <summary>成功率和重复失败怎么算</summary>
+              <p>成功率按成功与失败的扣款尝试计算。一个支付意图（PaymentIntent）失败三次再成功，计为一个失败过的支付意图、两次重复失败和一次后续成功。</p>
+              <p>仅在已读取的 24 小时记录内关联。同一订单可能有多个支付意图。缺少关联编号的失败单列，不推算为不同用户。实扣与退款分别按各自创建时间统计。</p>
+            </details>
           </article>
+          <StripeFailurePanel :key="profile" :charges="snapshot.charges"/>
         </div>
         <div class="sm-thirds">
           <article class="sm-panel">
@@ -198,11 +205,15 @@ onBeforeUnmount(() => {
             </div>
           </article>
           <article class="sm-panel">
-            <h3><CircleAlert :size="17"/>扣款失败 <b :data-metric="metricTone('danger', account.failed?.length)">{{ account.failed?.length ?? '—' }}</b></h3>
-            <p class="sm-foot">近 24 小时 · 最近 5 笔失败记录</p>
-            <p v-if="snapshot.charges.error || !failedCharges.length" class="sm-empty">{{ snapshot.charges.error ? problem(snapshot.charges.error) : '没有失败记录' }}</p>
-            <div v-for="(f,i) in failedCharges" :key="i" class="sm-row"><span>{{ f.failure || '未提供失败码' }}</span><span>{{ stamp(f.created) }}</span></div>
-            <p v-if="snapshot.refunds.rows" class="sm-foot">退款 {{ count(snapshot.refunds) }} 笔 · 失败 {{ failedRefunds }} 笔</p>
+            <h3><ShieldAlert :size="17"/>争议待回复 <b :data-metric="metricTone('warning', account.pending?.length)">{{ account.pending?.length ?? '—' }}</b></h3>
+            <p class="sm-foot">按举证截止时间排序 · 已查看最近 {{ snapshot.disputes.rows?.length ?? '—' }} 笔争议</p>
+            <p v-if="snapshot.disputes.error" class="sm-empty">{{ problem(snapshot.disputes.error) }}</p>
+            <p v-else-if="!account.pending.length" class="sm-empty">已查看的争议中没有待回复项</p>
+            <div v-for="(d,i) in account.pending?.slice(0,5)" :key="i" class="sm-row">
+              <div><strong>{{ money(d.amount,d.currency) }}</strong><small>{{ d.reason }}</small></div>
+              <span :class="{bad:d.due && d.due*1000-Date.parse(updated)<48*3600000}">{{ d.due ? (d.due*1000<Date.parse(updated) ? '已过期 ' : '截止 ') + stamp(d.due) : '无截止时间' }}</span>
+            </div>
+            <button class="sm-link" @click="$emit('navigate','disputes')">进入争议审核 <ChevronRight :size="15"/></button>
           </article>
         </div>
         <p class="sm-caption">账户快照保留 60 秒。仅展示所选账户的只读信息，金额按原币种列出。完整流水以 Stripe 为准。</p>
@@ -240,15 +251,7 @@ onBeforeUnmount(() => {
               </table>
             </div>
           </article>
-          <article class="sm-panel">
-            <h3><CircleAlert :size="17"/>Stripe 失败原因</h3>
-            <p class="sm-foot">按失败事件次数排序，最多 8 项。同一订单可能产生多条事件。</p>
-            <p v-if="!data.failures.length" class="sm-empty">所选期间没有 Stripe 失败事件</p>
-            <div v-for="f in data.failures" :key="f.failureCode" class="sm-row">
-              <div><strong>{{ f.reason || '其他原因' }}</strong><small>{{ f.failureCode || '未提供失败码' }}</small></div>
-              <div>{{ f.events }} 次 · 续费 {{ f.renewalEvents }} 次<small>最近 {{ adminDate(f.lastAt).slice(5,16) }}</small></div>
-            </div>
-          </article>
+          <StripeFailurePanel :events="data.failures"/>
         </div>
       </template>
     </template>
@@ -309,4 +312,15 @@ onBeforeUnmount(() => {
 @media(max-width:1020px){.sm-grid,.sm-thirds{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:650px){.stripe-monitor,.sm-metrics,.sm-grid,.sm-thirds{gap:10px}.sm-panel{padding:14px}.sm-tabs{width:100%;display:grid;grid-template-columns:1fr 1fr}.sm-tabs button{justify-content:center;font-size:13px;padding:7px 2px}.sm-toolbar>.sm-inline{width:100%;justify-content:space-between}.sm-health{font-size:13px;gap:8px 14px}.sm-health span:last-child{width:100%}.sm-metric{gap:7px;padding:12px}.sm-metric h3{font-size:13px}.sm-metric small{font-size:12px}.sm-tools select{max-width:180px}.sm-tools .sm-inline{gap:10px}.sm-tools .sm-caption{font-size:12px}}
 @media(max-width:650px){.sm-scroll td,.sm-scroll th{font-size:12px;padding:8px 3px}.sm-scroll td small{font-size:11px}}
+.sm-grants,.sm-definition{color:var(--ui-muted);font-size:13px}
+.sm-grants{padding:10px 15px;background:var(--ui-paper);border:1px solid var(--ui-line);border-radius:10px}
+.sm-grants summary,.sm-definition summary{color:var(--ui-accent);cursor:pointer;font-weight:600;list-style:revert}
+.sm-definition{margin-top:12px}
+.sm-grants p,.sm-definition p{margin:8px 0 0}
+.sm-grants ul{margin:8px 0;padding-left:20px}
+.sm-grants a{color:var(--ui-accent);display:inline-flex;gap:4px;align-items:center}
+.sm-attempts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:12px;margin-top:16px;background:var(--ui-wash);border-radius:9px}
+.sm-attempts small{font-size:12px}
+.sm-attempts strong{display:block;margin-top:4px;font-size:17px}
+@media(max-width:1240px){.sm-attempts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>

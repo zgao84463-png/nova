@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accountReport, amounts, dailyReport, money, rate } from '../src/stripe-monitor.js'
+import { accountFailures, accountReport, amounts, dailyReport, money, rate, siteFailures } from '../src/stripe-monitor.js'
 import { adminReadTimeout } from '../src/admin-read.js'
 
 test('Stripe uses integer minor units and currency buckets', () => {
@@ -39,8 +39,42 @@ test('account warnings preserve incomplete reads and ignore resolved disputes', 
   assert.equal(summary.failed.length,1)
   assert.equal(summary.returned,undefined)
   assert.equal(summary.errors.length,1)
+  assert.deepEqual(summary.missing,['refunds'])
   assert.match(summary.errors[0],/退款.*权限/)
   assert.match(summary.alerts.join(' '),/暂停收款.*负数.*争议待回复.*投递未成功/)
+})
+
+test('account reason ranking counts only failed attempts and finds the latest matching event', () => {
+  const report = accountFailures({
+    rows: [{ status:'failed', failure:'a', created:11 },{ status:'succeeded',created:14 },
+      { status:'pending', created:17 },{ status:'failed',failure:'a',created:12 },{ status:'failed',created:15 }],
+    reasons: { a:'原因 A' }
+  })
+  assert.equal(report.total,3)
+  assert.deepEqual(report.items[0],{code:'a',label:'原因 A',last:12000,count:2})
+  assert.equal(report.items[1].code,'unknown')
+  assert.equal(accountFailures({error:'permission'}).total,0)
+})
+
+test('stage ranking recalculates totals and timestamps without summing distinct accounts', () => {
+  const records = [
+    { failureCode:'issuer',events:12,initialEvents:1,renewalEvents:10,lastAt:'latest',initialAt:'first',renewalAt:'renew' },
+    { failureCode:'limit',events:5,initialEvents:5,renewalEvents:0,initialAt:'yesterday' }
+  ]
+  assert.equal(siteFailures(records).total,17)
+  assert.equal(siteFailures(records,'initial').total,6)
+  assert.equal(siteFailures(records,'initial').items[0].code,'limit')
+  assert.equal(siteFailures(records,'initial').items[1].last,'first')
+  assert.equal(siteFailures(records,'other').total,1)
+  assert.equal(siteFailures(records,'renewal').items[0].last,'renew')
+  assert.equal(siteFailures(records,'renewal').items.length,1)
+})
+
+test('only actual 403 resource denials prompt a read-access request',()=>{
+  const report=accountReport({balance:{error:'permission'},payouts:{error:'timeout'},
+    events:{error:'authentication'},disputes:{error:'permission'}})
+  assert.deepEqual(report.missing,['balance','disputes'])
+  assert.equal(report.errors.length,4)
 })
 
 test('only monitor reads inherit the timeout',()=>{

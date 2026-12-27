@@ -65,6 +65,19 @@ class StripeMonitorIntegrationTest {
             mvc.perform(get(URL+"site?"+bad).session(admin())).andExpect(status().isBadRequest());
         }
     }
+    @Test void stageFilterCanFindACauseOutsideTheOverallTopEight() throws Exception {
+        String id = order("stripe_test","USD","INITIAL",start,null);
+        for (int i=0; i<10; i++) failure(id,"test","code"+i);
+        jdbc.update("UPDATE nova_payment_failure SET stage='RENEWAL' WHERE order_id=? AND decline_code<>'code9'", id);
+        failure(id,"test","code0");
+        mvc.perform(get(URL+"site?from=2024-02-29&to=2024-02-29").session(admin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.failures.length()").value(10))
+            .andExpect(jsonPath("$.data.failures[0].initialEvents").value(1))
+            .andExpect(jsonPath("$.data.failures[0].renewalEvents").value(1))
+            .andExpect(jsonPath("$.data.failures[0].renewalAt").value("2024-02-29T07:00:00Z"))
+            .andExpect(jsonPath("$.data.failures[9].initialEvents").value(1));
+    }
     @Test void paymentAndSubmissionDatesDoNotMixAndFailureRetriesCountOncePerOrder() throws Exception {
         String paid = order("stripe_test","USD","INITIAL",start,start);
         failure(paid,"test","insufficient_funds");

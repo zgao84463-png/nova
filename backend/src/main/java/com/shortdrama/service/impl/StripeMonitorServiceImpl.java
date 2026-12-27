@@ -71,17 +71,21 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
         // Never return the logged request, error text, customer, payment method or raw webhook payload.
         List<Map<String,Object>> reasons = jdbc.queryForList(
             "SELECT COALESCE(NULLIF(f.decline_code,''),NULLIF(f.code,''),'unknown') AS failureCode, " +
-            "COUNT(*) AS events, SUM(f.stage='RENEWAL') AS renewalEvents, MAX(f.happened_at) AS lastAt " +
+            "COUNT(*) AS events, MAX(f.happened_at) AS lastAt, " +
+            "SUM(f.stage='RENEWAL') AS renewalEvents, MAX(IF(f.stage='RENEWAL',f.happened_at,NULL)) AS renewalAt, " +
+            "SUM(f.stage='INITIAL') AS initialEvents, MAX(IF(f.stage='INITIAL',f.happened_at,NULL)) AS initialAt, " +
+            "MAX(IF(f.stage NOT IN ('RENEWAL','INITIAL'),f.happened_at,NULL)) AS otherAt " +
             "FROM nova_payment_failure f LEFT JOIN nova_payment_order o ON f.order_id=o.id AND o.mode=? " +
             "WHERE f.source='STRIPE' AND f.environment=? AND f.happened_at>=? AND f.happened_at<? " +
-            "AND COALESCE(NULLIF(f.currency,''),o.currency)=? GROUP BY failureCode ORDER BY events DESC, failureCode LIMIT 8",
+            "AND COALESCE(NULLIF(f.currency,''),o.currency)=? GROUP BY failureCode ORDER BY events DESC, failureCode",
             config.mode(), env, low, high, currency);
         for (Map<String,Object> reason : reasons) {
             String code = StripeFailureReasons.token(reason.get("failureCode"));
             reason.put("failureCode", code);
             reason.put("reason", PaymentFailureCodes.name(code));
         }
-        out.put("failures", AdminTime.utcRows(reasons, "lastAt"));
+        // Rank after stage selection, otherwise a common renewal error could hide an initial failure.
+        out.put("failures", AdminTime.utcRows(reasons, "lastAt", "renewalAt", "initialAt", "otherAt"));
         out.put("subscriptions", jdbc.queryForMap(
             "SELECT COUNT(IF(status='active',1,NULL)) AS active, COUNT(IF(status='trialing',1,NULL)) AS trialing, " +
             "COUNT(IF(status IN ('past_due','unpaid'),1,NULL)) AS overdue, " +

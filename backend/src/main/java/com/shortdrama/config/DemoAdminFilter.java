@@ -27,6 +27,15 @@ public class DemoAdminFilter extends OncePerRequestFilter {
             try{chain.doFilter(req,res);}finally{DemoDataSourceContext.clear();if(demoCsrf){if(previousMute==null)SystemLogService.MUTED.remove();else SystemLogService.MUTED.set(previousMute);}}return;
         }
         if(!properties.isEnabled()){res.sendError(404);return;}
+        // Stripe monitoring is never available in the demo workspace. Do not open a session,
+        // take the demo refresh lock, or route to a database just to reject a forbidden read.
+        if(path.equals("/api/adminadmin/stripe-monitor") || path.startsWith("/api/adminadmin/stripe-monitor/")){
+            res.setStatus(HttpServletResponse.SC_FORBIDDEN);
+            res.setHeader("Cache-Control","private, no-store");
+            res.setContentType("application/json;charset=UTF-8");
+            res.getWriter().write("{\"code\":403,\"msg\":\"演示后台不可访问 Stripe 监控\"}");
+            return;
+        }
         HttpServletRequest wrapped=new RewrittenRequest(req);
         RequestAttributes previous=RequestContextHolder.getRequestAttributes();
         Boolean muted=SystemLogService.MUTED.get();

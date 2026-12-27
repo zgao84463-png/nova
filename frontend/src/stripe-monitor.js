@@ -43,6 +43,38 @@ export const resources = {
   access: '账户状态', balance: '账户余额', charges: '扣款', refunds: '退款',
   payouts: '提现', disputes: '争议', events: 'Webhook 事件'
 }
+export const stripeAccess = {
+  access: 'Accounts', balance: 'Balance', charges: 'Charges', refunds: 'Refunds',
+  payouts: 'Payouts', disputes: 'Disputes', events: 'Events'
+}
+
+export function accountFailures(charges) {
+  const groups = new Map()
+  for (const row of charges?.rows || []) {
+    if (row.status !== 'failed') continue
+    const code = row.failure || 'unknown'
+    const reason = charges.reasons?.[code]
+    const item = groups.get(code) || { code, label: typeof reason === 'string' ? reason : '', count: 0, last: 0 }
+    item.count++
+    item.last = Math.max(item.last, row.created * 1000)
+    groups.set(code, item)
+  }
+  return ranked([...groups.values()])
+}
+
+export function siteFailures(rows, stage = 'all') {
+  return ranked(rows.map(row => {
+    const initial = Number(row.initialEvents || 0), renewal = Number(row.renewalEvents || 0)
+    const counts = { all: Number(row.events), initial, renewal, other: Number(row.events) - initial - renewal }
+    const time = stage === 'all' ? row.lastAt : row[stage + 'At']
+    return { code: row.failureCode, label: row.reason, count: counts[stage], last: time, counts }
+  }))
+}
+
+function ranked(rows) {
+  const items = rows.filter(row => row.count > 0).sort((a,b) => b.count - a.count || a.code.localeCompare(b.code))
+  return { items, total: items.reduce((sum, row) => sum + row.count, 0) }
+}
 export const problem = code => ({
   permission: '缺少读取权限', authentication: '密钥验证失败', limited: '读取频率受限', timeout: '读取超时',
   unconfigured: '未配置当前环境的 Stripe 密钥', mismatch: '密钥与所选账户不匹配',
@@ -67,5 +99,6 @@ export function accountReport(snapshot) {
   if (events?.rows?.length) alerts.push(events.rows.length + (events.more ? '+' : '') + ' 个事件有投递未成功')
   const errors = Object.keys(resources).filter(key => snapshot[key]?.error)
     .map(key => resources[key] + ' · ' + problem(snapshot[key].error))
-  return { succeeded, failed, returned, pending, alerts, errors }
+  const missing = Object.keys(resources).filter(key => snapshot[key]?.error === 'permission')
+  return { succeeded, failed, returned, pending, alerts, errors, missing }
 }

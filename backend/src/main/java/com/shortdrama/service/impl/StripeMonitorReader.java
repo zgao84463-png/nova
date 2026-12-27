@@ -3,6 +3,8 @@ package com.shortdrama.service.impl;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.shortdrama.service.StripeAccountService.Credentials;
+import com.shortdrama.service.PaymentFailureCodes;
+import com.shortdrama.service.StripeFailureReasons;
 import com.stripe.StripeClient;
 import com.stripe.exception.StripeException;
 import com.stripe.model.*;
@@ -59,12 +61,9 @@ public class StripeMonitorReader {
         Map<String,Callable<Map<String,Object>>> calls = new LinkedHashMap<>();
         calls.put("access", () -> access(client.v1().accounts().retrieveCurrent(), accountId));
         calls.put("balance", () -> balance(client.v1().balance().retrieve()));
-        calls.put("charges", () -> recent(client.v1().charges().list(ChargeListParams.builder().setLimit(100L)
-            .setCreated(ChargeListParams.Created.builder().setGte(since).build()).build()),
-            ch -> fields("status", ch.getStatus(), "captured", ch.getAmountCaptured(), "currency", ch.getCurrency(),
-                "created", ch.getCreated(), "failure", ch.getFailureCode())));
+        calls.put("charges", () -> charges(client, since, now.getEpochSecond()));
         calls.put("refunds", () -> recent(client.v1().refunds().list(RefundListParams.builder().setLimit(100L)
-            .setCreated(RefundListParams.Created.builder().setGte(since).build()).build()),
+            .setCreated(RefundListParams.Created.builder().setGte(since).setLte(now.getEpochSecond()).build()).build()), 500,
             r -> fields("status", r.getStatus(), "amount", r.getAmount(), "currency", r.getCurrency(), "created", r.getCreated())));
         calls.put("payouts", () -> page(client.v1().payouts().list(PayoutListParams.builder().setLimit(5L).build()),
             p -> fields("status", p.getStatus(), "arrival", p.getArrivalDate(), "amount", p.getAmount(),
@@ -130,12 +129,63 @@ public class StripeMonitorReader {
         return fields("available", available, "pending", pending);
     }
 
-    // Only the rolling payment totals need more than one page. Let the SDK own the cursor and
-    // read one extra item to distinguish exactly 500 from a truncated window.
-    private static <T extends HasId> Map<String,Object> recent(StripeCollection<T> source, Function<T,Map<String,Object>> select) {
+    private static Map<String,Object> charges(StripeClient client, long since, long until) throws StripeException {
+        AttemptSummary attempts = new AttemptSummary();
+        Map<String,Object> result = recent(client.v1().charges().list(ChargeListParams.builder().setLimit(100L)
+            .setCreated(ChargeListParams.Created.builder().setGte(since).setLte(until).build()).build()), 1000, attempts::observe);
+        result.put("attempts", attempts.totals());
+        result.put("reasons", attempts.reasons);
+        return result;
+    }
+
+    // Only keep identifiers during this projection. Neither the DTO nor the 60-second cache
+    // contains a charge ID, PaymentIntent ID, customer, raw outcome, or provider error text.
+    static final class AttemptSummary {
+        private final Map<String,Long> firstFailure = new HashMap<>();
+        private final Map<String,Long> lastSuccess = new HashMap<>();
+        private final Map<String,String> reasons = new LinkedHashMap<>();
+        private int linkedFailures, unlinkedFailures;
+
+        Map<String,Object> observe(Charge charge) {
+            String id = charge.getPaymentIntent();
+            boolean linked = id != null && id.matches("pi_[a-zA-Z0-9]+");
+            long created = Objects.requireNonNull(charge.getCreated());
+            String failure = null;
+            if ("failed".equals(charge.getStatus())) {
+                if (linked) {
+                    linkedFailures++;
+                    firstFailure.merge(id, created, Math::min);
+                } else {
+                    unlinkedFailures++;
+                }
+                Charge.Outcome outcome = charge.getOutcome();
+                failure = StripeFailureReasons.token(outcome == null ? null : outcome.getReason());
+                if (failure.isEmpty()) failure = StripeFailureReasons.token(charge.getFailureCode());
+                if (failure.isEmpty()) failure = "unknown";
+                reasons.putIfAbsent(failure, Objects.toString(PaymentFailureCodes.name(failure), PaymentFailureCodes.UNKNOWN));
+            } else if (linked && "succeeded".equals(charge.getStatus())) {
+                lastSuccess.merge(id, created, Math::max);
+            }
+            return fields("status", charge.getStatus(), "captured", charge.getAmountCaptured(),
+                "currency", charge.getCurrency(), "created", created, "failure", failure);
+        }
+
+        Map<String,Object> totals() {
+            int recovered = 0;
+            for (Map.Entry<String,Long> entry : firstFailure.entrySet()) {
+                Long success = lastSuccess.get(entry.getKey());
+                if (success != null && success >= entry.getValue()) recovered++;
+            }
+            return fields("failedIntents", firstFailure.size(), "repeatFailures", linkedFailures - firstFailure.size(),
+                "unlinkedFailures", unlinkedFailures, "recovered", recovered);
+        }
+    }
+
+    // Let the SDK own the cursor and read one extra item to distinguish an exact from a truncated window.
+    private static <T extends HasId> Map<String,Object> recent(StripeCollection<T> source, int limit, Function<T,Map<String,Object>> select) {
         List<Map<String,Object>> rows = new ArrayList<>();
         for (T row : source.autoPagingIterable()) {
-            if (rows.size() == 500) return fields("rows", rows, "more", true);
+            if (rows.size() == limit) return fields("rows", rows, "more", true);
             if (Thread.currentThread().isInterrupted()) throw new CancellationException();
             rows.add(select.apply(row));
         }
