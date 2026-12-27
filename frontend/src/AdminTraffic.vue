@@ -15,7 +15,8 @@ import AdminPagination from './AdminPagination.vue'
 import { usePagination } from './use-pagination.js'
 import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useTrafficDraft } from './traffic-draft.js'
-import { deliveryStatus, needsNewLink } from './traffic-link.js'
+import { downloadCsv } from './admin-csv.js'
+import { deliveryStatus, needsNewLink, linkIdentity, parameterHint, similarLink, linkExport } from './traffic-link.js'
 import { assignmentMessage } from './operator-assignment.js'
 import { Info } from '@lucide/vue'
 import AdminIcon from './AdminIcon.vue'
@@ -43,7 +44,59 @@ watch([configQuery,configEnabled,pixelPlatform,pixelProduct,pixelSecret],()=>{pr
 function resetConfigs(){configQuery.value='';configEnabled.value='';pixelPlatform.value='';pixelProduct.value='';pixelSecret.value=''}
 const linkOperator=ref(''),linkAccount=ref(''),linkProduct=ref(''),linkDrama=ref(''),linkEnabled=ref(''),linkPixel=ref('')
 const linkFilters=()=>({from:from.value,to:to.value,platform:platform.value,q:query.value,operator:linkOperator.value,account:linkAccount.value,productId:linkProduct.value,dramaId:linkDrama.value,enabled:linkEnabled.value,pixelId:linkPixel.value})
-let appliedLinks=null
+const appliedLinks=ref(null)
+const changedFilters=computed(()=>!!appliedLinks.value && JSON.stringify(appliedLinks.value)!==JSON.stringify(linkFilters()))
+const appliedText=computed(()=>Object.entries(appliedLinks.value||{}).filter(([key,v])=>v!=='').map(([key,v])=>{
+  const labels={from:'从',to:'至',q:'关键词',platform:'平台',operator:'投手',account:'账户',productId:'产品',dramaId:'剧号',enabled:'状态',pixelId:'像素'}
+  return labels[key]+' '+(key==='platform'?pname(v):key==='enabled'?(v==='yes'?'已启用':'已暂停'):v)
+}).join(' · '))
+const recent=ref([])
+const accessPlatform=ref('facebook'),validationHint=ref('')
+const assignmentRequest=computed(()=> '请为我在 '+site.value+' 分配一条关联共享产品和 '+pname(form.value?.platform||accessPlatform.value)+' 匹配像素的投流链接。只需建链所需的权限，无需开放产品或像素管理。')
+async function copyRequest(){
+  try{await navigator.clipboard.writeText(assignmentRequest.value);message.value='已复制配置申请说明'}
+  catch{error.value='无法复制，请手动复制申请说明'}
+}
+let initialForm=''
+async function closeForm(){
+  if (busy.value) return
+  if (kind.value==='link' && form.value && JSON.stringify(form.value)!==initialForm &&
+    !await askAdmin('已填写的链接信息尚未保存。确定放弃这份草稿吗？','放弃草稿',true))return
+  form.value=null;error.value='';validationHint.value=''
+}
+function showInvalid(event) {
+  const first=event.target.form?.querySelector(':invalid')
+  if (first && first!==event.target)return
+  const name=event.target.closest('label')?.firstChild?.textContent?.trim() || '必填项'
+  validationHint.value='请检查'+name
+}
+async function usePrevious(){
+  const previous=created.value
+  if(!previous || !can('traffic.links.manage') || busy.value || reloadFailure.value)return
+  await run(async()=>{
+    const options=await props.api(trafficBase+'options')
+    if (!props.operator) refreshedDramas.value=await props.api('/api/admin/dramas?compact=true')
+    const values=similarLink(previous,{...options,dramas:props.operator?options.dramas:refreshedDramas.value,operators:props.operator?null:options.operators})
+    if(!values || !can('traffic.links.manage'))throw new Error('上条链接的配置或权限已变化，请刷新后重新选择')
+    applyOptions(options)
+    edit('link')
+    form.value=values
+    initialForm=JSON.stringify(values)
+  })
+}
+function exportBatch() {
+  if(can('traffic.links.manage') && recent.value.length) downloadCsv(linkExport(recent.value),'投流链接-'+site.value+'-'+adminDay()+'.csv')
+}
+function applyOptions(o){
+  products.value=o.products;operators.value=o.operators||[];pixels.value=o.pixels
+  if(props.operator)ownDramas.value=o.dramas||[]
+  deliveryEnabled.value=!!o.deliveryEnabled;mockConversionsEnabled.value=!!o.mockConversionsEnabled
+}
+async function refreshOptions(){
+  await run(async()=>{ applyOptions(await props.api(trafficBase+'options')) })
+  if(form.value?.pixelId && !availablePixels.value.some(p=>p.id===Number(form.value.pixelId)))form.value.pixelId=''
+}
+
 function resetLinks(search=''){from.value=adminDay(Date.now()-29*86400000);to.value=adminDay();platform.value='';query.value=search;linkOperator.value='';linkAccount.value='';linkProduct.value='';linkDrama.value='';linkEnabled.value='';linkPixel.value='';refresh()}
 const rulesOpen=ref(false)
 const deliveryEnabled=ref(false),mockConversionsEnabled=ref(false)
@@ -97,15 +150,14 @@ const format=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'US
 const date=adminDate
 const pname=value=>platforms.find(p=>p.id===value)?.name||value
 async function run(work,success=''){if(busy.value)return;busy.value=true;error.value='';message.value='';try{await work();message.value=success}catch(e){error.value=e.message}finally{busy.value=false}}
-async function load(next=linkPage.value,size=linkSize.value) {
+async function load(next=linkPage.value,size=linkSize.value,filters=appliedLinks.value||linkFilters()) {
   const [l,o] = await Promise.all([
-    props.api((props.operator ? trafficBase+'links' : '/api/admin/search/links')+'?'+new URLSearchParams({...appliedLinks||linkFilters(),page:next,size})),
+    props.api((props.operator ? trafficBase+'links' : '/api/admin/search/links')+'?'+new URLSearchParams({...filters,page:next,size})),
     props.api(trafficBase+'options')
   ])
   links.value=l.items;linkTotal.value=l.total;linkPage.value=l.page;linkSize.value=l.size
-  products.value=o.products;operators.value=o.operators||[];pixels.value=o.pixels
-  if(props.operator)ownDramas.value=o.dramas||[]
-  deliveryEnabled.value=!!o.deliveryEnabled;mockConversionsEnabled.value=!!o.mockConversionsEnabled
+  applyOptions(o)
+  appliedLinks.value={...filters}
   reloadFailure.value=''
   if (created.value) created.value=links.value.find(row=>row.id===created.value.id)||created.value
   if (incoming.value && can('traffic.links.manage')) {
@@ -114,11 +166,13 @@ async function load(next=linkPage.value,size=linkSize.value) {
     if (!dramas.value.some(d=>d.id===draft.dramaId)) { error.value='该短剧暂不可用于投放，请返回片库核对'; return }
     edit('link')
     Object.assign(form.value, draft)
+    initialForm=JSON.stringify(form.value)
   }
 }
-async function refresh(){if(busy.value)return;appliedLinks=linkFilters();await run(()=>load(1))}
+async function refresh(){if(busy.value)return;await run(()=>load(1,linkSize.value,linkFilters()))}
 function linkValue(l){return {id:l.id,name:l.name,platform:l.platform,account:l.account,operator:l.operator_name,operatorId:l.operator_id||0,expectedOperatorId:l.operator_id||0,productId:l.product_id,pixelId:l.pixel_id||0,dramaId:l.drama_id,episode:l.episode,remark:l.remark,enabled:!!l.enabled}}
 function edit(type,item){
+  if (type==='link' && item && changedFilters.value)return
   if (type==='link' ? !can('traffic.links.manage') : item&&!manageable(item)) return
   originalLink.value=type==='link'?item:null
   requestKey=null
@@ -132,6 +186,7 @@ function edit(type,item){
       dramaId:dramas.value.find(d=>d.published!==false)?.id||'', episode:1, remark:'', enabled:true
     }
     if (!form.value.pixelId) form.value.pixelId=''
+    initialForm=JSON.stringify(form.value);validationHint.value=''
   } else if (type==='product') {
     form.value=item ? {...item,enabled:!!item.enabled} : {name:'',enabled:true}
   } else {
@@ -170,7 +225,10 @@ async function save() {
     form.value=null
     if(type==='pixel' && pixelTest.value?.id===f.id)pixelTest.value=null
     created.value=creating && result?.traffic_id ? result : null
-    if (created.value) nextTick(() => receipt.value?.scrollIntoView({block:'nearest'}))
+    if (created.value) {
+      recent.value=[...recent.value.filter(item=>item.id!==result.id),{...result}]
+      nextTick(() => receipt.value?.scrollIntoView({block:'nearest'}))
+    } else if (type==='link') recent.value=recent.value.filter(item=>item.id!==f.id)
     try { await load() } catch {
       links.value=[]
       reloadFailure.value=(creating?'已创建':'已保存')+'，列表刷新失败，请重新加载列表。'
@@ -185,12 +243,12 @@ async function copyLink(link, parameters=false) {
   copying.value=true
   try {
     await navigator.clipboard.writeText(value)
-    message.value='已复制'+(parameters?'广告参数':'链接')+' · '+link.name+' · '+link.traffic_id.slice(-6)
+    message.value='已复制'+(parameters?'广告参数':'链接')+' · '+linkIdentity(link)
   } catch { error.value='复制失败，请检查剪贴板权限后重试' }
   finally { copying.value=false }
 }
-async function remove(type,item){if(type!=='links'&&!manageable(item))return;if(!(await askAdmin(type==='links'?'删除这个投流链接？历史统计和订单归因将保留。':'确认删除？使用中的配置会受到保护。', '确认删除', true)))return;await run(async()=>{await props.api(trafficBase+type+'/'+item.id,{method:'DELETE'});if(type==='links'&&created.value?.id===item.id)created.value=null;await load()},'已删除')}
-async function toggle(item){await run(async()=>{await props.api(trafficBase+'links/'+item.id,request('PUT',{...linkValue(item),enabled:!item.enabled}));if(created.value?.id===item.id)created.value=null;await load()},item.enabled?'链接已暂停':'链接已启用')}
+async function remove(type,item){if(type==='links' && changedFilters.value)return;if(type!=='links'&&!manageable(item))return;if(!(await askAdmin(type==='links'?'删除这个投流链接？历史统计和订单归因将保留。':'确认删除？使用中的配置会受到保护。', '确认删除', true)))return;await run(async()=>{await props.api(trafficBase+type+'/'+item.id,{method:'DELETE'});if(type==='links'){if(created.value?.id===item.id)created.value=null;recent.value=recent.value.filter(l=>l.id!==item.id)}await load()},'已删除')}
+async function toggle(item){if(changedFilters.value)return;await run(async()=>{await props.api(trafficBase+'links/'+item.id,request('PUT',{...linkValue(item),enabled:!item.enabled}));if(created.value?.id===item.id)created.value=null;recent.value=recent.value.filter(l=>l.id!==item.id);await load()},item.enabled?'链接已暂停':'链接已启用')}
 async function toggleConfig(type,item){if(!manageable(item))return;const body=type==='products'?{name:item.name,enabled:!item.enabled}:{productId:item.product_id,name:item.name,platform:item.platform,pixelCode:item.pixel_code,secret:'',testCode:item.test_code||'',enabled:!item.enabled};await run(async()=>{await props.api(trafficBase+type+'/'+item.id,request('PUT',body));await load()},item.enabled?'已停用':'已启用')}
 async function testPixel(pixel){
   if(busy.value||testingPixel.value!==null||!manageable(pixel)||!can('traffic.pixels.manage'))return
@@ -263,7 +321,22 @@ onMounted(refresh)
     <form v-if="tab==='links'" class="traffic-filters" @submit.prevent="refresh"><AdminDateRange v-model:from="from" v-model:to="to" label="日期范围" :disabled="busy" :max-days="366" @change="refresh" /><label>平台<select v-model="platform"><option value="">全部平台</option><option v-for="p in platforms" :key="p.id" :value="p.id">{{ p.name }}</option></select></label><label class="traffic-query">名称 / 投流 ID<input v-model="query" maxlength="100" placeholder="搜索投流链接" /></label><label v-if="!operator">投手<input v-model="linkOperator" maxlength="80" placeholder="投手名称" /></label><label>广告账户<input v-model="linkAccount" maxlength="100" placeholder="账户名称或编号" /></label><label>产品<SearchableSelect v-model="linkProduct" :options="[{value:'',label:'全部产品'},...products.map(p=>({value:p.id,label:p.name}))]" /></label><label>短剧<SearchableSelect v-model="linkDrama" :options="[{value:'',label:'全部短剧'},...dramaOptions]" /></label><label>指定像素<SearchableSelect v-model="linkPixel" :options="[{value:'',label:'全部像素'},...pixels.map(p=>({value:p.id,label:p.name,keywords:p.pixel_code}))]" /></label><label>状态<select v-model="linkEnabled"><option value="">全部状态</option><option value="yes">已启用</option><option value="no">已暂停</option></select></label><button class="admin-secondary" :disabled="busy">查询</button><button type="button" class="admin-secondary" :disabled="busy" @click="resetLinks()">重置</button></form>
     <AdminTrafficAnalytics v-if="tab==='overview'" :api="api" :dramas="dramas" :products="products" />
     <section v-if="tab==='links'" class="admin-card">
-      <div class="section-head"><div><h2>投流链接</h2><p class="admin-hint">「复制链接」用于直接访问及广告的网站网址；「广告参数」粘贴到广告平台的 URL 参数栏，由平台自动填入广告信息。</p></div><button class="admin-primary" :disabled="busy||!!reloadFailure||!products.length||!dramas.length||!can('traffic.links.manage')" @click="edit('link')">＋ 新建链接</button></div>
+      <div class="section-head"><div><h2>投流链接</h2><p class="admin-hint">网站网址使用「复制链接」。Meta 和 GA4 的参数另行复制，TikTok 暂无参数模板。</p></div><button class="admin-primary" :disabled="busy||!!reloadFailure||!products.length||!dramas.length||!can('traffic.links.manage')" @click="edit('link')">＋ 新建链接</button></div>
+      <p class="admin-hint" v-if="appliedLinks">已应用 · {{ appliedText }}</p>
+      <p v-if="changedFilters" class="traffic-note" role="status">筛选已修改，查询后从第 1 页开始。下方仍是上次结果，操作已暂停。<button type="button" class="admin-secondary" :disabled="busy" @click="refresh">应用筛选</button></p>
+      <div v-if="!busy && !reloadFailure && (!products.length || !pixels.length)" class="traffic-note" role="status">
+        <template v-if="!can('traffic.links.manage')">当前仅可查看，请联系管理员申请建链权限。</template>
+        <template v-else-if="(!products.length && can('traffic.products.manage')) || (editableProducts.length && can('traffic.pixels.manage'))">
+          <button class="admin-secondary" @click="changeTab('pixels')">前往产品与像素</button> 先配置应用产品及对应平台的像素，再新建链接。
+        </template>
+        <template v-else>
+          <label>申请平台 <select v-model="accessPlatform"><option v-for="p in platforms" :key="p.id" :value="p.id">{{p.name}}</option></select></label>
+          <p>请联系管理员。{{assignmentRequest}}</p>
+          <button type="button" class="admin-secondary" @click="copyRequest">复制申请说明</button>
+          <button type="button" class="admin-secondary" @click="refresh">分配后刷新</button>
+        </template>
+      </div>
+      <button v-if="recent.length && can('traffic.links.manage')" type="button" class="admin-secondary" @click="exportBatch">导出本批链接（{{recent.length}}）</button>
       <StudioTableFocus adaptive title="投流链接" :page="linkPage" :total="linkTotal" :error="error">
       <div v-if="reloadFailure" role="alert" class="traffic-error">
         {{ reloadFailure }} <button type="button" class="admin-secondary" :disabled="busy" @click="run(()=>load())">重新加载列表</button>
@@ -273,17 +346,19 @@ onMounted(refresh)
           <strong>已创建 · {{ created.name }}</strong>
           <p>{{ site }} · {{ created.account || '未填广告账户' }} · {{ dramaName(created.drama_id) }} · 第 {{ created.episode }} 集</p>
           <code>{{ created.traffic_id }}</code>
+          <p>{{ parameterHint(created) }}</p>
           <p>{{ created.enabled?'链接已启用 · ':'' }}{{ delivery(created) }}</p>
         </div>
         <div class="traffic-actions">
           <button :disabled="copying" @click="copyLink(created)">复制链接</button>
           <button v-if="created.urlParameters" :disabled="copying" @click="copyLink(created,true)">复制广告参数</button>
+          <button v-if="can('traffic.links.manage')" :disabled="busy||!!reloadFailure" @click="usePrevious">沿用本条设置</button>
           <button :disabled="busy" @click="resetLinks(created.traffic_id)">定位新链接</button>
           <button v-if="can('traffic.links.manage')" :disabled="busy||!!reloadFailure" @click="edit('link')">另建一条</button>
           <button @click="created=null">收起</button>
         </div>
       </section>
-      <div class="table-wrap traffic-link-list">
+      <div class="table-wrap traffic-link-list" :aria-busy="busy">
         <table>
           <thead><tr><th>名称 / 投流 ID</th><th>推广内容</th><th>平台 / 账户</th><th>所选像素</th><th>链接 / 回传条件</th><th>数据</th><th>操作</th></tr></thead>
           <tbody>
@@ -300,24 +375,24 @@ onMounted(refresh)
               <td class="link-status"><span class="traffic-badge" :class="{on:l.enabled}">{{ l.enabled?'已启用':'已暂停' }}</span><small>{{ delivery(l) }}</small></td>
               <td>{{ l.visits }} 次访问<small>{{ l.registrations }} 正式注册 / {{ l.orders }} 提交订单</small></td>
               <td class="link-actions"><div class="traffic-actions">
-                <button :disabled="busy" @click="copyLink(l)">复制链接</button>
-                <button v-if="l.urlParameters" :disabled="busy" @click="copyLink(l,true)">复制广告参数</button>
-                <button v-if="can('traffic.links.manage')" :disabled="busy" @click="edit('link',l)">编辑</button>
-                <button v-if="can('traffic.links.manage')" @click="toggle(l)" :disabled="busy">{{ l.enabled?'暂停':'启用' }}</button>
-                <button v-if="!operator" aria-haspopup="dialog" :disabled="busy" @click="viewLogs(l)">日志</button>
-                <button v-if="can('traffic.links.manage')" class="danger" :disabled="busy" @click="remove('links',l)">删除</button>
+                <button :disabled="busy || changedFilters" @click="copyLink(l)">复制链接</button>
+                <button v-if="l.urlParameters" :disabled="busy || changedFilters" @click="copyLink(l,true)">复制广告参数</button>
+                <button v-if="can('traffic.links.manage')" :disabled="busy || changedFilters" @click="edit('link',l)">编辑</button>
+                <button v-if="can('traffic.links.manage')" @click="toggle(l)" :disabled="busy || changedFilters">{{ l.enabled?'暂停':'启用' }}</button>
+                <button v-if="!operator" aria-haspopup="dialog" :disabled="busy || changedFilters" @click="viewLogs(l)">日志</button>
+                <button v-if="can('traffic.links.manage')" class="danger" :disabled="busy || changedFilters" @click="remove('links',l)">删除</button>
               </div></td>
             </tr>
-            <tr v-if="!links.length"><td colspan="7" class="traffic-empty">{{ reloadFailure ? '等待重新加载' : products.length ? '没有匹配的链接' : '暂无链接，先在「产品与像素」创建应用产品。' }}</td></tr>
+            <tr v-if="!links.length"><td colspan="7" class="traffic-empty">{{ reloadFailure ? '等待重新加载' : '没有匹配的链接' }}</td></tr>
           </tbody>
         </table>
       </div>
-      <AdminPagination :page="linkPage" :size="linkSize" :total="linkTotal" :busy="busy" @update:page="run(()=>load($event))" @update:size="run(()=>load(1,$event))" />
+      <AdminPagination :page="linkPage" :size="linkSize" :total="linkTotal" :busy="busy || changedFilters" @update:page="run(()=>load($event))" @update:size="run(()=>load(1,$event))" />
       </StudioTableFocus>
     </section>
     <template v-if="tab==='pixels'">
       <div class="admin-filter-grid"><label>名称 / 像素编号<input v-model="configQuery" placeholder="搜索产品或像素" /></label><label>启用状态<select v-model="configEnabled"><option value="">全部状态</option><option value="yes">已启用</option><option value="no">已停用</option></select></label><label>像素平台<select v-model="pixelPlatform"><option value="">全部平台</option><option v-for="p in platforms" :key="p.id" :value="p.id">{{p.name}}</option></select></label><label>像素所属产品<SearchableSelect v-model="pixelProduct" :options="[{value:'',label:'全部产品'},...products.map(p=>({value:p.id,label:p.name}))]" /></label><label>像素密钥<select v-model="pixelSecret"><option value="">全部配置</option><option value="yes">已配置</option><option value="no">未配置</option></select></label><button class="admin-secondary" @click="resetConfigs">重置</button></div>
-      <section class="admin-card"><div class="section-head"><div><h2>应用产品</h2><p class="admin-hint">一个产品可配置多个像素；链接可指定产品下的单个像素。</p></div><button class="admin-primary" :disabled="busy||!can('traffic.products.manage')" @click="edit('product')">＋ 新建产品</button></div><div class="traffic-products"><article v-for="p in productPager.items.value" :key="p.id"><AdminIcon name="folder" /><div><strong>{{ p.name }}</strong><small>{{ pixels.filter(px=>px.product_id===p.id).length }} 个像素 · {{ p.enabled?'已启用':'已停用' }}</small></div><div class="traffic-actions"><span v-if="!manageable(p)">共享配置 · 只读，请联系管理员</span><template v-else><button :disabled="busy||!manageable(p)||!can('traffic.products.manage')" @click="edit('product',p)">编辑</button><button :disabled="busy||!manageable(p)||!can('traffic.products.manage')" @click="toggleConfig('products',p)">{{ p.enabled?'停用':'启用' }}</button><button class="danger" :disabled="busy||!manageable(p)||!can('traffic.products.manage')" @click="remove('products',p)">删除</button></template></div></article><p v-if="!filteredProducts.length" class="traffic-empty">创建应用产品，集中管理本网站的推广像素。</p></div><AdminPagination v-model:page="productPager.page.value" v-model:size="productPager.size.value" :total="filteredProducts.length" /></section>
+      <section class="admin-card"><div class="section-head"><div><h2>应用产品</h2><p class="admin-hint">一个产品可配置多个像素；链接可指定产品下的单个像素。</p></div><button class="admin-primary" :disabled="busy||!can('traffic.products.manage')" @click="edit('product')">＋ 新建产品</button></div><div class="traffic-products"><article v-for="p in productPager.items.value" :key="p.id"><AdminIcon name="folder" /><div><strong>{{ p.name }}</strong><small>{{ pixels.filter(px=>px.product_id===p.id).length }} 个像素 · {{ p.enabled?'已启用':'已停用' }}</small></div><div class="traffic-actions"><span v-if="!manageable(p)">共享配置 · 只读，请联系管理员</span><template v-else><button :disabled="busy||!manageable(p)||!can('traffic.products.manage')" @click="edit('product',p)">编辑</button><button :disabled="busy||!manageable(p)||!can('traffic.products.manage')" @click="toggleConfig('products',p)">{{ p.enabled?'停用':'启用' }}</button><button class="danger" :disabled="busy||!manageable(p)||!can('traffic.products.manage')" @click="remove('products',p)">删除</button></template></div></article><p v-if="!filteredProducts.length" class="traffic-empty">{{can('traffic.products.manage')?'请创建应用产品或调整筛选条件。':'请联系管理员为当前站点分配共享配置。'}}</p></div><AdminPagination v-model:page="productPager.page.value" v-model:size="productPager.size.value" :total="filteredProducts.length" /></section>
       <section class="admin-card">
         <div class="section-head"><div><h2>平台像素</h2><p class="admin-hint">服务端密钥只写不读。Google 使用 GA4 测量 ID + API Secret，不等于 Google Ads 离线转化 API。</p></div><button class="admin-primary" :disabled="busy||!editableProducts.length||!can('traffic.pixels.manage')" @click="edit('pixel')">＋ 新建像素</button></div>
         <div class="table-wrap"><table>
@@ -342,7 +417,7 @@ onMounted(refresh)
                 </small>
               </td>
             </tr>
-            <tr v-if="!filteredPixels.length"><td colspan="6" class="traffic-empty">暂无像素；未配置像素也可使用站内归因统计。</td></tr>
+            <tr v-if="!filteredPixels.length"><td colspan="6" class="traffic-empty">暂无匹配像素。旧链接仍可保留站内统计，新建链接必须选择平台匹配的像素。</td></tr>
           </tbody>
         </table></div>
         <AdminPagination v-model:page="pixelPager.page.value" v-model:size="pixelPager.size.value" :total="filteredPixels.length" />
@@ -365,17 +440,22 @@ onMounted(refresh)
       </StudioDialog>
     </component>
     <StudioDialog v-if="form" :title="(form.id?'编辑':'新建')+{link:'投流链接',product:'应用产品',pixel:'平台像素'}[kind]"
-      :size="kind==='product'?'small':'wide'" :locked="busy" :error="error" @close="form=null;error=''">
-      <form class="traffic-form" @submit.prevent="save">
+      :size="kind==='product'?'small':'wide'" :locked="busy" :error="error" @close="closeForm">
+      <form class="traffic-form" @submit.prevent="save" @invalid.capture="showInvalid" @input="validationHint=''" @change="validationHint=''">
       <p v-if="kind==='link'" class="wide traffic-note">投放站点 {{ site }} · {{ dramaName(form.dramaId) }} · 第 {{ form.episode }} 集</p>
       <label class="wide">名称<input v-model="form.name" :maxlength="kind==='link'?100:80" required autofocus /></label>
       <template v-if="kind!=='product'"><label>广告平台<select v-model="form.platform" @change="form.pixelId=''"><option v-for="p in platforms" :key="p.id" :value="p.id">{{ p.name }}</option></select></label><label>应用产品<SearchableSelect v-model.number="form.productId" required @change="form.pixelId=''" :options="(kind==='pixel'?editableProducts:products).map(p => ({ value: p.id, label: p.name + ' · #' + p.id + (p.enabled?'':' · 已停用') }))" placeholder="请选择产品" search-placeholder="搜索产品名称或编号…" aria-label="应用产品" /></label></template>
       <template v-if="kind==='link'"><label>广告账户 ID<input v-model.trim="form.account" maxlength="100" placeholder="选填" /><small v-if="!form.account">选填，留空也会计入投手的回款。</small></label><label v-if="!operator">归属投手<SearchableSelect v-model.number="form.operatorId" :options="[{value:0,label:'未分配'},...operators.map(o=>({value:o.id,label:o.name+' · '+o.username+(o.enabled?'':'（已停用）')}))]" placeholder="选择投手子账户" search-placeholder="搜索投手…" /></label><label v-if="!operator&&!form.operatorId">历史投手标记<input v-model="form.operator" maxlength="80" /></label><label>推广短剧<SearchableSelect v-model.number="form.dramaId" required :options="dramaOptions" placeholder="选择短剧" search-placeholder="搜索短剧名称或编号…" aria-label="推广短剧" /></label><label>起始集数<input ref="episodeInput" :aria-invalid="!!episodeError" type="number" min="1" max="10000" step="1" v-model.number="form.episode" required /></label><p v-if="episodeError" role="alert" class="admin-error wide">{{episodeError}} <button type="button" :disabled="busy" @click="refreshEpisodes">刷新剧集</button></p><label class="wide">指定像素<SearchableSelect required v-model.number="form.pixelId" :options="availablePixels.map(p => ({ value: p.id, label: p.name + ' · ' + p.pixel_code + (p.enabled ? (p.hasSecret ? ' · 已启用' : ' · 缺少密钥') : ' · 已停用，仅站内统计') }))" placeholder="请选择像素" search-placeholder="搜索像素名称或 ID…" aria-label="指定像素" /></label><p v-if="form.pixelId" class="wide traffic-note">{{ formStatus }}</p>
-        <p v-else-if="!availablePixels.length" class="wide traffic-note">此产品和平台下暂无可用像素，请更换选择、先配置像素或联系管理员。</p>
+        <div v-else-if="!availablePixels.length" class="wide traffic-note" role="status">
+          {{pname(form.platform)}} 暂无匹配像素，无法新建链接。旧链接的站内统计不受影响。
+          <span v-if="can('traffic.pixels.manage') && editableProducts.some(p=>p.id===Number(form.productId))">请在「产品与像素」中为本产品配置对应平台像素，完成后回到本页刷新。</span>
+          <template v-else>请联系管理员分配。<button type="button" class="admin-secondary" @click="copyRequest">复制申请说明</button></template>
+          <button type="button" :disabled="busy" class="admin-secondary" @click="refreshOptions">刷新配置</button>
+        </div>
         <p v-if="createInstead" role="status" class="wide traffic-note">已更换短剧、集数或平台。将保留原链接和历史统计，另建投流 ID。请在广告平台更新网址和广告参数。</p>
         <label class="wide">备注<textarea v-model="form.remark" rows="3" maxlength="500"></textarea></label></template>
       <template v-if="kind==='pixel'"><label class="wide">{{ form.platform==='google'?'GA4 测量 ID':'像素 ID' }}<input v-model="form.pixelCode" maxlength="100" :placeholder="form.platform==='google'?'G-XXXXXXXXXX':''" required /></label><label class="wide">{{ form.platform==='google'?'API Secret':'Access Token' }}<input type="password" v-model="form.secret" autocomplete="new-password" maxlength="4000" :placeholder="form.hasSecret?'已配置；留空保留原密钥':'仅保存在服务器，不返回浏览器'" /></label><label v-if="form.platform!=='google'" class="wide">测试事件代码（可选）<input v-model="form.testCode" maxlength="100" /></label><p class="admin-hint wide">启用后将通过服务端发送已允许统计的事件。配置 Meta/TikTok 测试事件代码可在平台测试界面查看。按当前模拟联调开关决定购买回传，事件会保留模拟来源标记。</p></template>
-      <label class="traffic-checkbox wide"><input type="checkbox" v-model="form.enabled" />{{ kind==='pixel'?'启用平台回传':'启用' }}</label><div class="traffic-form-actions wide"><button class="admin-primary" :disabled="busy">{{ busy?'正在保存…':createInstead?'保留原链并新建':'保存' }}</button><button type="button" class="admin-secondary" :disabled="busy" @click="form=null;error=''">取消</button></div>
+      <label class="traffic-checkbox wide"><input type="checkbox" v-model="form.enabled" />{{ kind==='pixel'?'启用平台回传':'启用' }}</label><div class="traffic-form-actions wide"><small v-if="validationHint" role="alert" class="traffic-error">{{validationHint}}</small><button class="admin-primary" :disabled="busy">{{ busy?'正在保存…':createInstead?'保留原链并新建':'保存' }}</button><button type="button" class="admin-secondary" :disabled="busy" @click="closeForm">取消</button></div>
       </form>
     </StudioDialog>
   </div>
@@ -419,7 +499,8 @@ onMounted(refresh)
 .created-link p{margin:4px 0;color:var(--ui-muted)}
 .traffic-link-list .link-drama,.traffic-link-list .link-identity{white-space:normal;overflow-wrap:anywhere;min-width:145px;max-width:260px}
 .link-suffix{display:none}
-@media(max-width:980px){
+.traffic-page>.admin-card{container:linkPanel / inline-size}
+@container linkPanel (max-width:1180px){
  .traffic-page .traffic-link-list,.traffic-link-list table,.traffic-link-list tbody{display:block;width:100%;min-width:0;max-height:none;overflow:visible}
  .traffic-link-list thead,.traffic-link-list .traffic-code{display:none!important}
  .traffic-link-list tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:10px 12px;padding:15px 12px}

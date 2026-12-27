@@ -108,7 +108,17 @@ function outside(event) {
   if (opened.value && !panel.value?.contains(event.target) && !trigger.value?.contains(event.target)) close()
 }
 function onScroll(event) { if (opened.value && !panel.value?.contains(event.target)) place() }
-function checkRequired() { invalid.value = true; void open() }
+async function checkRequired(event) {
+  invalid.value = true
+  const form = event.target.form
+  // Browsers emit invalid on every invalid field. Open only the first one.
+  if (form && form.querySelector(':invalid') !== event.target) return
+  await nextTick()
+  trigger.value?.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})
+  await nextTick()
+  await open()
+  place()
+}
 watch(query, () => { activeIndex.value = filtered.value.findIndex(option => !option.disabled) })
 watch(() => props.disabled, value => { if (value) close() })
 watch(() => props.modelValue, () => { invalid.value = false })

@@ -1,4 +1,6 @@
 <script setup>
+import { linkIdentity } from './traffic-link.js'
+import { downloadCsv } from './admin-csv.js'
 import { useReportPage } from './report-page.js'
 import { metricTone, deliveryTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
@@ -45,7 +47,7 @@ const activeFilters=computed(()=>{
   const platform={facebook:'Facebook / Meta',tiktok:'TikTok',google:'Google',manual:'人工归属'}
   return [
     ['platform','平台',platform[a.platform]],['operator','投手'],['account','广告账户'],
-    ['linkId','投流链接',find(options.value.links,a.linkId)?.name],
+    ['linkId','投流链接',linkIdentity(find(options.value.links,a.linkId))],
     ['productId','产品',find(props.products,a.productId)?.name],
     ['dramaId','推广短剧',a.dramaId && displayDramaTitle(find(props.dramas,a.dramaId)||{id:a.dramaId,title:a.dramaId})],
     ['campaign_id','Campaign'],['adset_id','Ad set'],['ad_id','Ad'],['q','关键词']
@@ -218,7 +220,10 @@ const groupLabel = row => groupPage.query?.dimension === 'drama' ? displayDramaT
 function exportPage(rows,name){
   if (!may('export') || !rows.length || (rows === groups.value.items && groupBlocked.value) ||
       (rows === details.value.items && detailBlocked.value)) return
-  const keys=rows===groups.value.items?['dimensionId',...groupColumns.value]:Object.keys(rows[0]);const escape=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';const csv='\uFEFF'+[keys,...rows.map(r=>keys.map(k=>adminExportValue(k,rows===groups.value.items&&k==='label'?groupLabel(r):r[k])))].map(r=>r.map(escape).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`投流-${name}-${applied.value.from}-${applied.value.to}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+  const keys=rows===groups.value.items?['dimensionId',...groupColumns.value]:Object.keys(rows[0])
+  const values=rows.map(r=>keys.map(k=>adminExportValue(k,rows===groups.value.items&&k==='label'?groupLabel(r):r[k])))
+  downloadCsv([keys,...values], '投流-'+name+'-'+applied.value.from+'-'+applied.value.to+'.csv')
+}
 onMounted(async()=>{
   if(props.detailScope){
     applied.value={...props.detailScope}
@@ -260,7 +265,7 @@ onMounted(async()=>{
         <div class="analytics-fields">
         <label>平台<select v-model="filters.platform"><option value="">全部平台</option><option value="facebook">Facebook / Meta</option><option value="tiktok">TikTok</option><option value="google">Google</option><option value="manual">人工归属</option></select></label>
         <label v-if="!restricted&&!fixedFilters.operatorId">投手<SearchableSelect v-model="filters.operator" :options="selectOptions(options.operators,'name')" search-placeholder="搜索投手…" /></label><label v-else>当前投手<strong>{{ operatorName||options.operators[0]?.name||'我的账号' }}</strong></label>
-        <label>投流链接<SearchableSelect v-model="filters.linkId" :options="selectOptions(options.links.map(l=>({...l,name:l.name+(l.deleted?'（已删除）':'')})))" search-placeholder="搜索链接或投流 ID…" /></label>
+        <label>投流链接<SearchableSelect v-model="filters.linkId" :options="selectOptions(options.links.map(l=>({...l,name:linkIdentity(l)+(l.deleted?'（已删除）':'')})))" search-placeholder="搜索链接或投流 ID…" /></label>
         <label>广告账户<SearchableSelect v-model="filters.account" :options="selectOptions(options.accounts,'name')" search-placeholder="搜索账户…" /></label>
         <label v-if="!restricted">产品<SearchableSelect v-model="filters.productId" :options="selectOptions(products)" search-placeholder="搜索产品…" /></label>
         <label>推广短剧<SearchableSelect drama v-model="filters.dramaId" :options="selectOptions((dramas||[]).map(d=>({...d,name:d.title})))" search-placeholder="搜索短剧…" /></label>

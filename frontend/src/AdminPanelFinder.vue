@@ -1,15 +1,24 @@
 <script setup>
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription, DialogClose, DialogTrigger } from 'reka-ui'
+import { useOperatorPermission } from './operator-permissions.js'
+import { normalizeSearch } from './catalog-search.js'
 import { Menu, Search, X, Check, ArrowUpRight } from '@lucide/vue'
 
 const props = defineProps({ groups:Array, active:String, icons:Object })
 const emit = defineEmits(['select'])
 const visible = ref(false), query = ref(''), index = ref(0), results = ref(null)
+const can = useOperatorPermission()
+function aliases(id) {
+  if (id==='traffic') return ['投流链接','像素',can('traffic.links.manage')?'建链 新建链接':''].join(' ')
+  if (id==='library') return '选剧 查剧 搜剧 分集'
+  if (id==='marketing' && can('marketing.entry')) return '录入 填消耗 补录'
+  return ''
+}
 const pages = computed(() => {
-  const term = query.value.trim().toLowerCase()
+  const term = normalizeSearch(query.value.trim())
   return props.groups.flatMap(g => g.items.map(item => ({ ...item, category:g.label })))
-    .filter(item => (item.name+' '+item.category+' '+item.id).toLowerCase().includes(term))
+    .filter(item => normalizeSearch([item.name,item.category,item.id,aliases(item.id)].join(' ')).includes(term))
 })
 watch(query, () => index.value=0)
 watch(visible, value => {

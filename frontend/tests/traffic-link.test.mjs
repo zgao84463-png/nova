@@ -9,7 +9,7 @@ import { adminDate, adminDay } from '../src/admin-time.js'
 import { assignmentMessage } from '../src/operator-assignment.js'
 import { usePagination } from '../src/use-pagination.js'
 import { provideTrafficDraft, useTrafficDraft } from '../src/traffic-draft.js'
-import { deliveryStatus, episodeUrl, needsNewLink } from '../src/traffic-link.js'
+import { deliveryStatus, episodeUrl, needsNewLink, linkIdentity, similarLink, linkExport } from '../src/traffic-link.js'
 
 const link = {
   id: 18, name: 'sample', account: 'fixture', operator_id: 3, traffic_id: 'tsample',
@@ -84,10 +84,10 @@ async function setup({ operator = true, draft, answer = true } = {}) {
     useAdminConfirm: () => async text => { state.questions.push(text); return state.answer },
     useTrafficDraft: () => ({ take: () => draft }), useOperatorPermission: () => () => true,
     useDramaTitle: () => row => row.title, onMounted() {}, usePagination, assignmentMessage,
-    adminDate, adminDay, needsNewLink, deliveryStatus, URLSearchParams, crypto: webcrypto,
+    adminDate, adminDay, needsNewLink, deliveryStatus, linkIdentity, similarLink, URLSearchParams, crypto: webcrypto,
     navigator: { clipboard: { writeText: async value => state.copied.push(value) } }
   })
-  vm.runInContext(script + '\nglobalThis.subject={form,edit,save,load,created,copyLink,reloadFailure,createInstead,refresh}', scope)
+  vm.runInContext(script + '\nglobalThis.subject={form,edit,save,load,created,copyLink,reloadFailure,createInstead,refresh,usePrevious,query,changedFilters,closeForm}', scope)
   Object.assign(state, scope.subject)
   await state.refresh()
   return state
@@ -159,4 +159,40 @@ test('paused copy and administrator reassignment both require confirmation', asy
   await s.save()
   assert.equal(s.writes.length, 1)
   assert.equal(s.writes[0].body.operatorId, 5)
+})
+
+test('new draft reuses available fields only and resets identity, stale queries suspend actions',async()=>{
+  const s=await setup()
+  s.edit('link')
+  Object.assign(s.form.value,{name:'sample',pixelId:4})
+  await s.save()
+  await s.usePrevious()
+  assert.equal(s.form.value.id,undefined)
+  assert.equal(s.form.value.name,'')
+  assert.equal(s.form.value.account,'fixture')
+  assert.equal(s.form.value.episode,4)
+  s.form.value.name='second'
+  s.answer=false
+  await s.closeForm()
+  assert.equal(s.form.value.name,'second')
+  await s.save()
+  assert.notEqual(s.writes[0].body.requestKey,s.writes[1].body.requestKey)
+  s.query.value='next group'
+  assert.ok(s.changedFilters.value)
+  s.edit('link',link)
+  assert.equal(s.form.value,null)
+  await s.refresh()
+  assert.equal(s.changedFilters.value,false)
+  assert.ok(s.reads.at(-2).includes('page=1'))
+})
+test('copy and link export retain platform, account and identity without substituting missing templates',async()=>{
+  const {csvText}=await import('../src/admin-csv.js')
+  assert.match(linkIdentity(link),/Meta.*fixture.*#18/)
+  assert.equal(similarLink(link,{products,pixels:[],dramas:[]}),null)
+  assert.equal(similarLink(link,{products,pixels,dramas:[{id:105,published:false}]}),null)
+  const rows=linkExport([link,{...link,name:'=test',platform:'tiktok',urlParameters:''}])
+  assert.equal(rows[1][5],'ad_id=sample')
+  assert.equal(rows[2][5],'')
+  assert.match(rows[2][6],/暂无参数模板/)
+  assert.match(csvText(rows),/"'=test"/)
 })

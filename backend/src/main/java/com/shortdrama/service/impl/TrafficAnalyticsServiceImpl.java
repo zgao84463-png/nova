@@ -549,7 +549,7 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
     @Override
     public Map<String,Object> options() {
         Map<String,Object> out=new LinkedHashMap<>();
-        out.put("links",jdbc.queryForList("SELECT id,name,traffic_id,operator_name,account,deleted FROM nova_ad_link ORDER BY id DESC"));
+        out.put("links",jdbc.queryForList("SELECT id,name,traffic_id,operator_name,platform,account,deleted FROM nova_ad_link ORDER BY id DESC"));
         out.put("operators",jdbc.queryForList("SELECT DISTINCT COALESCE(NULLIF(operator_name,''),'未设置') AS name FROM nova_ad_link ORDER BY name"));
         out.put("accounts",jdbc.queryForList("SELECT DISTINCT COALESCE(NULLIF(account,''),'未设置') AS name FROM nova_ad_link ORDER BY name"));
         out.put("currencies",jdbc.queryForList("SELECT DISTINCT currency FROM nova_payment_order ORDER BY currency"));return out;

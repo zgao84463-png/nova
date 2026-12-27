@@ -211,7 +211,7 @@ public class OperatorServiceImpl implements OperatorService {
     }
     @Override public Map<String,Object> options(long operatorId){
         Map<String,Object> out=new LinkedHashMap<>();
-        out.put("links",jdbc.queryForList("SELECT id,name,traffic_id,operator_name,account,deleted FROM nova_ad_link WHERE operator_id=? ORDER BY id DESC",operatorId));
+        out.put("links",jdbc.queryForList("SELECT id,name,traffic_id,operator_name,platform,account,deleted FROM nova_ad_link WHERE operator_id=? ORDER BY id DESC",operatorId));
         out.put("operators",jdbc.queryForList("SELECT name FROM nova_ad_operator WHERE id=?",operatorId));
         out.put("accounts",jdbc.queryForList("SELECT DISTINCT COALESCE(NULLIF(account,''),'未设置') AS name FROM nova_ad_link WHERE operator_id=? ORDER BY name",operatorId));
         out.put("currencies",jdbc.queryForList("SELECT DISTINCT o.currency FROM nova_payment_order o" + ManualAttributionServiceImpl.ORDER_JOINS + " WHERE l.operator_id=?",operatorId));
