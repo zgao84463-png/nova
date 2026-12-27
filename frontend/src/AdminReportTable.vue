@@ -1,4 +1,5 @@
 <script setup>
+import { reportTone } from './admin-metrics.js'
 import StudioDialog from './StudioDialog.vue'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Columns3 } from '@lucide/vue'
@@ -136,7 +137,8 @@ watch([()=>props.rows,sort,descending],()=>{
         </thead>
         <tbody>
           <tr v-for="(row,i) in ordered" :key="rowKey?rowKey(row):i">
-            <td v-for="col in visible" :key="col.key" :class="{fixed:col.fixed,numeric:col.numeric}" :style="col.style">
+            <td v-for="col in visible" :key="col.key" :class="{fixed:col.fixed,numeric:col.numeric}" :style="col.style"
+                :data-metric="reportTone(col, row)">
               <slot :name="'cell-'+col.key" :row="row" :column="col">{{ col.format ? col.format(row[col.key],row) : row[col.key] ?? '—' }}</slot>
             </td>
           </tr>
@@ -180,6 +182,7 @@ watch([()=>props.rows,sort,descending],()=>{
 .report-grid th[aria-sort=ascending],.report-grid th[aria-sort=descending] {color:var(--indigo-11)}
 .report-grid .report-groups th {font-size:13px;padding:9px 13px;background:var(--slate-3);border-right:1px solid var(--slate-6)}
 .report-grid .numeric {text-align:right}
+.report-grid td[data-metric] {color:var(--metric-ink,var(--slate-12))}
 .report-grid td.fixed,.report-grid th.fixed {position:sticky;z-index:1;white-space:normal;box-shadow:1px 0 var(--slate-6)}
 .report-grid tr:hover td {background:var(--indigo-2)}
 .report-grid .report-empty {text-align:center;padding:40px;color:var(--slate-11)}

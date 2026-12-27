@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import StudioInspector from './StudioInspector.vue'
@@ -648,7 +649,11 @@ onUnmounted(() => {
       <form class="admin-card admin-empty" @submit.prevent="login"><span class="login-shield"><AdminIcon name="shield" :size="24" /></span><h2>后台登录</h2><p class="studio-access-hint">{{ workspace.name }} · 内容与投放管理</p><label>后台账号<input v-model="adminUsername" autocomplete="username" placeholder="管理员或投手账号" /></label><label>登录密码<input v-model="adminPassword" type="password" autocomplete="current-password" placeholder="请输入登录密码" /></label><button class="admin-primary" :disabled="loginBusy">{{ loginBusy ? '正在登录…' : '登录' }}<AdminIcon name="chevron" :size="17" /></button><p v-if="error" class="admin-error" role="alert">{{ error }}</p><p class="login-footnote"><AdminIcon name="shield" :size="13" /> 仅限授权管理员及投手访问</p></form>
     </section>
     <template v-else>
-<div v-if="!isOperator && activePanel === 'library' && catalogReady" class="admin-stats"><div><span class="stat-icon"><AdminIcon name="film" :size="22" /></span><div><span>短剧作品</span><strong>{{ overview.dramaCount }}<small>部</small></strong></div></div><div><span class="stat-icon mint"><AdminIcon name="play" :size="22" /></span><div><span>已发布剧集</span><strong>{{ overview.episodeCount }}<small>集</small></strong></div></div><div><span class="stat-icon peach"><AdminIcon name="clock" :size="22" /></span><div><span>进行中任务</span><strong>{{ activeJobs.length }}<small>个</small></strong></div></div></div>
+      <div v-if="!isOperator && activePanel === 'library' && catalogReady" class="admin-stats metric-tiles">
+        <div :data-metric="metricTone('volume', overview.dramaCount)"><span class="stat-icon"><AdminIcon name="film" :size="22" /></span><div><span>短剧作品</span><strong>{{ overview.dramaCount }}<small>部</small></strong></div></div>
+        <div :data-metric="metricTone('income', overview.episodeCount)"><span class="stat-icon"><AdminIcon name="play" :size="22" /></span><div><span>已发布剧集</span><strong>{{ overview.episodeCount }}<small>集</small></strong></div></div>
+        <div :data-metric="metricTone('warning', activeJobs.length)"><span class="stat-icon"><AdminIcon name="clock" :size="22" /></span><div><span>进行中任务</span><strong>{{ activeJobs.length }}<small>个</small></strong></div></div>
+      </div>
 <div class="studio-context" v-if="activePanel==='library' && isOperator">只读片库</div>
       <p v-if="message" class="admin-success global-message" role="status"><AdminIcon name="check" :size="18" />{{ message }}<button aria-label="关闭提示" @click="message=''">×</button></p><p v-if="error && !editor" class="admin-error global-message" role="alert"><AdminIcon name="alert" :size="18" />{{ error }}<button aria-label="关闭提示" @click="error=''">×</button></p>
       <div v-if="needsDramaOptions && optionsError && !catalogReady" class="admin-error" role="alert">
@@ -758,3 +763,4 @@ onUnmounted(() => {
 <style src="./studio-popups.css"></style>
 <style src="./studio-theme.css"></style>
 <style src="./studio-design.css"></style>
+<style src="./studio-metrics.css"></style>

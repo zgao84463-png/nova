@@ -1,0 +1,103 @@
+@import '@radix-ui/colors/blue.css';
+@import '@radix-ui/colors/teal.css';
+@import '@radix-ui/colors/orange.css';
+@import '@radix-ui/colors/violet.css';
+
+/* Category is carried by the metric, including inside expanded report dialogs.
+   Slate labels and units keep the emphasis on the number. */
+:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric] {
+  --metric-ink:var(--ui-muted);
+  --metric-soft:var(--ui-wash);
+  --metric-edge:var(--ui-line);
+  --metric-mark:var(--slate-9);
+  font-variant-numeric:tabular-nums;
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="volume"] {
+  --metric-ink:var(--night-info,color-mix(in srgb,var(--blue-11) 80%,var(--blue-12)));
+  --metric-soft:var(--night-info-soft,var(--blue-3));
+  --metric-edge:var(--night-info-border,var(--blue-6));
+  --metric-mark:var(--blue-9);
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="income"] {
+  --metric-ink:var(--night-success,color-mix(in srgb,var(--teal-11) 74%,var(--teal-12)));
+  --metric-soft:var(--night-success-soft,var(--teal-3));
+  --metric-edge:var(--night-success-border,var(--teal-6));
+  --metric-mark:var(--teal-9);
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="rate"] {
+  --metric-ink:var(--night-accent,var(--violet-11));
+  --metric-soft:var(--night-accent-soft,var(--violet-3));
+  --metric-edge:var(--night-accent-border,var(--violet-6));
+  --metric-mark:var(--violet-9);
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) :is([data-metric="spend"],[data-metric="warning"]) {
+  --metric-ink:var(--night-warning,color-mix(in srgb,var(--orange-11) 82%,var(--orange-12)));
+  --metric-soft:var(--night-warning-soft,var(--orange-3));
+  --metric-edge:var(--night-warning-border,var(--orange-6));
+  --metric-mark:var(--orange-9);
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="danger"] {
+  --metric-ink:var(--ui-danger);
+  --metric-soft:var(--night-danger-soft,var(--red-3));
+  --metric-edge:var(--night-danger-border,var(--red-6));
+  --metric-mark:var(--red-9);
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) :is(td,span,b,strong,dd,em)[data-metric],
+:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric] > :is(strong,b),
+:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric] > :is(span,h2) > svg:first-child {
+  color:var(--metric-ink);
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) :is(.table-wrap,.studio-table-viewport,.heatmap-scroll) td[data-metric] {
+  color:var(--metric-ink);
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) td[data-metric]:not([data-metric="muted"]) {
+  font-weight:650;
+}
+:is(.admin-shell,.studio-popup,.studio-dialog) .metric-tag[data-metric]:not([data-metric="muted"]) {
+  display:inline-flex;
+  align-items:center;
+  background:var(--metric-soft);
+  color:var(--metric-ink);
+  border-radius:6px;
+  padding:2px 7px;
+  font-weight:650;
+  line-height:1.45;
+}
+
+/* The primary row gets a quiet surface. Tables and secondary totals use ink only. */
+:is(.admin-shell,.studio-popup) .metric-tiles {
+  gap:clamp(8px,1cqi,14px);
+}
+:is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] {
+  min-width:0;
+  padding:clamp(13px,1.55cqi,22px);
+  background:color-mix(in srgb,var(--metric-soft) 76%,var(--ui-paper));
+  border:1px solid color-mix(in srgb,var(--metric-edge) 57%,var(--ui-paper));
+  border-radius:14px;
+  box-shadow:none;
+}
+:is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] > span:first-child {
+  color:var(--ui-ink);
+  font-weight:550;
+}
+:is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] > strong {
+  color:var(--metric-ink);
+  overflow-wrap:anywhere;
+}
+:is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] > small {
+  color:var(--ui-muted);
+  text-wrap:pretty;
+}
+:is(.admin-shell,.studio-popup) .metric-tiles > [data-metric="muted"] {
+  background:var(--ui-paper);
+  border-color:var(--ui-line);
+}
+@media (max-width:600px) {
+  :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] {
+    padding:13px;
+    border-radius:11px;
+  }
+}
+@media (forced-colors:active) {
+  :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] {border-color:CanvasText}
+}

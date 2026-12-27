@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone, roiTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { Wallet, CreditCard, ReceiptText, CircleDollarSign, ChartNoAxesColumn, Download, RefreshCw, SlidersHorizontal, Plus } from '@lucide/vue'
@@ -67,15 +68,15 @@ const columns = computed(() => [
   {key:'day',label:'批次日期',pinned:true,group:'批次归属'},
   ...(!props.operator?[{key:'operatorName',label:'投手',group:'批次归属'}]:[]),
   {key:'label',label:'资源',group:'批次归属'},
-  {key:'spendMinor',label:'每日消耗',numeric:true,group:'手工消耗',format:(v,r)=>r.spendRecorded?money(v):'—'},
+  {key:'spendMinor',metric:'spend',label:'每日消耗',numeric:true,group:'手工消耗',format:(v,r)=>r.spendRecorded?money(v):'—'},
   {key:'cumulativeSpendMinor',label:'累计消耗',numeric:true,group:'手工消耗',format:v=>money(v)},
   {key:'spendChange',label:'消耗环比',numeric:true,group:'手工消耗',format:v=>change(v)},
   {key:'spendUpdatedAt',label:'消耗更新时间',default:false,group:'手工消耗',format:v=>adminDate(v)},
-  {key:'customers',label:'新增客户（人）',numeric:true,group:'当日充值'},
-  {key:'firstRevenueMinor',label:'当日充值',numeric:true,group:'当日充值',format:v=>money(v)},
+  {key:'customers',metric:'volume',label:'新增客户（人）',numeric:true,group:'当日充值'},
+  {key:'firstRevenueMinor',metric:'income',label:'当日充值',numeric:true,group:'当日充值',format:v=>money(v)},
   {key:'firstRoi',label:'当日 ROI',numeric:true,group:'当日充值',format:v=>roi(v)},
   {key:'return365Minor',label:'下单日起 365 天回款',numeric:true,group:'长期回款',format:v=>money(v)},
-  ...(!props.operator?[{key:'totalRoi',label:'总充 ROI',group:'管理员专属',format:v=>roi(v)},{key:'retainedCustomers',label:'持续扣款客户（人）',group:'管理员专属'}]:[]),
+  ...(!props.operator?[{key:'totalRoi',metric:'rate',label:'总充 ROI',group:'管理员专属',format:v=>roi(v)},{key:'retainedCustomers',label:'持续扣款客户（人）',group:'管理员专属'}]:[]),
   {key:'health',label:'状态 / 异常',group:'诊断',format:v=>health(v)},
   {key:'actions',label:'操作',group:'诊断',export:false,sortable:false}
 ])
@@ -363,12 +364,12 @@ onMounted(() => {
     <div v-if="rulesFailed" class="marketing-error report-notice" role="alert">阈值暂时无法加载。<button @click="loadRules">重新加载阈值</button></div>
 
     <MarketingSpendEntry v-if="showEntry" :api="api" :operator="operator" :options="options" :initial="entryInitial" @close="showEntry = false" @saved="entrySaved" />
-    <div v-if="data" class="marketing-overview">
-      <article><span><Wallet :size="17" aria-hidden="true" />投手总消耗</span><strong>{{ money(data.overview?.totalSpendMinor) }}</strong><small>历次录入消耗之和</small></article>
-      <article><span><CreditCard :size="17" aria-hidden="true" />本月总消耗</span><strong>{{ money(data.overview?.monthSpendMinor) }}</strong><small>UTC−7 自然月</small></article>
-      <article class="recovery-total"><span><ReceiptText :size="17" aria-hidden="true" />总回收</span><strong>{{ money(data.overview?.totalRecoveryMinor) }}</strong><small>主动充值实付累计</small></article>
-      <article class="recovery-month"><span><CircleDollarSign :size="17" aria-hidden="true" />本月回收</span><strong>{{ money(data.overview?.monthRecoveryMinor) }}</strong><small>UTC−7 本月到账</small></article>
-      <article class="overview-roi"><span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI</span><strong>{{ roi(data.overview?.monthRoi) }}</strong><small>本月主动充值 ÷ 本月消耗</small></article>
+    <div v-if="data" class="marketing-overview metric-tiles">
+      <article :data-metric="metricTone('spend', data.overview?.totalSpendMinor)"><span><Wallet :size="17" aria-hidden="true" />投手总消耗</span><strong>{{ money(data.overview?.totalSpendMinor) }}</strong><small>历次录入消耗之和</small></article>
+      <article :data-metric="metricTone('spend', data.overview?.monthSpendMinor)"><span><CreditCard :size="17" aria-hidden="true" />本月总消耗</span><strong>{{ money(data.overview?.monthSpendMinor) }}</strong><small>UTC−7 自然月</small></article>
+      <article :data-metric="metricTone('income', data.overview?.totalRecoveryMinor)"><span><ReceiptText :size="17" aria-hidden="true" />总回收</span><strong>{{ money(data.overview?.totalRecoveryMinor) }}</strong><small>主动充值实付累计</small></article>
+      <article :data-metric="metricTone('income', data.overview?.monthRecoveryMinor)"><span><CircleDollarSign :size="17" aria-hidden="true" />本月回收</span><strong>{{ money(data.overview?.monthRecoveryMinor) }}</strong><small>UTC−7 本月到账</small></article>
+      <article :data-metric="roiTone(data.overview?.monthRoi)"><span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI</span><strong>{{ roi(data.overview?.monthRoi) }}</strong><small>本月主动充值 ÷ 本月消耗</small></article>
     </div>
 
     <StudioDialog v-if="!operator && ruleDraft" title="盈利与异常预警阈值" :locked="saving" :error="rulesError" @close="ruleDraft=null">
@@ -386,7 +387,16 @@ onMounted(() => {
       <div class="marketing-freshness"><span>报表生成 {{ adminDate(data.generatedAt) }}（UTC−7）<template v-if="data.snapshot"> · 1 分钟内翻页沿用本次结果</template></span><span v-if="data.historyAsOf">历史到账汇总于 {{ adminDate(data.historyAsOf) }} · 今日实时 · 刷新可查最新明细</span><span>手工消耗更新 {{ adminDate(data.freshness?.lastSpendUpdatedAt) }}</span><strong v-if="data.freshness?.missingSpendBatches">{{ data.freshness.missingSpendBatches }} 个已有批次待补录消耗</strong></div>
       <section class="marketing-card selected-metrics">
         <div class="marketing-section-head"><h3>所选批次概览</h3><span>{{ data.from }}<template v-if="data.to!==data.from"> 至 {{ data.to }}</template> · {{ data.currency }} · UTC−7</span></div>
-        <div class="marketing-kpis" :class="{ compact: operator }"><article><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article><article><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article><article><span>当日充值金额</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article><article :class="summary.health?.toLowerCase()"><span>当日充值 ROI</span><strong>{{ roi(summary.firstRoi) }}</strong><small>{{ health(summary.health) }}</small></article><article><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article><article><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article><article v-if="!operator"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>批次全生命周期回款</small></article><article v-if="!operator"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article></div>
+        <div class="marketing-kpis" :class="{ compact: operator }">
+          <article :data-metric="metricTone('spend', summary.spendMinor)"><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article>
+          <article :data-metric="metricTone('volume', summary.customers)"><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article>
+          <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>当日充值金额</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article>
+          <article :data-metric="roiTone(summary.firstRoi, summary.health)"><span>当日充值 ROI</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ health(summary.health) }}</small></article>
+          <article :data-metric="metricTone('income', summary.periodRevenueMinor)"><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article>
+          <article><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article>
+          <article v-if="!operator" :data-metric="roiTone(summary.totalRoi)"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>批次全生命周期回款</small></article>
+          <article v-if="!operator"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article>
+        </div>
       </section>
       <MarketingInsights v-if="summaryFilter && can('marketing.returns')" :api="api" :query="summaryFilter" :operator="operator" />
       <MarketingRoiSummary v-if="summaryFilter && !dramaView" :api="api" :query="summaryFilter"
@@ -408,8 +418,8 @@ onMounted(() => {
           <div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table>
             <thead><tr><th>批次日期</th><th>每日消耗</th><th>新增客户</th><th>当日充值</th><th>当日 ROI</th><th v-if="can('marketing.returns')">操作</th></tr></thead>
             <tbody><tr v-for="row in resourcePage.items" :key="row.day+'-'+row.operatorId+'-'+row.resourceId">
-              <td>{{ row.day }}</td><td>{{ row.spendRecorded ? money(row.spendMinor) : '—' }}</td>
-              <td>{{ row.customers ?? 0 }}</td><td>{{ money(row.firstRevenueMinor) }}</td><td>{{ roi(row.firstRoi) }}</td>
+              <td>{{ row.day }}</td><td :data-metric="metricTone('spend',row.spendRecorded ? row.spendMinor : null)">{{ row.spendRecorded ? money(row.spendMinor) : '—' }}</td>
+              <td>{{ row.customers ?? 0 }}</td><td :data-metric="metricTone('income',row.firstRevenueMinor)">{{ money(row.firstRevenueMinor) }}</td><td :data-metric="roiTone(row.firstRoi,row.health)">{{ roi(row.firstRoi) }}</td>
               <td v-if="can('marketing.returns')"><button class="admin-secondary" aria-haspopup="dialog" @click="openBatch(row,resource.filters)">365 天回报</button></td>
             </tr><tr v-if="!resourcePage.items.length"><td :colspan="can('marketing.returns')?6:5">当前资源暂无批次</td></tr></tbody>
           </table></div>
@@ -428,7 +438,11 @@ onMounted(() => {
         <template #heading><div class="marketing-section-head"><h3>每日批次对比 <small>{{ data.total }} 个批次</small></h3><span class="marketing-note">消耗环比为相同资源与前一日比较</span></div></template>
         <AdminReportTable :columns="columns" :rows="data.items" :preference-key="'nova-marketing-columns-'+scope" :row-key="r=>r.operatorId+'-'+r.day+'-'+r.resourceId" :busy="loading" @columns="visibleColumns=$event">
           <template #cell-label="{row}"><div class="marketing-resource"><strong>{{ resourceLabel(row) }}</strong><small>{{ row.resourceId }}</small></div></template>
-          <template #cell-firstRoi="{row}"><b :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]">{{ roi(row.firstRoi) }}</b></template>
+          <template #cell-firstRoi="{row}">
+            <b :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]" :title="health(row.health)">
+              {{ roi(row.firstRoi) }}
+            </b>
+          </template>
           <template #cell-health="{row}"><span :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]">{{ row.future?'未到期':!row.spendRecorded?'待补录':health(row.health) }}</span><small v-for="alert in row.alerts" :key="alert" class="marketing-warning">{{ alert }}</small></template>
           <template #cell-actions="{row}"><div class="marketing-row-actions"><button v-if="can('marketing.returns')" aria-haspopup="dialog" @click="openBatch(row)">365 天回报</button></div></template>
         </AdminReportTable>
@@ -451,7 +465,7 @@ onMounted(() => {
             </div>
           </div>
           <MarketingChart v-if="!showDaily" :rows="curve.items" :field="curveMode" label="365 天批次回款曲线" :currency="curve.currency" color="var(--ui-teal,#0a9484)" />
-          <template v-else><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>天数</th><th>日期（UTC−7）</th><th>每日回款</th><th>累计回款</th></tr></thead><tbody><tr v-for="row in curve.items.slice((curvePage - 1) * 20, curvePage * 20)" :key="row.day"><td>第 {{ row.dayIndex }} 天</td><td>{{ row.day }}{{ row.future ? '（尚未发生）' : '' }}</td><td>{{ row.future ? '未到期' : money(row.revenueMinor) }}</td><td>{{ row.future ? '—' : money(row.cumulativeMinor) }}</td></tr></tbody></table></div><AdminPagination :page="curvePage" :size="20" :total="365" @update:page="curvePage = $event" /></template>
+          <template v-else><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>天数</th><th>日期（UTC−7）</th><th>每日回款</th><th>累计回款</th></tr></thead><tbody><tr v-for="row in curve.items.slice((curvePage - 1) * 20, curvePage * 20)" :key="row.day"><td>第 {{ row.dayIndex }} 天</td><td>{{ row.day }}{{ row.future ? '（尚未发生）' : '' }}</td><td :data-metric="row.future ? undefined : metricTone('income',row.revenueMinor)">{{ row.future ? '未到期' : money(row.revenueMinor) }}</td><td>{{ row.future ? '—' : money(row.cumulativeMinor) }}</td></tr></tbody></table></div><AdminPagination :page="curvePage" :size="20" :total="365" @update:page="curvePage = $event" /></template>
         </section>
       </StudioDialog>
 
@@ -459,7 +473,7 @@ onMounted(() => {
         :subtitle="selectedBatch.label+' · '+selectedBatch.from+' · UTC−7'" size="full" stable :error="paymentError" @close="closePayments">
         <button v-if="paymentError" type="button" class="admin-secondary" @click="loadPayments(paymentTarget)">重试</button>
         <p v-if="paymentBusy && !payments" class="studio-status" role="status">正在读取充值明细…</p>
-        <template v-if="payments"><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>订单</th><th>客户</th><th>金额</th><th>类型</th><th>到账时间（UTC−7）</th><th>广告账户</th></tr></thead><tbody><tr v-for="p in payments.items" :key="p.id"><td><button type="button" class="batch-order-link" aria-haspopup="dialog" @click="order=p">{{ p.id }}</button></td><td>{{ p.subject }}</td><td>{{ money(p.price_minor) }}</td><td>{{ p.charge_type === 'RENEWAL' ? '续费' : '首单 / 复购' }}</td><td>{{ adminDate(p.paid_at) }}</td><td>{{ p.account_id }}</td></tr><tr v-if="!payments.items.length"><td colspan="6" class="marketing-empty">该批次暂无真实支付</td></tr></tbody></table></div><AdminPagination :page="paymentPage" :size="20" :total="payments.total" :busy="paymentBusy" @update:page="loadPayments($event)" /></template>
+        <template v-if="payments"><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>订单</th><th>客户</th><th>金额</th><th>类型</th><th>到账时间（UTC−7）</th><th>广告账户</th></tr></thead><tbody><tr v-for="p in payments.items" :key="p.id"><td><button type="button" class="batch-order-link" aria-haspopup="dialog" @click="order=p">{{ p.id }}</button></td><td>{{ p.subject }}</td><td :data-metric="metricTone('income',p.price_minor)">{{ money(p.price_minor) }}</td><td>{{ p.charge_type === 'RENEWAL' ? '续费' : '首单 / 复购' }}</td><td>{{ adminDate(p.paid_at) }}</td><td>{{ p.account_id }}</td></tr><tr v-if="!payments.items.length"><td colspan="6" class="marketing-empty">该批次暂无真实支付</td></tr></tbody></table></div><AdminPagination :page="paymentPage" :size="20" :total="payments.total" :busy="paymentBusy" @update:page="loadPayments($event)" /></template>
         <AdminOrderDetail v-if="order" :order="order" :api="api" @close="order=null"/>
       </StudioDialog>
       <footer class="marketing-note marketing-footnote"><p>{{ data.note }}</p><p>{{ data.ledgerNote }} 未关联投流链接的订单计入未分配。新增客户按正式注册来源统计，先以游客结账的客户保留首次结账批次。正式注册人数和实际到账请查看「每日对账」。</p></footer>
@@ -489,7 +503,7 @@ onMounted(() => {
 .marketing-quick button[aria-pressed=true],.marketing-workspace button.selected{color:var(--mk-accent);font-weight:600;box-shadow:0 1px 4px #1b31521a}
 .marketing-quick button[aria-pressed=true]{background:var(--mk-paper)}
 .marketing-workspace button.selected{background:var(--indigo-3);border-color:transparent;box-shadow:none}
-.marketing-card,.marketing-overview{padding:var(--mk-pad);min-width:0;border-radius:16px;background:var(--mk-paper);border:1px solid var(--mk-line);box-shadow:0 2px 5px #15234c04}
+.marketing-card{padding:var(--mk-pad);min-width:0;border-radius:16px;background:var(--mk-paper);border:1px solid var(--mk-line);box-shadow:0 2px 5px #15234c04}
 .marketing-card h3{font-size:17px;margin:0 0 16px;line-height:1.45}
 .marketing-section-head h3{margin:0}
 .marketing-section-head{margin-bottom:16px}
@@ -502,23 +516,19 @@ onMounted(() => {
 .marketing-fields :deep(.searchable-select){min-width:0}
 .marketing-fields :deep(.searchable-select-trigger),.marketing-workspace input,.marketing-workspace select{min-width:0;box-sizing:border-box;width:100%;min-height:40px;border:1px solid var(--slate-7);border-radius:9px;background:var(--mk-paper);padding:9px 10px;font:inherit;font-size:14px;color:var(--mk-ink);margin:0}
 .marketing-fields button.marketing-primary{min-height:40px}
-.marketing-overview,.marketing-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px 0}
-.marketing-overview article,.marketing-workspace .marketing-kpis article{min-width:0;padding-inline:clamp(12px,1.6cqi,34px);border-radius:0;box-shadow:none}
-.marketing-overview article+article,.marketing-kpis article+article{border-left:1px solid var(--mk-line)}
-.marketing-overview article:first-child,.marketing-kpis:not(.compact) article:nth-child(4n+1),.marketing-kpis.compact article:nth-child(3n+1){padding-left:0;border-left:0}
-.marketing-overview article:last-child,.marketing-kpis:not(.compact) article:nth-child(4n),.marketing-kpis.compact article:nth-child(3n){padding-right:0}
+.marketing-overview,.marketing-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));min-width:0}
+.marketing-workspace .marketing-kpis article{min-width:0;padding-inline:clamp(12px,1.6cqi,34px);border-radius:0;box-shadow:none}
+.marketing-kpis article+article{border-left:1px solid var(--mk-line)}
+.marketing-kpis:not(.compact) article:nth-child(4n+1),.marketing-kpis.compact article:nth-child(3n+1){padding-left:0;border-left:0}
+.marketing-kpis:not(.compact) article:nth-child(4n),.marketing-kpis.compact article:nth-child(3n){padding-right:0}
 .marketing-overview span,.marketing-kpis span{display:flex;align-items:center;gap:7px;font-size:14px;color:var(--mk-muted)}
-.marketing-overview svg{color:var(--mk-accent);flex-shrink:0}
-.marketing-overview .recovery-total svg,.marketing-overview .recovery-month svg{color:var(--mk-teal)}
+
 .marketing-overview strong,.marketing-kpis strong{display:block;font-size:clamp(20px,2.1cqi,32px);line-height:1.24;font-weight:650;letter-spacing:-.025em;margin:10px 0 6px;overflow-wrap:anywhere}
-.marketing-overview .overview-roi strong{color:var(--mk-accent)}
+
 .marketing-overview small,.marketing-kpis small{color:var(--mk-muted);font-size:13px;line-height:1.55}
-.marketing-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
+.marketing-kpis{grid-template-columns:repeat(4,minmax(0,1fr));gap:18px 0}
 .marketing-kpis.compact{grid-template-columns:repeat(3,minmax(0,1fr))}
 .marketing-kpis strong{font-size:clamp(20px,1.9cqi,28px);margin:6px 0 4px}
-.marketing-kpis article.profit strong{color:var(--mk-teal)}
-.marketing-kpis article.loss strong{color:var(--night-danger,#ad3747)}
-.marketing-kpis article.watch strong{color:var(--night-warning,#955607)}
 .marketing-freshness{gap:4px 18px}
 .marketing-freshness strong{color:var(--night-warning,#8d5315);font-weight:500}
 .marketing-table-scroll{overflow:auto;max-width:100%;border:1px solid var(--mk-line);border-radius:10px}
@@ -549,8 +559,10 @@ onMounted(() => {
  .marketing-filter .marketing-fields:has(>label:nth-last-child(4):first-child){grid-template-columns:repeat(3,minmax(0,1fr)) auto}
 }
 @container marketing (max-width:979px){
- .marketing-overview{grid-template-columns:repeat(3,minmax(0,1fr))}
- .marketing-overview article:nth-child(4){padding-left:0;border-left:0}
+ .marketing-overview{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .marketing-overview article{grid-column:span 2}
+ .marketing-overview article:nth-child(-n+2){grid-column:span 3}
+
  .marketing-kpis:not(.compact){grid-template-columns:repeat(2,minmax(0,1fr))}
  .marketing-kpis:not(.compact) article:nth-child(odd){padding-left:0;border-left:0}
  .marketing-kpis:not(.compact) article:nth-child(even){padding-right:0}
@@ -564,11 +576,13 @@ onMounted(() => {
  .marketing-quick button{flex:1;padding-inline:5px;font-size:13px}
  .marketing-actions{width:100%;gap:7px}
  .marketing-actions button{font-size:13px;flex:1;padding-inline:7px}
- .marketing-fields,.marketing-overview,.marketing-kpis.compact{grid-template-columns:repeat(2,minmax(0,1fr))}
- .marketing-overview article,.marketing-workspace .marketing-kpis article{padding-inline:10px 0}
- .marketing-overview article:nth-child(odd),.marketing-kpis article:nth-child(odd){padding-left:0;border-left:0}
- .marketing-overview article:nth-child(even),.marketing-workspace .marketing-kpis article:nth-child(even){padding-left:10px;border-left:1px solid var(--mk-line)}
- .marketing-overview article:last-child{grid-column:1/-1;display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 12px;padding:12px 0 0;border-top:1px solid var(--mk-line)}
+ .marketing-fields,.marketing-kpis.compact{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .marketing-overview{grid-row:2}
+ .marketing-overview article{grid-column:span 3}
+ .marketing-workspace .marketing-kpis article{padding-inline:10px 0}
+ .marketing-kpis article:nth-child(odd){padding-left:0;border-left:0}
+ .marketing-workspace .marketing-kpis article:nth-child(even){padding-left:10px;border-left:1px solid var(--mk-line)}
+ .marketing-overview article:last-child{grid-column:1/-1;display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 12px}
  .marketing-overview article:last-child strong{margin:0}
  .marketing-overview small,.marketing-kpis small{font-size:12px}
  .marketing-overview strong,.marketing-kpis strong{font-size:clamp(17px,4.8cqi,22px)}

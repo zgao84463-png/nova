@@ -172,7 +172,7 @@
 .table-wrap { overflow:auto }
 .table-wrap table { width:100%; border-collapse:collapse; white-space:nowrap; font-size:14px }
 .table-wrap th { font-size:12px; color:var(--night-muted,#9378a4); background:var(--night-raised,#faf6fd); font-weight:500; padding:13px 20px; text-align:left; border-top:1px solid var(--night-line,#f1e8f7); border-bottom:1px solid var(--night-line,#f1e8f7) }
-.table-wrap td { padding:21px 20px; color:var(--night-muted,#90739f); border-bottom:1px solid var(--night-line,#f6effa) }
+.table-wrap td { padding:21px 20px; color:var(--ui-ink,var(--night-text,#17223a)); border-bottom:1px solid var(--night-line,#f6effa) }
 .table-wrap td>button { margin-right:5px }
 .member-cell { display:flex; align-items:center; gap:11px }
 .member-avatar { display:grid; place-items:center; width:35px; height:35px; flex-shrink:0; background:var(--night-accent-soft,#f0e4fb); color:var(--night-accent,#b99bd4); border-radius:50%; border:1px solid var(--night-line,#ede0f7); font-size:16px }

@@ -1,4 +1,5 @@
 <script setup>
+import { qualityReference } from './admin-metrics.js'
 import PlaybackFunnel from './PlaybackFunnel.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { CircleCheck, CircleAlert, ListFilter, RefreshCw, MonitorPlay, ChartColumn, Activity, CirclePlay, Timer, Gauge, Radio, ShieldAlert, Cloud } from '@lucide/vue'
@@ -28,16 +29,20 @@ const total = computed(() => data.value?.total)
 const rows = computed(() => data.value?.groups.slice((page.value-1)*20, page.value*20))
 const pct = (n,d) => d ? (100*n/d).toFixed(1)+'%' : '—'
 const secs = ms => ms == null ? '—' : (ms/1000).toFixed(2)+' s'
-const metricIcons = [CirclePlay,Timer,Gauge,Radio,CircleAlert,ShieldAlert,Cloud]
 const metrics = [
-  ['开播率',r=>pct(r.plays,r.visits),r=>r.plays+' / '+r.visits+' 次到访'],
-  ['首帧中位数',r=>secs(r.median),r=>r.frames+' 次帧回调'],
-  ['首帧 P90',r=>secs(r.p90),r=>'回调覆盖 '+pct(r.frames,r.visits)],
-  ['前 10 秒卡顿率',r=>pct(r.stalled,r.observed),r=>r.stalled+' / '+r.observed+' 次可判断'],
-  ['加载失败率',r=>pct(r.failed,r.visits),r=>r.failed+' 次出错'],
-  ['自动播放拦截率',r=>pct(r.blocked,r.visits),r=>r.blocked+' 次被拦截'],
-  ['首段缓存命中率',r=>pct(r.hits,r.cached),r=>r.hits+' / '+r.cached+' 次可读']
+  ['开播率','plays',CirclePlay,r=>pct(r.plays,r.visits),r=>r.plays+' / '+r.visits+' 次到访'],
+  ['首帧中位数','median',Timer,r=>secs(r.median),r=>r.frames+' 次帧回调'],
+  ['首帧 P90','p90',Gauge,r=>secs(r.p90),r=>'回调覆盖 '+pct(r.frames,r.visits)],
+  ['前 10 秒卡顿率','stalled',Radio,r=>pct(r.stalled,r.observed),r=>r.stalled+' / '+r.observed+' 次可判断'],
+  ['加载失败率','failed',CircleAlert,r=>pct(r.failed,r.visits),r=>r.failed+' 次出错'],
+  ['自动播放拦截率','blocked',ShieldAlert,r=>pct(r.blocked,r.visits),r=>r.blocked+' 次被拦截'],
+  ['首段缓存命中率','hits',Cloud,r=>pct(r.hits,r.cached),r=>r.hits+' / '+r.cached+' 次可读']
 ]
+function presentMetrics(row) {
+  return metrics.map(([name,key,icon,value,detail]) => ({
+    name,key,icon,value:value(row),detail:detail(row),...qualityReference(key,row)
+  }))
+}
 let version=0, timer, pending
 async function refresh(reset=false) {
   const id=++version
@@ -111,8 +116,10 @@ onUnmounted(()=>{
     <template v-if="total">
       <p v-if="!total.visits" class="health">所选范围暂无有效推广到访。仅统计启用监控后、已归因的首集直达访问。</p>
       <div class="cards">
-        <article v-for="([name,value,detail],index) in metrics" :key="name">
-          <span><component :is="metricIcons[index]" :size="16" aria-hidden="true" />{{ name }}</span><strong>{{ value(total) }}</strong><small>{{ detail(total) }}</small>
+        <article v-for="item in presentMetrics(total)" :key="item.key" :data-metric="item.tone">
+          <span><component :is="item.icon" :size="16" aria-hidden="true" />{{ item.name }}</span>
+          <strong>{{ item.value }}<em v-if="item.flag">{{ item.flag }}</em></strong>
+          <small>{{ item.detail }}</small>
         </article>
       </div>
       <div v-for="kind in ['groups','trend']" :key="kind">
@@ -127,7 +134,11 @@ onUnmounted(()=>{
             <tbody>
               <tr v-for="row in kind==='groups'?rows:[...data.trend].reverse()" :key="row.label">
                 <th scope="row"><button v-if="kind==='groups'" class="quality-drill" :disabled="busy" :aria-label="row.label+' · 查看转化'" @click="openConversion(row)">{{ row.label }} ↗</button><template v-else>{{ row.label }}</template></th><td>{{ row.visits }}</td><td>{{ row.frames }}</td>
-                <td v-for="[name,value,detail] in metrics" :key="name" :title="detail(row)">{{ value(row) }}</td>
+                <td v-for="item in presentMetrics(row)" :key="item.key" :title="item.detail">
+                  <span :data-metric="item.tone" :class="{ 'metric-tag': item.flag }">
+                    {{ item.value }}<em v-if="item.flag">{{ item.flag }}</em>
+                  </span>
+                </td>
               </tr>
               <tr v-if="kind==='groups' && !rows.length"><td colspan="10">暂无样本</td></tr>
             </tbody>
@@ -140,6 +151,7 @@ onUnmounted(()=>{
         </div>
       </div>
       <details><summary>统计口径和告警阈值</summary>
+        <p>偏高、偏低按当前筛选结果与下列参考值比较。单项样本不足 30 时不标记，连续告警以页首巡检结果为准。</p>
         <p>按推广访问去重。开播指收到 playing 事件。首帧从页面导航计时，仅采纳浏览器前台视频帧回调，播放兜底和未上报样本不计入耗时。未收到播放信号的到访仍计入分母。</p>
         <p>开播后 10 秒内连续缓冲至少 400 毫秒算卡顿。提前离开、暂停、拖动或切集且尚未卡顿的访问不计入卡顿率分母。失败含目录、取流和媒体报错，重试成功仍保留错误。首段命中率仅统计能读取 Cloudflare 状态的公开首段。— 表示无有效样本。</p>
         <p>每 5 分钟检查全站及剧目、渠道与设备组合。近 30 分钟对应指标至少 30 个样本，连续两次超限才告警。开播率低于 85%、首帧中位数超过 2.5 秒、P90 超过 5 秒、卡顿率超过 5%、加载失败率超过 2%、自动播放拦截率超过 5%、首段命中率低于 90%。</p>
@@ -149,7 +161,7 @@ onUnmounted(()=>{
   </section>
 </template>
 <style scoped>
-.quality-panel .quality-drill { cursor:pointer; border:0; background:transparent; padding:4px 0; color:var(--brand,#5265d5); font:inherit; text-decoration:underline; text-underline-offset:3px }
+.quality-panel .quality-drill { cursor:pointer; border:0; background:transparent; padding:4px 0; color:var(--ui-accent); font:inherit; text-decoration:underline; text-underline-offset:3px }
 .quality-panel{container:quality / inline-size;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);min-width:0;font-variant-numeric:tabular-nums}
 .quality-line,.quality-filters{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .quality-panel h2,.quality-panel h3{margin:0 0 6px}
@@ -176,8 +188,13 @@ onUnmounted(()=>{
 .cards article:last-child{padding-right:0}
 .cards article span{line-height:1.45;gap:5px}
 .cards strong{font-size:clamp(22px,1.9cqi,29px);font-weight:650;color:var(--ui-ink);letter-spacing:-.025em;line-height:1.25}
-.cards article:first-child strong{color:var(--ui-accent)}
-.cards article:last-child strong{color:var(--ui-teal)}
+.cards article[data-metric] strong{color:var(--metric-ink);display:flex;flex-wrap:wrap;align-items:center;gap:2px 0}
+.cards article[data-metric="danger"] strong,.cards article[data-metric="warning"] strong{
+  background:var(--metric-soft);border-radius:6px;padding:2px 7px;justify-self:start
+}
+.quality-panel td [data-metric]{color:var(--metric-ink)}
+.quality-panel td [data-metric]:not([data-metric="muted"]){font-weight:650}
+.quality-panel :is(.cards,.quality-scroll) em{margin-left:5px;white-space:nowrap;font-size:12px;letter-spacing:0;font-weight:600;font-style:normal}
 .cards article small{color:var(--ui-muted);line-height:1.4}
 @container quality (max-width:1110px){
  .cards{grid-template-columns:repeat(3,minmax(0,1fr))}

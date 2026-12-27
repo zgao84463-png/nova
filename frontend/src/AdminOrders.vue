@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import CheckoutTimings from './CheckoutTimings.vue'
@@ -103,26 +104,26 @@ onUnmounted(()=>{++generation;++listVersion})
       
         <section class="admin-card orders-summary" :class="{loading:busy}">
           <h2><Wallet :size="18"/>支付订单数据 <small>{{ applied.currency }}</small></h2>
-          <div class="orders-metrics-group">
-            <article><span>成功订单数</span><strong>{{ report?num(summary.paidOrders):'—' }}</strong><small>按支付时间</small></article>
-            <article class="income"><span>充值总金额</span><strong>{{ report?money(summary.revenueMinor):'—' }}</strong><small>{{ num(summary.paidUsers) }} 位付费用户</small></article>
-            <article class="rate"><span>支付成功率 <abbr title="按订单创建日期统计已提交银行卡的主动购买订单，成功和失败均计入分母，不含自动续订。同一订单多次重试只计一笔。">ⓘ</abbr></span><strong>{{ rate }}</strong><small>{{ num(summary.cardSubmittedPaidOrders) }} / {{ num(summary.cardSubmittedOrders) }} 笔 · 不含自动续订</small></article>
-            <article class="income"><span>昨日充值总金额</span><strong>{{ report?money(report.comparison?.[1]?.revenueMinor):'—' }}</strong><small>昨日支付，同一业务筛选</small></article>
+          <div class="orders-metrics-group metric-tiles">
+            <article :data-metric="metricTone('volume', summary.paidOrders)"><span>成功订单数</span><strong>{{ report?num(summary.paidOrders):'—' }}</strong><small>按支付时间</small></article>
+            <article :data-metric="metricTone('income', summary.revenueMinor)"><span>充值总金额</span><strong>{{ report?money(summary.revenueMinor):'—' }}</strong><small>{{ num(summary.paidUsers) }} 位付费用户</small></article>
+            <article :data-metric="metricTone('rate', summary.cardSubmittedOrders ? summary.cardSubmittedPaidOrders : null)"><span>支付成功率 <abbr title="按订单创建日期统计已提交银行卡的主动购买订单，成功和失败均计入分母，不含自动续订。同一订单多次重试只计一笔。">ⓘ</abbr></span><strong>{{ rate }}</strong><small>{{ num(summary.cardSubmittedPaidOrders) }} / {{ num(summary.cardSubmittedOrders) }} 笔 · 不含自动续订</small></article>
+            <article data-metric="muted"><span>昨日充值总金额</span><strong>{{ report?money(report.comparison?.[1]?.revenueMinor):'—' }}</strong><small>昨日支付，同一业务筛选</small></article>
           </div>
           <div class="orders-metrics-group detailed">
             <article><span>首日成功总订单</span><strong>{{ report?num(summary.firstDayPaidOrders):'—' }}</strong><small>注册当天下单，区间内支付成功</small></article>
             <article><span>首日成功用户数</span><strong>{{ report?num(summary.firstDayPaidUsers):'—' }}</strong><small>注册当天下单，区间内支付成功，按用户去重</small></article>
-            <article class="income"><span>当日充值总金额</span><strong>{{ report?money(summary.dailyRechargeRevenueMinor):'—' }}</strong><small>{{ num(summary.dailyRechargeOrders) }} 笔 · {{ num(summary.dailyRechargeUsers) }} 位付款用户 · 含主动复购，不含自动续订</small><small v-if="applied.mode!=='live'">{{ applied.mode==='mock' ? '当前仅统计测试订单' : '当前含测试订单' }}</small></article>
+            <article :data-metric="metricTone('income', summary.dailyRechargeRevenueMinor)"><span>当日充值总金额</span><strong>{{ report?money(summary.dailyRechargeRevenueMinor):'—' }}</strong><small>{{ num(summary.dailyRechargeOrders) }} 笔 · {{ num(summary.dailyRechargeUsers) }} 位付款用户 · 含主动复购，不含自动续订</small><small v-if="applied.mode!=='live'">{{ applied.mode==='mock' ? '当前仅统计测试订单' : '当前含测试订单' }}</small></article>
             <article><span>订阅续购订单</span><strong>{{ report?num(summary.renewalOrders):'—' }}</strong><small>已有订阅支付记录的再次购买</small></article>
-            <article class="income"><span>订阅续购金额</span><strong>{{ report?money(summary.renewalRevenueMinor):'—' }}</strong></article>
-            <article class="income"><span>普通金币充值</span><strong>{{ report?money(summary.coinsRevenueMinor):'—' }}</strong><small>不含自动续订</small></article>
+            <article :data-metric="metricTone('income', summary.renewalRevenueMinor)"><span>订阅续购金额</span><strong>{{ report?money(summary.renewalRevenueMinor):'—' }}</strong></article>
+            <article :data-metric="metricTone('income', summary.coinsRevenueMinor)"><span>普通金币充值</span><strong>{{ report?money(summary.coinsRevenueMinor):'—' }}</strong><small>不含自动续订</small></article>
           </div>
         </section>
-        <section class="admin-card orders-lifetime"><div class="section-head"><h2><Users :size="18"/>全站累计概览</h2><span>当前币种及支付模式 · 不限日期与用户 / 投手筛选</span></div><div class="lifetime-strip"><article><span>注册用户数</span><strong>{{ report?num(lifetime.users):'—' }}</strong><small>含已进入结账的游客，按用户去重</small></article><article><span>累计成功订单</span><strong>{{ report?num(lifetime.paidOrders):'—' }}</strong><small>服务器已确认支付</small></article><article><span>累计充值金额</span><strong>{{ report?money(lifetime.revenueMinor):'—' }}</strong><small>{{ applied.currency }} · {{ applied.mode==='all'?'含测试订单':applied.mode==='mock'?'测试订单':'正式订单' }}</small></article></div></section>
+        <section class="admin-card orders-lifetime"><div class="section-head"><h2><Users :size="18"/>全站累计概览</h2><span>当前币种及支付模式 · 不限日期与用户 / 投手筛选</span></div><div class="lifetime-strip"><article :data-metric="metricTone('volume', lifetime.users)"><span>注册用户数</span><strong>{{ report?num(lifetime.users):'—' }}</strong><small>含已进入结账的游客，按用户去重</small></article><article><span>累计成功订单</span><strong>{{ report?num(lifetime.paidOrders):'—' }}</strong><small>服务器已确认支付</small></article><article :data-metric="metricTone('income', lifetime.revenueMinor)"><span>累计充值金额</span><strong>{{ report?money(lifetime.revenueMinor):'—' }}</strong><small>{{ applied.currency }} · {{ applied.mode==='all'?'含测试订单':applied.mode==='mock'?'测试订单':'正式订单' }}</small></article></div></section>
       <aside class="admin-card orders-comparisons"><h2><ChartPie :size="18"/>今昨对比</h2><section v-for="c in comparisons" :key="c.key"><h3>{{ c.key==='newUsers'?'新增用户':'充值金额' }}</h3><div class="orders-donut" :class="{empty:!c.total}" :style="{'--share':c.share+'%'}" role="img" :aria-label="`今日 ${c.key==='newUsers'?num(c.today):money(c.today)}，昨日 ${c.key==='newUsers'?num(c.yesterday):money(c.yesterday)}`"><div><strong>{{ report?(c.total?Math.round(c.share)+'%':'—'):'—' }}</strong><span>{{ c.total?'今日占比':'暂无数据' }}</span></div></div><dl><div><dt><i></i>今日</dt><dd>{{ report?(c.key==='newUsers'?num(c.today):money(c.today)):'—' }}</dd></div><div><dt><i class="yesterday"></i>昨日</dt><dd>{{ report?(c.key==='newUsers'?num(c.yesterday):money(c.yesterday)):'—' }}</dd></div></dl><p v-if="c.key==='newUsers'">全站新增注册，含首次进入结账的游客</p></section></aside>
     </div>
     <section class="admin-card orders-trend"><div class="section-head"><div><h2><ChartColumn :size="18"/>支付趋势</h2><p class="admin-hint">按支付日期统计，空白日期补零。</p></div><div class="orders-quick"><button :class="{active:metric==='revenueMinor'}" @click="metric='revenueMinor'">充值金额</button><button :class="{active:metric==='paidOrders'}" @click="metric='paidOrders'">成功订单</button></div></div><div v-if="chart.points.length===1" class="orders-single">
-        <span>{{ applied.from }}</span><strong>{{ metric==='revenueMinor'?money(chart.points[0].value):num(chart.points[0].value)+' 笔' }}</strong><span>选择多天可查看变化趋势</span>
+        <span>{{ applied.from }}</span><strong :data-metric="metricTone(metric==='revenueMinor'?'income':'volume',chart.points[0].value)">{{ metric==='revenueMinor'?money(chart.points[0].value):num(chart.points[0].value)+' 笔' }}</strong><span>选择多天可查看变化趋势</span>
       </div><svg v-else-if="chart.points.length" viewBox="0 0 1000 225" role="img" :aria-label="`${applied.from}至${applied.to}的${metric==='revenueMinor'?'充值金额':'成功订单'}趋势`"><line x1="50" y1="180" x2="950" y2="180" stroke="var(--ui-line)" /><line x1="50" y1="40" x2="950" y2="40" stroke="var(--ui-line)" stroke-dasharray="5 5" /><text x="50" y="25">{{ metric==='revenueMinor'?money(chart.max):num(chart.max) }}</text><polyline :points="chart.points.map(p=>`${p.x},${p.y}`).join(' ')" fill="none" stroke="var(--ui-accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" /><circle v-for="p in chart.points" :key="p.day" :cx="p.x" :cy="p.y" r="3.5" fill="var(--ui-accent)"><title>{{ p.day }}：{{ metric==='revenueMinor'?money(p.value):num(p.value) }}</title></circle><text x="50" y="211">{{ applied.from }}</text><text x="950" y="211" text-anchor="end">{{ applied.to }}</text></svg></section>
     <StudioDialog v-if="filterOpen" class="orders-query" title="订单查询" size="wide"
       :subtitle="filters.from+' 至 '+filters.to+' · UTC−7'" :locked="busy" :error="error" @close="dismissQuery">
@@ -152,7 +153,7 @@ onUnmounted(()=>{++generation;++listVersion})
       <StudioTableFocus title="订单列表" :subtitle="applied.from+' 至 '+applied.to+' · UTC−7 · '+applied.currency" :page="orders.page" :error="error">
       <template #heading><p class="admin-hint"><strong v-if="applied.purchaseType==='ACTIVE'">当前列表仅含主动付款，请对照上方「当日充值总金额」。</strong>下单与注册日期、订单类型和支付状态用于筛选列表。游客按首次进入结账的时间注册。注册日按 UTC−7 比较，非注册当日下单只含注册日之后创建的订单。未支付包括待支付、已取消、已过期。列表按{{ applied.dateField==='created'?'创建':'支付' }}时间筛选。</p></template>
       <div class="table-wrap studio-order-scroll" tabindex="0" role="region" aria-label="订单列表"><table><thead><tr><th>订单 / 用户</th><th>套餐 / 类型</th><th class="studio-money">金额</th><th>状态</th><th>支付模式</th><th>投手 / 来源</th><th>创建 / 支付时间</th><th>操作</th></tr></thead><tbody>
-        <tr v-for="o in orders.items" :key="o.id"><td class="orders-identity"><strong>{{ o.email||o.display_name||'历史账户' }}<AdminCopy :value="o.email" label="邮箱"/></strong><small>{{ o.id }}<AdminCopy :value="o.id" label="订单编号"/></small><small>用户 {{ o.subject }}</small></td><td>{{ o.title }}<small>{{ purchaseLabel(o) }}</small></td><td class="orders-amount">{{ money(o.price_minor,o.currency) }}</td><td><span class="orders-status" :class="o.status.toLowerCase()">{{ states[o.status]||o.status }}</span></td><td><span :class="{'orders-mock':['mock','stripe_test'].includes(o.mode)}">{{ ['mock','stripe_test'].includes(o.mode)?'测试支付':o.mode }}</span></td><td>{{ o.operator_name||'未设置投手' }}<small>{{ platformNames[o.platform]||'自然 / 未归因' }}</small></td><td>{{ dates(o.created_at) }}<small>{{ o.paid_at?dates(o.paid_at):o.status==='PAID'?'支付时间未记录':'未支付' }}</small></td><td><button class="admin-secondary" aria-haspopup="dialog" @click="selected=o">详情</button></td></tr>
+        <tr v-for="o in orders.items" :key="o.id"><td class="orders-identity"><strong>{{ o.email||o.display_name||'历史账户' }}<AdminCopy :value="o.email" label="邮箱"/></strong><small>{{ o.id }}<AdminCopy :value="o.id" label="订单编号"/></small><small>用户 {{ o.subject }}</small></td><td>{{ o.title }}<small>{{ purchaseLabel(o) }}</small></td><td class="orders-amount" :data-metric="o.status==='PAID' ? metricTone('income',o.price_minor) : undefined">{{ money(o.price_minor,o.currency) }}</td><td><span class="orders-status" :class="o.status.toLowerCase()">{{ states[o.status]||o.status }}</span></td><td><span :class="{'orders-mock':['mock','stripe_test'].includes(o.mode)}">{{ ['mock','stripe_test'].includes(o.mode)?'测试支付':o.mode }}</span></td><td>{{ o.operator_name||'未设置投手' }}<small>{{ platformNames[o.platform]||'自然 / 未归因' }}</small></td><td>{{ dates(o.created_at) }}<small>{{ o.paid_at?dates(o.paid_at):o.status==='PAID'?'支付时间未记录':'未支付' }}</small></td><td><button class="admin-secondary" aria-haspopup="dialog" @click="selected=o">详情</button></td></tr>
         <tr v-if="!orders.items.length"><td colspan="8" class="orders-empty">{{ busy||listBusy?'正在查询订单…':'没有匹配的订单，请调整日期或筛选条件。' }}</td></tr>
       </tbody></table></div><AdminPagination :page="orders.page" :size="orders.size" :total="orders.total" :busy="busy||listBusy" @update:page="loadOrders($event)" @update:size="loadOrders(1,$event)" />
       </StudioTableFocus>
@@ -182,16 +183,20 @@ onUnmounted(()=>{++generation;++listVersion})
 .orders-scope span{margin-left:auto}
 .orders-dashboard{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:16px;align-items:stretch}
 .orders-summary{display:flex;flex-direction:column;gap:18px}
-.orders-metrics-group,.lifetime-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));row-gap:20px}
-.orders-metrics-group.detailed,.lifetime-strip{grid-template-columns:repeat(3,minmax(0,1fr))}
+.orders-metrics-group,.lifetime-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.orders-metrics-group.detailed,.lifetime-strip{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:20px}
 .orders-metrics-group.detailed{border-top:1px solid var(--ui-line);padding-top:18px}
-.orders-metrics-group article,.lifetime-strip article{display:grid;align-content:start;gap:7px;padding-inline:clamp(12px,1.4cqi,28px);min-width:0;border-left:1px solid var(--ui-line)}
-.orders-metrics-group article:first-child,.detailed article:nth-child(3n+1),.lifetime-strip article:first-child{border-left:none;padding-left:0}
-.orders-metrics-group article:last-child,.detailed article:nth-child(3n),.lifetime-strip article:last-child{padding-right:0}
+.orders-metrics-group article,.lifetime-strip article{display:grid;align-content:start;gap:7px;min-width:0}
+.orders-metrics-group.detailed article,.lifetime-strip article{padding-inline:clamp(12px,1.4cqi,28px);border-left:1px solid var(--ui-line)}
+.detailed article:nth-child(3n+1),.lifetime-strip article:first-child{border-left:none;padding-left:0}
+.detailed article:nth-child(3n),.lifetime-strip article:last-child{padding-right:0}
 .orders-metrics-group span,.lifetime-strip span{font-size:14px;color:var(--ui-muted)}
 .orders-metrics-group strong,.lifetime-strip strong{font-size:clamp(23px,2cqi,32px);font-weight:650;line-height:1.2;overflow-wrap:anywhere;letter-spacing:-.025em}
 .orders-metrics-group.detailed strong{font-size:clamp(20px,1.7cqi,26px)}
-.orders-metrics-group .rate strong{color:var(--ui-accent)}
+.orders-summary .metric-tiles{gap:10px}
+.orders-summary .metric-tiles article[data-metric]{padding:clamp(10px,1.1cqi,18px);border-radius:11px}
+.orders-summary .metric-tiles strong{font-size:clamp(19px,1.8cqi,30px)}
+.orders-summary .metric-tiles article>small{font-size:12px}
 .orders-metrics-group abbr{cursor:help;text-decoration:none}
 .orders-metrics-group small,.lifetime-strip small,.orders-comparisons p{font-size:13px;line-height:1.55;color:var(--ui-muted)}
 .orders-lifetime{grid-column:1/-1;grid-row:2}
@@ -216,7 +221,7 @@ onUnmounted(()=>{++generation;++listVersion})
 .orders-trend>svg text{font-size:15px;fill:var(--ui-muted)}
 .orders-trend .section-head,.orders-list .section-head,.orders-query .section-head{margin-bottom:16px;flex-wrap:wrap}
 .orders-single{font-size:13px;padding:12px 16px;background:var(--ui-wash);border-radius:10px;color:var(--ui-muted)}
-.orders-single strong{color:var(--ui-ink);font-size:20px}
+.orders-single strong{color:var(--metric-ink,var(--ui-ink));font-size:20px}
 .orders-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
 .orders-fields label{display:flex;flex-direction:column;gap:7px;color:var(--ui-muted);min-width:0}
 .orders-fields input,.orders-fields select{width:100%;font:inherit;min-width:0;margin:0;color:var(--ui-ink);min-height:40px;background:var(--ui-paper);border:1px solid var(--ui-line);border-radius:9px;padding:9px 11px}
@@ -259,8 +264,8 @@ onUnmounted(()=>{++generation;++listVersion})
 }
 @container orders (max-width:670px){
  .orders-metrics-group,.orders-metrics-group.detailed{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:16px}
- .orders-metrics-group article:nth-child(odd){border:0;padding:0 10px 0 0}
- .orders-metrics-group article:nth-child(even){border-left:1px solid var(--ui-line);padding:0 0 0 12px}
+ .orders-metrics-group.detailed article:nth-child(odd){border:0;padding:0 10px 0 0}
+ .orders-metrics-group.detailed article:nth-child(even){border-left:1px solid var(--ui-line);padding:0 0 0 12px}
  .orders-metrics-group article span{font-size:13px}
  .orders-metrics-group strong,.lifetime-strip strong{font-size:20px}
  .orders-comparisons{grid-template-columns:1fr}

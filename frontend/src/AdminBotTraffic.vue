@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone } from './admin-metrics.js'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Activity, ArrowUpRight, ChartNoAxesColumn, CheckCircle2, ChevronRight, CircleHelp, ListFilter, RefreshCw, ShieldBan, ShieldCheck } from '@lucide/vue'
 import AdminDateRange from './AdminDateRange.vue'
@@ -136,7 +137,7 @@ onUnmounted(() => {
         <div v-if="data" class="bot-metrics">
           <button type="button" class="bot-metric" :disabled="stale" aria-haspopup="dialog" @click="openTotal">
             <span><Activity :size="16"/>总判定<ArrowUpRight :size="14"/></span>
-            <strong>{{ formatCount(totals.total) }}</strong><small>所选日期内的记录</small>
+            <strong :data-metric="metricTone('volume',totals.total)">{{ formatCount(totals.total) }}</strong><small>所选日期内的记录</small>
           </button>
           <button type="button" class="bot-metric blocked" :disabled="stale" aria-haspopup="dialog" @click="drill('kind','BLOCKED')">
             <span><ShieldBan :size="16"/>已拦截<ArrowUpRight :size="14"/></span>
@@ -148,7 +149,7 @@ onUnmounted(() => {
           </button>
           <div class="bot-metric">
             <span><ChartNoAxesColumn :size="16"/>拦截率</span>
-            <strong>{{ botPercent(totals.blocked, totals.total) }}</strong>
+            <strong :data-metric="metricTone('rate',totals.total ? totals.blocked : null)">{{ botPercent(totals.blocked, totals.total) }}</strong>
             <div class="bot-split" aria-hidden="true">
               <i :style="{ flexGrow: totals.blocked }"></i><i :style="{ flexGrow: totals.allowed }"></i>
             </div>
@@ -254,6 +255,7 @@ onUnmounted(() => {
 .bot-metric span svg:nth-child(2){opacity:.65}
 .bot-metric strong{font-size:clamp(24px,2.6cqi,34px);line-height:1.24;font-weight:660;letter-spacing:-.02em;overflow-wrap:anywhere;color:var(--ui-ink)}
 .bot-metric.blocked :is(strong,span svg:first-child),.rank-grid .rank-blocked{color:var(--bot-red)}
+.bot-metric strong[data-metric]{color:var(--metric-ink)}
 .bot-metric.allowed :is(strong,span svg:first-child),.rank-grid .rank-allowed{color:var(--bot-green)}
 .bot-metrics button.bot-metric:hover>span{color:var(--ui-accent)}
 .bot-metric small{color:var(--ui-muted);font-size:13px}

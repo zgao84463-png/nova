@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone } from './admin-metrics.js'
 import StudioDialog from './StudioDialog.vue'
 import { CalendarDays, Layers, Repeat2 } from '@lucide/vue' 
 import { computed, onUnmounted, ref, watch } from 'vue'
@@ -178,11 +179,11 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
           <tbody>
             <tr v-for="row in batches" :key="row.day">
               <th scope="row">{{ row.day }}</th>
-              <td>{{ row.spendRecorded === false ? '—' : money(row.spendMinor) }}</td>
+              <td :data-metric="metricTone('spend',row.spendRecorded === false ? null : row.spendMinor)">{{ row.spendRecorded === false ? '—' : money(row.spendMinor) }}</td>
               <td class="heat-total">
                 <button v-if="!operator" type="button" class="heatmap-payment" aria-haspopup="dialog"
-                  :aria-label="row.day+(daily ? ' 成交明细' : ' 总回收明细')" @click="openDetail(row,receiptWindow)">{{ money(row.recovery.total) }}</button>
-                <span v-else>{{ money(row.recovery.total) }}</span>
+                  :data-metric="metricTone('income',row.recovery.total)" :aria-label="row.day+(daily ? ' 成交明细' : ' 总回收明细')" @click="openDetail(row,receiptWindow)">{{ money(row.recovery.total) }}</button>
+                <span v-else :data-metric="metricTone('income',row.recovery.total)">{{ money(row.recovery.total) }}</span>
               </td>
               <td class="heat-rate" :class="{covered:row.recovery.covered}">
                 <span v-if="row.recovery.progress == null" class="heat-none" :title="heatmap.byDrama ? '投放消耗无法按剧集分摊' : row.spendRecorded === false ? '未录入投放消耗' : '投放消耗为零'">—</span>
@@ -238,7 +239,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
                   <td>{{ row.email || '—' }}</td>
                   <td>{{ adminDate(daily ? row.order_created_at : row.first_paid_at) }}</td>
                   <td>{{ adminDate(row.paid_at) }}</td>
-                  <td>{{ money(row.price_minor) }}</td>
+                  <td :data-metric="metricTone('income',row.price_minor)">{{ money(row.price_minor) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -249,7 +250,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
                   <td>{{ row.display_name || row.subject }}</td>
                   <td>{{ row.email || '—' }}</td>
                   <td>{{ row.orders }}</td>
-                  <td>{{ money(row.revenueMinor) }}</td>
+                  <td :data-metric="metricTone('income',row.revenueMinor)">{{ money(row.revenueMinor) }}</td>
                   <td><button type="button" class="heatmap-payment" @click="selectedCustomer = { ...row, display_name: row.display_name || row.email || row.subject }">用户详情</button></td>
                 </tr>
               </tbody>
@@ -261,7 +262,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
         </template>
         <AdminOrderDetail v-if="selectedOrder" :order="selectedOrder" :api="api" @close="selectedOrder=null"/>
     </StudioDialog>
-    <div v-if="showRenewals&&!operator"><p v-if="renewalError" class="insight-error" role="alert">{{ renewalError }} <button @click="loadRenewals">重试</button></p><template v-if="renewals"><p>{{ basisLabel }} · 订阅回款（D0–D364）</p><div class="renewal-kpis"><article><span>已首款成功的订阅</span><strong>{{ renewals.summary.subscriptions }}</strong></article><article><span>去重订阅客户</span><strong>{{ renewals.summary.customers }}</strong></article><article><span>持续扣款留存客户</span><strong>{{ renewals.summary.retainedCustomers }}</strong></article><article><span>已关联订阅真实回款</span><strong>{{ money(renewals.summary.revenueMinor) }}</strong></article></div><div class="renewal-layout"><div class="renewal-scroll"><table><thead><tr><th>订阅状态</th><th>份数</th><th>客户数（分组不可相加）</th></tr></thead><tbody><tr v-for="r in renewals.statuses" :key="r.status+'-'+r.cancelAtPeriodEnd"><td>{{ statuses[r.status]||r.status }}{{ r.cancelAtPeriodEnd?' · 到期取消':'' }}</td><td>{{ r.subscriptions }}</td><td>{{ r.customers }}</td></tr></tbody></table></div><div class="renewal-scroll"><table><thead><tr><th>实际成功轮次</th><th>订阅份数</th><th>真实回款</th></tr></thead><tbody><tr v-for="r in renewals.rounds" :key="r.round"><td>{{ r.round===0?'首次订阅':'第 '+r.round+' 次续订' }}</td><td>{{ r.subscriptions }}</td><td>{{ money(r.revenueMinor) }}</td></tr></tbody></table></div></div><p>{{ renewals.note }}</p></template><p v-else-if="!renewalError">正在查询订阅数据…</p></div>
+    <div v-if="showRenewals&&!operator"><p v-if="renewalError" class="insight-error" role="alert">{{ renewalError }} <button @click="loadRenewals">重试</button></p><template v-if="renewals"><p>{{ basisLabel }} · 订阅回款（D0–D364）</p><div class="renewal-kpis"><article :data-metric="metricTone('volume',renewals.summary.subscriptions)"><span>已首款成功的订阅</span><strong>{{ renewals.summary.subscriptions }}</strong></article><article><span>去重订阅客户</span><strong>{{ renewals.summary.customers }}</strong></article><article :data-metric="metricTone('rate',renewals.summary.retainedCustomers)"><span>持续扣款留存客户</span><strong>{{ renewals.summary.retainedCustomers }}</strong></article><article :data-metric="metricTone('income',renewals.summary.revenueMinor)"><span>已关联订阅真实回款</span><strong>{{ money(renewals.summary.revenueMinor) }}</strong></article></div><div class="renewal-layout"><div class="renewal-scroll"><table><thead><tr><th>订阅状态</th><th>份数</th><th>客户数（分组不可相加）</th></tr></thead><tbody><tr v-for="r in renewals.statuses" :key="r.status+'-'+r.cancelAtPeriodEnd"><td>{{ statuses[r.status]||r.status }}{{ r.cancelAtPeriodEnd?' · 到期取消':'' }}</td><td>{{ r.subscriptions }}</td><td>{{ r.customers }}</td></tr></tbody></table></div><div class="renewal-scroll"><table><thead><tr><th>实际成功轮次</th><th>订阅份数</th><th>真实回款</th></tr></thead><tbody><tr v-for="r in renewals.rounds" :key="r.round"><td>{{ r.round===0?'首次订阅':'第 '+r.round+' 次续订' }}</td><td>{{ r.subscriptions }}</td><td>{{ money(r.revenueMinor) }}</td></tr></tbody></table></div></div><p>{{ renewals.note }}</p></template><p v-else-if="!renewalError">正在查询订阅数据…</p></div>
     </StudioDialog>
   </section>
 </template>
@@ -290,7 +291,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
 .insight-panel .renewal-kpis article{padding:16px;background:var(--mk-wash);border-radius:10px;box-shadow:none}
 .renewal-kpis span{font-size:13px;color:var(--mk-muted)}
 .renewal-kpis strong{display:block;font-size:clamp(19px,2cqi,27px);margin-top:7px;color:var(--mk-ink)}
-.renewal-kpis article:last-child strong{color:var(--mk-teal)}
+.renewal-kpis article[data-metric] strong{color:var(--metric-ink)}
 .renewal-layout{display:grid;gap:16px}
 .insight-error{background:var(--night-danger-soft,#fff0f1);color:var(--night-danger,#a2374a)!important;padding:12px}
 /* Long-term returns */
@@ -325,6 +326,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
 .heatmap-scroll .future,.heat-none{color:var(--mk-muted);font-size:13px}
 .heatmap-scroll .future{background:var(--slate-2);text-align:center}
 .heatmap-scroll .heatmap-payment{font:inherit;color:var(--indigo-11);text-decoration-color:#4254ae55}
+.heatmap-scroll .heat-total .heatmap-payment[data-metric]{color:var(--metric-ink);text-decoration-color:currentColor}
 .heatmap-scroll .heatmap-payment:hover{color:var(--indigo-12);text-decoration-color:currentColor}
 .heatmap-scroll td[style] .heatmap-payment{color:var(--night-success,#135647);text-decoration-color:#13564755}
 .heatmap-scroll small{font-size:11px;margin-top:2px;color:var(--night-warning,#725426)}
