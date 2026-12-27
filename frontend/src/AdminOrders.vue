@@ -13,11 +13,9 @@ import { ADMIN_TIME_ZONE, ADMIN_TIME_LABEL, adminDate, adminExportValue, adminRa
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import AdminPagination from './AdminPagination.vue'
 import SearchableSelect from './SearchableSelect.vue'
-const props=defineProps({api:Function})
+const props=defineProps({api:Function, sourceOrder:Object})
 const dateInZone=(value,zone=ADMIN_TIME_ZONE)=>{const parts=Object.fromEntries(new Intl.DateTimeFormat('en',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(value).map(p=>[p.type,p.value]));return `${parts.year}-${parts.month}-${parts.day}`}
 const defaults=()=>({from:dateInZone(new Date()),to:dateInZone(new Date()),timezone:ADMIN_TIME_ZONE,currency:'USD',mode:'all',dateField:'created',orderId:'',subject:'',email:'',registeredFrom:'',registeredTo:'',operator:'',platform:'',kind:'',productId:'',purchaseType:'',registrationTiming:''})
-const drillQuery=new URLSearchParams(location.search)
-const drillOrder=drillQuery.get('source')==='marketing'&&/^[a-zA-Z0-9_-]{1,100}$/.test(drillQuery.get('orderId')||'')?drillQuery.get('orderId'):''
 const filters=reactive(defaults()),applied=ref(defaults()),report=ref(null),orders=ref({items:[],total:0,page:1,size:20})
 const options=ref({products:[],operators:[],currencies:[]}),status=ref(''),busy=ref(false),listBusy=ref(false),error=ref(''),selected=ref(null),metric=ref('revenueMinor')
 const summary=computed(()=>report.value?.summary||{}),lifetime=computed(()=>report.value?.lifetime||{})
@@ -36,7 +34,7 @@ const trend=computed(()=>{if(!report.value)return [];const byDay=new Map((report
 const chart=computed(()=>{const max=Math.max(0,...trend.value.map(v=>v.value));return {max,points:trend.value.map((v,i)=>({x:50+i*900/Math.max(1,trend.value.length-1),y:180-v.value/(max||1)*140,...v}))}})
 const quickActive=computed(()=>{const today=dateInZone(new Date(),filters.timezone);const yesterday=adminRange(1,1).from;if(filters.from===yesterday&&filters.to===yesterday)return -1;if(filters.to!==today)return 0;return Math.round((Date.parse(today)-Date.parse(filters.from))/86400000)+1})
 const extraCount=computed(()=>[filters.registeredFrom||filters.registeredTo,filters.platform,filters.productId,filters.kind,filters.purchaseType,filters.mode!=='all',filters.currency!=='USD',filters.dateField!=='created',filters.registrationTiming].filter(Boolean).length)
-const advanced=ref(!!drillOrder)
+const advanced=ref(!!props.sourceOrder)
 const filterOpen=ref(false), previousStatus=ref('')
 function focusQuery(){
   if (busy.value || listBusy.value) return
@@ -78,12 +76,18 @@ function reconcile(){
 function reset(){Object.assign(filters,defaults());status.value='';query()}
 function changeStatus(value){status.value=value;loadOrders()}
 function exportPage(){const keys=[['id','订单编号'],['subject','用户ID'],['email','用户邮箱'],['registered_at','注册时间（UTC−7）'],['title','套餐'],['purchase_type','购买类型'],['price_minor','金额（最小货币单位）'],['currency','币种'],['status','状态'],['mode','模式'],['operator_name','投手'],['created_at','创建时间（UTC−7）'],['paid_at','支付时间（UTC−7）']];const cell=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';const csv='\uFEFF'+[keys.map(k=>k[1]),...orders.value.items.map(r=>keys.map(k=>k[0]==='purchase_type'?purchaseLabel(r):adminExportValue(k[0],r[k[0]])))].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=`支付订单-${applied.value.from}-${applied.value.to}-第${orders.value.page}页.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-onMounted(async()=>{try{options.value=await props.api('/api/admin/orders/options');if(drillOrder){filters.orderId=drillOrder;filters.dateField='paid';filters.mode='live';const currency=drillQuery.get('currency');if(/^[A-Z]{3}$/.test(currency||''))filters.currency=currency;for(const k of ['from','to'])if(/^\d{4}-\d{2}-\d{2}$/.test(drillQuery.get(k)||''))filters[k]=drillQuery.get(k)}await query()}catch(e){error.value=e.message}})
+onMounted(async () => {
+  if (props.sourceOrder) Object.assign(filters, props.sourceOrder, { dateField:'paid', mode:'live' })
+  try {
+    options.value = await props.api('/api/admin/orders/options')
+    await query()
+  } catch (e) { error.value = e.message }
+})
 onUnmounted(()=>{++generation;++listVersion})
 </script>
 
 <template>
-  <div class="order-management" :aria-busy="busy"><p v-if="drillOrder"><a class="admin-secondary" :href="adminBase + '/marketing'">← 返回消耗与 ROI（保留筛选与页码）</a></p>
+  <div class="order-management" :aria-busy="busy"><p v-if="sourceOrder"><a class="admin-secondary" :href="adminBase + '/marketing'">← 返回消耗与 ROI（保留筛选与页码）</a></p>
     <p v-if="error && !filterOpen" class="orders-error" role="alert">{{ error }} <button :disabled="busy" @click="query">重新查询</button></p>
     <form class="orders-period-form" aria-label="支付订单数据" @submit.prevent="query">
       <AdminDateRange calendar-only v-model:from="filters.from" v-model:to="filters.to" label="日期范围" :disabled="busy||listBusy" :max-days="366" @change="query" />

@@ -1,11 +1,12 @@
 <script setup>
+import { useReportPage } from './report-page.js'
 import { metricTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { Users, CirclePlay, Clock3, Timer, CircleCheck, LogOut, ChartLine, ChartBar, MonitorPlay, Info } from '@lucide/vue'
 import AdminDateRange from './AdminDateRange.vue'
 import { adminDay, adminRange } from './admin-time.js'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AdminPagination from './AdminPagination.vue'
 import SearchableSelect from './SearchableSelect.vue'
 import { watchStates, watchTime, watchDate, watchPercent } from './watch-format.js'
@@ -19,10 +20,15 @@ const props = defineProps({ api: Function, drillScope: Object, dramas: { type: A
 const defaults = () => ({ from: adminDay(Date.now() - 29 * 86400000), to: adminDay(), dramaId: '', episode: '', accountKind: '', state: '', q: '' })
 const drilldown=ref(null)
 const innerTab=ref(props.drillScope?.episode ? (can('watch.details')?'sessions':'trend') : 'episodes')
-const filters = reactive({...defaults(), ...props.drillScope}), applied = ref(defaults()), report = ref(null)
-const empty = () => ({ items: [], total: 0, page: 1, size: 20 })
-const groups = ref(empty()), sessions = ref(empty()), dimension = ref(props.drillScope ? 'episode' : 'drama'), groupSort = ref('sessions'), sessionSort = ref('started')
-const busy = ref(false), groupBusy = ref(false), sessionBusy = ref(false), error = ref(''), metric = ref('sessions')
+const review = inject('trafficReview', null)
+const inherited = !props.drillScope && review?.watch
+const filters = reactive({...defaults(), ...inherited, ...props.drillScope}), applied = ref(defaults()), report = ref(null)
+const groupPage = useReportPage(props.api, '/api/admin/watch/groups')
+const sessionPage = useReportPage(props.api, '/api/admin/watch/sessions')
+const {result:groups, busy:groupBusy, error:groupError, blocked:groupBlocked} = groupPage
+const {result:sessions, busy:sessionBusy, error:sessionError, blocked:sessionBlocked} = sessionPage
+const dimension = ref(props.drillScope ? 'episode' : 'drama'), groupSort = ref('sessions'), sessionSort = ref('started')
+const busy = ref(false), error = ref(''), metric = ref('sessions')
 const summary = computed(() => report.value?.summary || {})
 const number = value => Number(value || 0).toLocaleString('zh-CN')
 const dramas = computed(() => [{ value: '', label: '全部短剧' }, ...props.dramas.map(d => ({ value: String(d.id), label: d.title, keywords: `${d.id} ${d.en || ''}` }))])
@@ -54,36 +60,44 @@ const positions = computed(() => {
   const values = new Map((report.value?.exitPositions || []).map(row => [row.bucket, Number(row.total)])), total = [...values.values()].reduce((a, b) => a + b, 0)
   return ['0-25', '25-50', '50-75', '75-95', '95-100', 'UNKNOWN'].map(key => ({ key, label: key === 'UNKNOWN' ? '时长未知' : key + '%', count: values.get(key) || 0, percent: total ? (values.get(key) || 0) / total * 100 : 0 }))
 })
-let generation = 0, groupVersion = 0, sessionVersion = 0
+let generation = 0
 const params = extra => new URLSearchParams({ ...applied.value, ...extra })
-async function loadGroups(page = 1, size = groups.value.size) {
-  const version = ++groupVersion, g = generation; groupBusy.value = true
-  try { const value = await props.api('/api/admin/watch/groups?' + params({ dimension: dimension.value, sort: groupSort.value, page, size })); if (g === generation && version === groupVersion) groups.value = value }
-  catch (e) { if (g === generation && version === groupVersion) error.value = e.message }
-  finally { if (version === groupVersion) groupBusy.value = false }
+function loadGroups(page = 1, size = groups.value.size, clear = false) {
+  return groupPage.load(params({ dimension: dimension.value, sort: groupSort.value, page, size }),clear)
 }
-async function loadSessions(page = 1, size = sessions.value.size) {
-  if(!can('watch.details'))return
-  const version = ++sessionVersion, g = generation; sessionBusy.value = true
-  try { const value = await props.api('/api/admin/watch/sessions?' + params({ sort: sessionSort.value, page, size })); if (g === generation && version === sessionVersion) sessions.value = value }
-  catch (e) { if (g === generation && version === sessionVersion) error.value = e.message }
-  finally { if (version === sessionVersion) sessionBusy.value = false }
+function loadSessions(page = 1, size = sessions.value.size, clear = false) {
+  if (can('watch.details')) return sessionPage.load(params({ sort: sessionSort.value, page, size }),clear)
 }
-async function query() {
-  if (!filters.from || !filters.to || filters.to < filters.from || Date.parse(filters.to) - Date.parse(filters.from) > 365 * 86400000) { error.value = '请选择一年内的有效日期范围'; return }
-  const version = ++generation; busy.value = true; error.value = ''; applied.value = { ...filters, q: filters.q.trim() }; report.value = null; groups.value = { ...groups.value, items: [], total: 0 }; sessions.value = { ...sessions.value, items: [], total: 0 }
-  try { await Promise.all([props.api('/api/admin/watch/report?' + params({})).then(value => { if (version === generation) report.value = value }), loadGroups(), loadSessions()]) }
-  catch (e) { if (version === generation) error.value = e.message }
-  finally { if (version === generation) busy.value = false }
+async function loadSummary() {
+  const version = ++generation
+  busy.value = true
+  error.value = ''
+  report.value = null
+  try {
+    const value = await props.api('/api/admin/watch/report?' + params({}))
+    if (!value?.summary) throw new Error('观看汇总暂不可用')
+    if (version === generation) report.value = value
+  } catch (e) {
+    if (version === generation) error.value = e.message || '观看汇总暂不可用'
+  } finally { if (version === generation) busy.value = false }
+}
+function query() {
+  if (!filters.from || !filters.to || filters.to < filters.from || Date.parse(filters.to) - Date.parse(filters.from) > 365 * 86400000) {
+    error.value = '请选择一年内的有效日期范围'
+    return
+  }
+  applied.value = { ...filters, q: filters.q.trim() }
+  return Promise.all([loadSummary(), loadGroups(1,groups.value.size,true), loadSessions(1,sessions.value.size,true)])
 }
 function reset() { Object.assign(filters, defaults()); dimension.value = 'drama'; void query() }
 function quick(days, ago = 0) { Object.assign(filters, adminRange(days, ago)); void query() }
 function drill(row) {
+  if (groupBlocked.value) return
   const scope={...applied.value, dramaId:String(row.dramaId),episode:row.episode || ''}
   drilldown.value={title:watchDramaTitle(row)+(row.episode?' · 第 '+row.episode+' 集':''),scope}
 }
 function exportPage() {
-  if (!sessions.value.items.length) return
+  if (!can('watch.export') || sessionBlocked.value || !sessions.value.items.length) return
   const columns = ['用户','邮箱','账户类型','短剧','集数','开始时间UTC−7','退出时间UTC−7','最后上报UTC−7','退出位置秒','视频时长秒','观看时长秒','离开方式']
   const escape = v => '"' + String(v ?? '').replace(/^[=+@\-\t\r]/, "'$&").replaceAll('"', '""') + '"'
   const rows = sessions.value.items.map(row => [row.name,row.email,row.accountKind,watchDramaTitle(row),row.episode,watchDate(row.startedAt),watchDate(row.exitedAt),watchDate(row.lastSeenAt),row.position,row.duration,row.watchedSeconds,watchStates[row.state] || row.state])
@@ -91,12 +105,13 @@ function exportPage() {
   const link = document.createElement('a'); link.href = url; link.download = '观看明细-' + applied.value.from + '.csv'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 onMounted(query)
-onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
+onBeforeUnmount(() => { generation++ })
 </script>
 
 <template>
   <div class="watch-analytics">
     <form v-if="!drillScope" class="admin-card" @submit.prevent="query">
+      <p class="admin-hint">全站观看数据，未限定投手或投流链接。<span v-if="inherited">从投流报表仅带入日期和短剧。</span></p>
       <div class="watch-toolbar">
         <AdminDateRange v-model:from="filters.from" v-model:to="filters.to" label="日期范围" :disabled="busy" :max-days="366" @change="query" />
         <div class="watch-periods" role="group" aria-label="快捷日期">
@@ -106,14 +121,16 @@ onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
         <span>按播放开始日统计 · UTC−7</span>
       </div>
       <div class="watch-filters"><label>短剧<SearchableSelect drama v-model="filters.dramaId" :options="dramas" placeholder="全部短剧" @update:model-value="filters.episode = ''" /></label><label>分集编号<input v-model="filters.episode" type="number" min="1" step="1" placeholder="全部分集" /></label><label>账户类型<select v-model="filters.accountKind"><option value="">全部账户</option><option value="GUEST">游客</option><option value="EMAIL">邮箱</option><option value="GOOGLE">Google</option></select></label><label>离开方式 / 状态<select v-model="filters.state"><option value="">全部状态</option><option v-for="(name, key) in watchStates" :key="key" :value="key">{{ name }}</option></select></label><label>用户 / 邮箱 / 剧名<input v-model="filters.q" maxlength="255" placeholder="输入关键词" /></label><div class="watch-actions"><button class="admin-primary" :disabled="busy">查询</button><button type="button" class="admin-secondary" :disabled="busy" @click="reset">重置</button></div></div>
-      <p v-if="error" class="admin-error" role="alert">{{ error }}</p>
+
       <details class="watch-definition"><summary><Info :size="15" />观看统计口径</summary><p class="admin-hint">新功能上线后开始采集，历史播放进度不计入本报表。退出信号可能因断网或浏览器被强制关闭而丢失。超过 2 分钟未上报的会话标记为“未收到退出信号”，最后上报时间不等于退出时间。切到后台单独标记。<span v-if="report?.collectedSince">首次采集：{{ watchDate(report.collectedSince) }} UTC−7。</span></p></details>
     </form>
-    <p v-if="drillScope && error" class="admin-error" role="alert">{{ error }}</p>
+    <p v-if="error" class="admin-error" role="alert">
+      {{ error }} <button v-if="!report" class="admin-secondary" type="button" @click="loadSummary">重试汇总</button>
+    </p>
     <section class="watch-kpis metric-tiles" aria-label="剧集用户观看分析" :aria-busy="busy">
-      <article v-for="{name,value,hint,tone,icon} in kpis" :key="name" :data-metric="busy ? 'muted' : tone">
+      <article v-for="{name,value,hint,tone,icon} in kpis" :key="name" :data-metric="!report ? 'muted' : tone">
         <span><component :is="icon" :size="16" aria-hidden="true" />{{ name }}</span>
-        <strong>{{ busy ? '…' : value }}</strong><small>{{ hint }}</small>
+        <strong>{{ busy ? '…' : report ? value : '暂不可用' }}</strong><small v-if="report">{{ hint }}</small>
       </article>
     </section>
     <div v-if="drillScope" class="watch-actions">
@@ -121,7 +138,7 @@ onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
       <button v-if="can('watch.details')" type="button" :class="innerTab==='sessions'?'admin-primary':'admin-secondary'" @click="innerTab='sessions'">观看明细</button>
       <button type="button" :class="innerTab==='trend'?'admin-primary':'admin-secondary'" @click="innerTab='trend'">趋势与离开位置</button>
     </div>
-    <div v-if="!drillScope || innerTab==='trend'" class="watch-charts">
+    <div v-if="report && (!drillScope || innerTab==='trend')" class="watch-charts">
       <section class="admin-card"><div class="section-head"><h2><ChartLine :size="18" />观看趋势</h2><select v-model="metric" aria-label="趋势指标"><option value="sessions">播放会话</option><option value="viewers">观看人数</option><option value="watchedSeconds">观看时长（秒）</option><option value="completed">播放结束次数</option><option value="exits">离开次数</option></select></div>
         <div v-if="trend.rows.length===1" class="watch-single">
           <span>{{ applied.from }}</span><strong>{{ number(trend.rows[0].value) }}</strong>
@@ -144,12 +161,20 @@ onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
     </div>
     <section v-if="!drillScope || innerTab==='episodes'" class="admin-card"><div class="section-head"><div><h2><MonitorPlay :size="18" />剧集 / 分集表现</h2><p class="admin-hint">“查看”可深入该短剧或分集。观看人数按账户去重；同一人重复播放会产生多个会话。</p></div><div class="watch-actions"><select v-if="!drillScope" v-model="dimension" aria-label="观看分组" @change="loadGroups()"><option value="drama">按短剧</option><option value="episode">按分集</option></select><select v-model="groupSort" aria-label="分组排序" @change="loadGroups()"><option value="sessions">播放会话从高到低</option><option value="viewers">观看人数从高到低</option><option value="watched">观看时长从高到低</option><option value="exits">离开次数从高到低</option><option value="completion">播放结束率从高到低</option></select></div></div>
       <StudioTableFocus adaptive title="观看分组" :page="groups.page" :total="groups.total" :error="error">
-      <div class="table-wrap" :aria-busy="groupBusy"><table><thead><tr><th>短剧 / 分集</th><th>观看人数</th><th>播放会话</th><th>观看时长</th><th>平均时长</th><th>播放结束率</th><th>到达 95% 位置</th><th>离开次数</th><th>平均离开位置</th><th>操作</th></tr></thead><tbody><tr v-for="row in groups.items" :key="row.dramaId + ':' + (row.episode || '')"><td class="watch-title">{{ watchDramaTitle(row) }}<small v-if="row.episode">EP.{{ row.episode }}</small></td><td :data-metric="metricTone('volume',row.viewers)">{{ number(row.viewers) }}</td><td>{{ number(row.sessions) }}</td><td>{{ watchTime(row.watchedSeconds) }}</td><td>{{ watchTime(row.averageSeconds) }}</td><td :data-metric="metricTone('income',row.sessions ? row.completed : null)">{{ watchPercent(row.completed, row.sessions) }}</td><td>{{ watchPercent(row.reached95, row.sessions) }}</td><td>{{ number(row.exits) }}</td><td>{{ row.averageExitPercent == null ? '—' : Number(row.averageExitPercent).toFixed(1) + '%' }}</td><td><button class="admin-secondary" aria-haspopup="dialog" @click="drill(row)">查看</button></td></tr><tr v-if="!groups.items.length"><td colspan="10" class="admin-hint">{{ groupBusy ? '正在查询…' : '此范围暂无观看数据' }}</td></tr></tbody></table></div><AdminPagination :page="groups.page" :size="groups.size" :total="groups.total" :busy="groupBusy || busy" @update:page="loadGroups($event)" @update:size="loadGroups(1, $event)" />
+      <p v-if="groupError" class="admin-error" role="alert">
+        分组读取失败，{{ groupError }} <span v-if="groupPage.query">以下为上次结果，暂不可操作。</span>
+        <button v-if="groupPage.canRetry" type="button" class="admin-secondary" @click="groupPage.retry">重试分组</button>
+      </p>
+      <div class="table-wrap" :aria-busy="groupBusy"><table><thead><tr><th>短剧 / 分集</th><th>观看人数</th><th>播放会话</th><th>观看时长</th><th>平均时长</th><th>播放结束率</th><th>到达 95% 位置</th><th>离开次数</th><th>平均离开位置</th><th>操作</th></tr></thead><tbody><tr v-for="row in groups.items" :key="row.dramaId + ':' + (row.episode || '')"><td class="watch-title">{{ watchDramaTitle(row) }}<small v-if="row.episode">EP.{{ row.episode }}</small></td><td :data-metric="metricTone('volume',row.viewers)">{{ number(row.viewers) }}</td><td>{{ number(row.sessions) }}</td><td>{{ watchTime(row.watchedSeconds) }}</td><td>{{ watchTime(row.averageSeconds) }}</td><td :data-metric="metricTone('income',row.sessions ? row.completed : null)">{{ watchPercent(row.completed, row.sessions) }}</td><td>{{ watchPercent(row.reached95, row.sessions) }}</td><td>{{ number(row.exits) }}</td><td>{{ row.averageExitPercent == null ? '—' : Number(row.averageExitPercent).toFixed(1) + '%' }}</td><td><button class="admin-secondary" :disabled="groupBlocked" aria-haspopup="dialog" @click="drill(row)">查看</button></td></tr><tr v-if="!groups.items.length"><td colspan="10" class="admin-hint">{{ groupBusy ? '正在查询…' : groupError ? '分组暂不可用' : '此范围暂无观看数据' }}</td></tr></tbody></table></div><AdminPagination :page="groups.page" :size="groups.size" :total="groups.total" :busy="groupBlocked || busy" @update:page="loadGroups($event)" @update:size="loadGroups(1, $event)" />
       </StudioTableFocus>
     </section>
-    <section v-if="can('watch.details') && (!drillScope || innerTab==='sessions')" class="admin-card"><div class="section-head"><div><h2><Users :size="18" />用户观看明细</h2><p class="admin-hint">位置是视频内时间点，观看时长是该会话实际播放时间，两者可因拖动进度而不同。所有时间均为 UTC−7。</p></div><div class="watch-actions"><select v-model="sessionSort" aria-label="观看明细排序" @change="loadSessions()"><option value="started">最近开始</option><option value="exit">最近退出 / 上报</option><option value="watched">观看时长从高到低</option></select><button v-if="can('watch.export')" class="admin-secondary" :disabled="sessionBusy || !sessions.items.length" @click="exportPage">导出当前页</button></div></div>
+    <section v-if="can('watch.details') && (!drillScope || innerTab==='sessions')" class="admin-card"><div class="section-head"><div><h2><Users :size="18" />用户观看明细</h2><p class="admin-hint">位置是视频内时间点，观看时长是该会话实际播放时间，两者可因拖动进度而不同。所有时间均为 UTC−7。</p></div><div class="watch-actions"><select v-model="sessionSort" aria-label="观看明细排序" @change="loadSessions()"><option value="started">最近开始</option><option value="exit">最近退出 / 上报</option><option value="watched">观看时长从高到低</option></select><button v-if="can('watch.export')" class="admin-secondary" :disabled="sessionBlocked || !sessions.items.length" @click="exportPage">导出当前页</button></div></div>
       <StudioTableFocus adaptive title="观看会话" :page="sessions.page" :total="sessions.total" :error="error">
-      <div class="table-wrap" :aria-busy="sessionBusy"><table><thead><tr><th>用户 / 账户类型</th><th>短剧 / 分集</th><th>开始时间</th><th>退出时间</th><th>最后上报</th><th>最后位置 / 视频时长</th><th>观看时长</th><th>离开方式 / 状态</th></tr></thead><tbody><tr v-for="row in sessions.items" :key="row.id"><td class="watch-title">{{ row.name }}<small>{{ row.email || row.subject }}</small><small>{{ ({ GUEST: '游客', EMAIL: '邮箱', GOOGLE: 'Google' })[row.accountKind] || row.accountKind }}</small></td><td class="watch-title">{{ watchDramaTitle(row) }}<small>EP.{{ row.episode }}</small></td><td>{{ watchDate(row.startedAt) }}</td><td>{{ watchDate(row.exitedAt) }}</td><td>{{ watchDate(row.lastSeenAt) }}</td><td>{{ watchTime(row.position) }} / {{ row.duration > 0 ? watchTime(row.duration) : '未知' }}</td><td>{{ watchTime(row.watchedSeconds) }}</td><td><span class="watch-state" :class="{ interrupted: row.state === 'INTERRUPTED', failed: row.state === 'ERROR' }" >{{ watchStates[row.state] || row.state }}</span></td></tr><tr v-if="!sessions.items.length"><td colspan="8" class="admin-hint">{{ sessionBusy ? '正在查询…' : '没有匹配的观看记录' }}</td></tr></tbody></table></div><AdminPagination :page="sessions.page" :size="sessions.size" :total="sessions.total" :busy="sessionBusy || busy" @update:page="loadSessions($event)" @update:size="loadSessions(1, $event)" />
+      <p v-if="sessionError" class="admin-error" role="alert">
+        明细读取失败，{{ sessionError }} <span v-if="sessionPage.query">以下为上次结果，暂不可操作。</span>
+        <button v-if="sessionPage.canRetry" type="button" class="admin-secondary" @click="sessionPage.retry">重试明细</button>
+      </p>
+      <div class="table-wrap" :aria-busy="sessionBusy"><table><thead><tr><th>用户 / 账户类型</th><th>短剧 / 分集</th><th>开始时间</th><th>退出时间</th><th>最后上报</th><th>最后位置 / 视频时长</th><th>观看时长</th><th>离开方式 / 状态</th></tr></thead><tbody><tr v-for="row in sessions.items" :key="row.id"><td class="watch-title">{{ row.name }}<small>{{ row.email || row.subject }}</small><small>{{ ({ GUEST: '游客', EMAIL: '邮箱', GOOGLE: 'Google' })[row.accountKind] || row.accountKind }}</small></td><td class="watch-title">{{ watchDramaTitle(row) }}<small>EP.{{ row.episode }}</small></td><td>{{ watchDate(row.startedAt) }}</td><td>{{ watchDate(row.exitedAt) }}</td><td>{{ watchDate(row.lastSeenAt) }}</td><td>{{ watchTime(row.position) }} / {{ row.duration > 0 ? watchTime(row.duration) : '未知' }}</td><td>{{ watchTime(row.watchedSeconds) }}</td><td><span class="watch-state" :class="{ interrupted: row.state === 'INTERRUPTED', failed: row.state === 'ERROR' }" >{{ watchStates[row.state] || row.state }}</span></td></tr><tr v-if="!sessions.items.length"><td colspan="8" class="admin-hint">{{ sessionBusy ? '正在查询…' : sessionError ? '明细暂不可用' : '没有匹配的观看记录' }}</td></tr></tbody></table></div><AdminPagination :page="sessions.page" :size="sessions.size" :total="sessions.total" :busy="sessionBlocked || busy" @update:page="loadSessions($event)" @update:size="loadSessions(1, $event)" />
       </StudioTableFocus>
     </section>
     <StudioDialog v-if="drilldown" :title="drilldown.title+' · 观看分析'" size="full" stable

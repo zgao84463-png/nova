@@ -2,7 +2,7 @@
 import StudioInspector from './StudioInspector.vue'
 const inspector=ref(null)
 import { Film, ListVideo, Clapperboard } from '@lucide/vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import AdminIcon from './AdminIcon.vue'
 import AdminPagination from './AdminPagination.vue'
 import SearchableSelect from './SearchableSelect.vue'
@@ -12,7 +12,19 @@ import AdminLibraryPreview from './AdminLibraryPreview.vue'
 import { useDramaTitle } from './catalog-titles.js'
 const displayDramaTitle = useDramaTitle()
 import { useOperatorPermission } from './operator-permissions.js'
+import { useTrafficDraft } from './traffic-draft.js'
+import { episodeUrl } from './traffic-link.js'
 const can=useOperatorPermission()
+const draft = useTrafficDraft()
+const site = inject('adminSite', ref(''))
+const selectedEpisode = ref(null)
+const previewUrl = computed(() => episodeUrl(site.value, current.value?.id, selectedEpisode.value))
+const canCreate = computed(() => draft && can('traffic.view') && can('traffic.links.manage'))
+async function selectDrama(drama) {
+  selectedId.value = drama.id
+  await nextTick()
+  inspector.value?.reveal()
+}
 
 const props = defineProps({ api: { type: Function, required: true } })
 const catalog = ref([]), selectedId = ref(null), loading = ref(false), error = ref('')
@@ -32,7 +44,7 @@ const filtered = computed(() => {
   if (sort.value === 'title') rows.sort((a, b) => displayDramaTitle(a).localeCompare(displayDramaTitle(b), 'zh-CN'))
   return rows
 })
-const pager = usePagination(filtered), current = computed(() => catalog.value.find(d => d.id === selectedId.value))
+const pager = usePagination(filtered), current = computed(() => filtered.value.find(d => d.id === selectedId.value))
 const episodeQuery = ref('')
 const preview = ref(null)
 function play(ep) { if(!can('library.preview'))return; preview.value?.open(current.value,ep.number) }
@@ -40,7 +52,14 @@ const filteredEpisodes = computed(() => (current.value?.episodes || []).filter(e
   || [ep.number, ep.title].join(' ').toLowerCase().includes(episodeQuery.value.trim().toLowerCase())))
 const episodePager = usePagination(filteredEpisodes)
 watch([query, genre, tag, status, sort], () => { pager.page.value = 1 })
-watch(selectedId, () => { episodeQuery.value = ''; episodePager.page.value = 1 })
+watch(filtered, rows => {
+  if (!rows.some(d => d.id === selectedId.value)) selectedId.value = rows.length === 1 ? rows[0].id : null
+})
+watch(current, drama => {
+  episodeQuery.value = ''
+  episodePager.page.value = 1
+  selectedEpisode.value = drama?.episodes?.[0]?.number ?? null
+})
 watch(episodeQuery, () => { episodePager.page.value = 1 })
 function reset() { query.value = ''; genre.value = ''; tag.value = ''; status.value = ''; sort.value = 'default' }
 async function load() {
@@ -70,9 +89,9 @@ onMounted(load)
           <label>排序<select v-model="sort"><option value="default">默认顺序</option><option value="new">最新添加</option><option value="title">名称顺序</option></select></label>
           <button class="admin-secondary" @click="reset">重置</button>
         </div>
-        <button v-for="drama in pager.items.value" :key="drama.id" class="drama-item" :class="{selected:drama.id===selectedId}" @click="inspector?.reveal();selectedId=drama.id">
+        <button v-for="drama in pager.items.value" :key="drama.id" class="drama-item" :class="{selected:drama.id===selectedId}" @click="selectDrama(drama)">
           <span class="drama-thumbnail"><AdminIcon name="film" :size="19" /><img v-if="drama.image" :src="imageUrl(drama.image)" alt="" loading="lazy" referrerpolicy="no-referrer" /></span>
-          <span class="drama-list-copy"><span>{{ displayDramaTitle(drama) }}</span><small>{{ drama.genre || '未分类' }} · {{ drama.episodes.length }} 集</small></span><span class="selection-dot" aria-hidden="true"></span>
+          <span class="drama-list-copy"><span>{{ displayDramaTitle(drama) }}</span><small>#{{ drama.id }} · {{ drama.en || drama.title }}</small><small>{{ drama.genre || '未分类' }} · {{ drama.episodes.length }} 集</small></span><span class="selection-dot" aria-hidden="true"></span>
         </button>
         <p v-if="!filtered.length" class="admin-hint">{{ loading ? '正在加载片库…' : '没有匹配的短剧' }}</p>
         <AdminPagination v-model:page="pager.page.value" v-model:size="pager.size.value" :total="filtered.length" :busy="loading" />
@@ -80,7 +99,10 @@ onMounted(load)
       <StudioInspector ref="inspector" v-if="current" :title="displayDramaTitle(current)">
       <div class="library-main">
         <section class="admin-card">
-          <div class="section-head"><div><h2 class="studio-panel-title"><Clapperboard :size="18" aria-hidden="true" />短剧详情</h2></div><a class="admin-secondary" :href="'/?drama='+current.id+'&episode=1'" target="_blank" rel="noopener">前台查看</a></div>
+          <div class="section-head"><div><h2 class="studio-panel-title"><Clapperboard :size="18" aria-hidden="true" />短剧详情</h2></div><div v-if="previewUrl" class="library-actions">
+            <a class="admin-secondary" :href="previewUrl" target="_blank" rel="noopener noreferrer">前台查看 · 第 {{ selectedEpisode }} 集</a>
+            <button v-if="canCreate" class="admin-secondary" @click="draft.start(current.id, selectedEpisode)">用本集建链</button>
+          </div></div>
           <div class="drama-preview"><span class="preview-poster"><AdminIcon name="film" :size="28" /><img v-if="current.image" :src="imageUrl(current.image)" alt="短剧海报" referrerpolicy="no-referrer" /></span><div><h3>{{ displayDramaTitle(current) }}</h3><p>{{ current.en || current.title }}</p><span class="preview-badge">{{ current.genre || '未分类' }}</span><span class="preview-episodes">{{ current.episodes.length }} 集</span></div></div>
           <dl class="library-facts"><div><dt>短剧编号</dt><dd>{{ current.id }}</dd></div><div><dt>状态</dt><dd>{{ current.status || '—' }}</dd></div><div><dt>评分</dt><dd>{{ current.rating || '—' }}</dd></div><div><dt>标签</dt><dd>{{ labels(current.tags).join('、') || '—' }}</dd></div></dl>
           <h3>剧情简介</h3><p class="library-description">{{ current.description || '暂无简介' }}</p>
@@ -94,12 +116,14 @@ onMounted(load)
         </section>
       </div>
       </StudioInspector>
-      <section v-else class="admin-card"><p class="admin-hint">{{ loading ? '正在加载片库…' : '暂无短剧' }}</p></section>
+      <section v-else class="admin-card"><p class="admin-hint">{{ loading ? '正在加载片库…' : filtered.length ? '请在目录中选择短剧' : '暂无匹配的短剧' }}</p></section>
     </section>
   </div>
-  <AdminLibraryPreview ref="preview" :api="api" />
+  <AdminLibraryPreview ref="preview" :api="api" @episode="selectedEpisode=$event" />
 </template>
 
 <style scoped>
+.library-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.library-actions a{text-decoration:none}
 .library-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:24px 0}.library-facts div:last-child{grid-column:1/-1}.library-facts dt{font-size:15px;color:var(--night-muted,#867393);margin-bottom:6px}.library-facts dd{margin:0;color:var(--night-ink,#37253e);overflow-wrap:anywhere}.library-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;color:var(--night-text,#665870)}.operator-library .episode-row a{color:var(--night-accent,#8154a0);font-size:16px}.operator-library .section-head>a{text-decoration:none}
 </style>

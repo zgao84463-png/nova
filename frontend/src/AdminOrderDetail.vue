@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { shareOrder } from './marketing-order.js'
 import { adminBase } from './admin-routing.js'
 import { adminDate, adminDay } from './admin-time.js'
 import AdminCopy from './AdminCopy.vue'
@@ -30,7 +31,22 @@ async function load() {
   } catch (e) { error.value = e.message }
   finally { loading.value = false }
 }
-onMounted(load)
+const site = inject('adminSite', ref(''))
+const scope = inject('adminPreferenceScope', ref('admin'))
+const transfer = ref('')
+let sender
+onMounted(async () => {
+  if (!props.api) return
+  try {
+    sender = shareOrder(() => item.value && ({
+      site: site.value, scope: scope.value, order: Object.fromEntries(params.value),
+      state: JSON.parse(sessionStorage.getItem('nova-marketing-state-' + scope.value))
+    }))
+    transfer.value = sender?.key || ''
+  } catch { /* An unavailable cross-tab channel never affects the in-place lookup. */ }
+  await load()
+})
+onBeforeUnmount(() => sender?.close())
 const amount = computed(()=>new Intl.NumberFormat('en-US',{style:'currency',currency:item.value?.currency || 'USD'}).format(Number(item.value?.price_minor || 0)/100))
 const pairs = computed(()=>{
   const row=item.value
@@ -54,7 +70,8 @@ const pairs = computed(()=>{
       </template>
     </dl>
     <template v-if="api" #footer>
-      <a class="admin-secondary" :href="adminBase+'/orders?'+params+'&source=marketing'" target="_blank" rel="noopener">在新标签页打开订单管理</a>
+      <a v-if="item && transfer" class="admin-secondary" :href="adminBase+'/orders?source=marketing#'+transfer" target="_blank" rel="noopener noreferrer">在新标签页打开订单管理</a>
+      <span v-else-if="item">当前浏览器不支持新页核单，请在此查看。</span>
     </template>
   </StudioDialog>
 </template>

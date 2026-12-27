@@ -19,12 +19,18 @@ public class AdminOperatorController {
     @PostMapping("/operators") public R create(@RequestBody Map<String,Object> value,HttpSession s){access.requireAdmin(s);operators.save(null,value);return R.ok();}
     @PutMapping("/operators/{id}") public R save(@PathVariable long id,@RequestBody Map<String,Object> value,HttpSession s){access.requireAdmin(s);operators.save(id,value);return R.ok();}
     @GetMapping("/operators/links") public R links(@RequestParam(required=false) Long operatorId,@RequestParam Map<String,String> q,HttpSession s){access.requireAdmin(s);return R.data(operators.links(operatorId,q));}
-    @PutMapping("/operators/links/{id}") public R assign(@PathVariable long id,@RequestBody Map<String,Long> value,HttpSession s){access.requireAdmin(s);operators.assign(id,value.get("operatorId"));return R.ok();}
+    @PutMapping("/operators/links/{id}") public R assign(@PathVariable long id,@RequestBody Map<String,Long> value,HttpSession s){
+        access.requireAdmin(s);
+        if(!value.containsKey("operatorId")||!value.containsKey("expectedOperatorId"))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,"请刷新链接列表后重新确认归属");
+        operators.assign(id,value.get("operatorId"),value.get("expectedOperatorId"));
+        return R.ok();
+    }
     @GetMapping("/operator/links") public R ownLinks(@RequestParam Map<String,String> q,HttpSession s){return R.data(operators.links(operators.requireOperator(s),q));}
     @GetMapping("/operator/analytics/options") public R options(HttpSession s){return R.data(operators.options(operators.requireOperator(s)));}
     @GetMapping("/operator/traffic/options") public R trafficOptions(HttpSession s){return R.data(operators.trafficOptions(operators.requireOperator(s)));}
     @GetMapping("/operator/traffic/links") public R trafficLinks(@RequestParam Map<String,String> q,HttpSession s){return R.data(operators.trafficLinks(operators.requireOperator(s),q));}
-    @PostMapping("/operator/traffic/{resource:links|products|pixels}") public R createTraffic(@PathVariable String resource,@RequestBody Map<String,Object> v,HttpSession s){operators.saveTrafficResource(operators.requireOperator(s),resource,null,v);return R.ok();}
+    @PostMapping("/operator/traffic/{resource:links|products|pixels}") public R createTraffic(@PathVariable String resource,@RequestBody Map<String,Object> v,HttpSession s){Map<String,Object> result=operators.saveTrafficResource(operators.requireOperator(s),resource,null,v);return result==null?R.ok():R.data(result);}
     @PutMapping("/operator/traffic/{resource:links|products|pixels}/{id}") public R saveTraffic(@PathVariable String resource,@PathVariable long id,@RequestBody Map<String,Object> v,HttpSession s){operators.saveTrafficResource(operators.requireOperator(s),resource,id,v);return R.ok();}
     @DeleteMapping("/operator/traffic/{resource:links|products|pixels}/{id}") public R deleteTraffic(@PathVariable String resource,@PathVariable long id,HttpSession s){operators.deleteTrafficResource(operators.requireOperator(s),resource,id);return R.ok();}
     @PostMapping("/operator/traffic/pixels/{id}/test") public R testPixel(@PathVariable long id,HttpSession s){return R.data(operators.testTrafficPixel(operators.requireOperator(s),id));}

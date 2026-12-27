@@ -31,9 +31,12 @@ public class OperatorPermissionServiceImpl implements OperatorPermissionService 
     @Override public void require(long id,String key){Set<String> all=granted(id);String menu=key.substring(0,key.indexOf('.'));if(!all.contains(menu+".view")||!all.contains(key))throw new ResponseStatusException(HttpStatus.FORBIDDEN,"您无权使用此功能，请联系管理员分配权限");}
     @Override public Map<String,Object> configuration(long id){
         if(jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_operator WHERE id=?",Integer.class,id)==0)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"投手不存在");
+        Map<String,Object> out=new LinkedHashMap<>();out.put("menus",menus());out.put("granted",granted(id));return out;
+    }
+    @Override public List<Map<String,Object>> menus(){
         List<Map<String,Object>> menus=new ArrayList<>();
         for(String[] d:DEFINITIONS){Map<String,Object> menu=new LinkedHashMap<>();menu.put("id",d[0]);menu.put("name",d[1]);List<Map<String,String>> items=new ArrayList<>();for(int i=2;i<d.length;i+=2){Map<String,String> item=new LinkedHashMap<>();item.put("key",d[0]+"."+d[i]);item.put("name",d[i+1]);items.add(item);}menu.put("functions",items);menus.add(menu);}
-        Map<String,Object> out=new LinkedHashMap<>();out.put("menus",menus);out.put("granted",granted(id));return out;
+        return menus;
     }
     @Override @Transactional public void save(long id,Collection<String> values){
         configuration(id);if(values==null||!known().containsAll(values))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"权限项无效");

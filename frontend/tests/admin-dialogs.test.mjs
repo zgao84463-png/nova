@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
-import { computed, reactive, ref, shallowRef } from 'vue'
+import { computed, reactive, ref, shallowRef, effectScope } from 'vue'
+import { useReportPage } from '../src/report-page.js'
 import { createSystemRead, emptyPage, changedFilters, queryUrl, pageSnapshot } from '../src/system-query.js'
 import { adminDate, adminDay, adminRange } from '../src/admin-time.js'
 
@@ -17,9 +18,9 @@ async function fixture(component, props, names) {
     inject: (_, fallback) => fallback, useDramaTitle: () => row => row.title,
     useOperatorPermission: () => key => !props.denied?.includes(key),
     useAdminConfirm: () => async () => false, isDemoAdmin: () => false,
-    URLSearchParams, createSystemRead, emptyPage, changedFilters, queryUrl, pageSnapshot, adminDate, adminDay, adminRange
+    URLSearchParams, useReportPage, createSystemRead, emptyPage, changedFilters, queryUrl, pageSnapshot, adminDate, adminDay, adminRange
   })
-  vm.runInContext(setup + '\nglobalThis.subject={' + names + '}', context)
+  effectScope().run(() => vm.runInContext(setup + '\nglobalThis.subject={' + names + '}', context))
   return context.subject
 }
 function pending() {

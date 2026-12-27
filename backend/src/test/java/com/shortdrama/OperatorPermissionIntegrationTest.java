@@ -21,8 +21,68 @@ class OperatorPermissionIntegrationTest {
     @Autowired CatalogService catalog;@Autowired AdminCatalogService catalogFixture;
     @Autowired org.mybatis.spring.SqlSessionTemplate sqlSession;
     @Autowired WatchAnalyticsService watchAnalytics;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     long id;MockHttpSession owner,admin;
-    @BeforeEach void setup(){String name="perm"+UUID.randomUUID().toString().replace("-","");Map<String,Object> v=new HashMap<>();v.put("username",name);v.put("name",name);v.put("password","test-only-password");v.put("enabled",true);operators.save(null,v);id=jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,name);owner=new MockHttpSession();assertTrue(operators.login(name,"test-only-password",owner));admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);}
+    @BeforeEach void setup(){String name="perm"+UUID.randomUUID().toString().replace("-","");Map<String,Object> v=new HashMap<>();v.put("username",name);v.put("name",name);v.put("password","test-only-password");v.put("enabled",true);v.put("permissions",Collections.singletonList("marketing.view"));operators.save(null,v);id=jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,name);
+        // Simulate a pre-permission account. Only these existing accounts inherit the original menus.
+        jdbc.update("DELETE FROM nova_operator_permission WHERE operator_id=?",id);
+        owner=new MockHttpSession();assertTrue(operators.login(name,"test-only-password",owner));admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);}
+    private Map<String,Object> registration(){
+        Map<String,Object> body=new HashMap<>();
+        body.put("name","Operator fixture");
+        body.put("username","signup"+UUID.randomUUID().toString().replace("-",""));
+        body.put("enabled",true);
+        body.put("password","fixture-password");
+        return body;
+    }
+    @Test void newAccountRequiresExplicitPermissionsAndNeverInheritsLegacyGrants() throws Exception {
+        String endpoint="/api/admin/operators";
+        mvc.perform(get(endpoint+"/permission-options").session(owner)).andExpect(status().isForbidden());
+        mvc.perform(get(endpoint+"/permission-options").session(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(6)).andExpect(jsonPath("$.data[0].functions[0].key").value("my-traffic.view"));
+        Map<String,Object> body=registration();
+        mvc.perform(post(endpoint).session(admin).with(csrf()).contentType("application/json").content(json.writeValueAsString(body)))
+            .andExpect(status().isBadRequest());
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_operator WHERE username=?",Integer.class,body.get("username")));
+        List<String> selection=Arrays.asList("my-traffic.view","marketing.view");
+        body.put("permissions",selection);
+        mvc.perform(post(endpoint).session(admin).with(csrf()).contentType("application/json").content(json.writeValueAsString(body)))
+            .andExpect(status().isOk());
+        long created=jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,body.get("username"));
+        assertEquals(new HashSet<>(selection),permissions.granted(created));
+        MockHttpSession fresh=new MockHttpSession();
+        assertTrue(operators.login((String)body.get("username"),(String)body.get("password"),fresh));
+        mvc.perform(get("/api/admin/watch/report").session(fresh)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/marketing/spend-entry").session(fresh)).andExpect(status().isForbidden());
+        body.remove("permissions");
+        body.put("name","New name");
+        operators.save(created,body);
+        assertEquals(new HashSet<>(selection),permissions.granted(created));
+    }
+    @Test void disabledNewAccountStoresExplicitEmptySelection() {
+        Map<String,Object> body=registration();
+        body.put("enabled",false);
+        body.put("permissions",Collections.emptyList());
+        operators.save(null,body);
+        long created=jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,body.get("username"));
+        assertTrue(permissions.granted(created).isEmpty());
+        assertFalse(operators.login((String)body.get("username"),(String)body.get("password"),new MockHttpSession()));
+        body.remove("enabled");
+        body.put("name","Renamed while disabled");
+        operators.save(created,body);
+        assertFalse(operators.login((String)body.get("username"),(String)body.get("password"),new MockHttpSession()));
+        body.put("enabled",true);
+        operators.save(created,body);
+        assertTrue(permissions.granted(created).isEmpty());
+    }
+    @Test void rejectedPermissionRollsBackAccountAndPasswordTogether(){
+        Map<String,Object> body=registration();
+        body.put("permissions",Arrays.asList("traffic.links.manage"));
+        org.springframework.transaction.support.TransactionTemplate tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
+        tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->tx.execute(ignored->{operators.save(null,body);return null;}));
+        assertEquals(0,tx.execute(ignored->jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_operator WHERE username=?",Integer.class,body.get("username"))).intValue());
+    }
     @Test void defaultsPreserveExistingFiveMenus()throws Exception{assertTrue(permissions.granted(id).containsAll(Arrays.asList("my-traffic.view","marketing.view","watch.view","traffic.view","library.preview")));assertFalse(permissions.granted(id).contains("manager-analysis.view"));mvc.perform(get("/api/admin/operator/permissions").session(owner)).andExpect(status().isOk()).andExpect(jsonPath("$.data.menus.length()").value(6));}
     @Test void managerWorkspaceRequiresExplicitGrantAndDoesNotExpandDataPermissions()throws Exception{
         permissions.save(id,Arrays.asList("marketing.view"));assertFalse(permissions.granted(id).contains("manager-analysis.view"));

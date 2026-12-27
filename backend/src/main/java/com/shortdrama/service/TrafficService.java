@@ -18,7 +18,11 @@ public interface TrafficService {
 
     void deletePixel(long id);
 
-    void saveLink(Long id, Map<String, Object> value);
+    Map<String, Object> saveLink(Long id, Map<String, Object> value);
+
+    Map<String, Object> saveLink(Long id, Map<String, Object> value, Long actingOperator);
+
+    boolean deliveryEnabled();
 
     void deleteLink(long id);
 

@@ -27,7 +27,7 @@ class MarketingAnalyticsIntegrationTest {
     long a,b,linkA,linkB;int drama,other;String user,foreign,account,marker;MockHttpSession owner,admin;LocalDate day=AdminTime.today().minusDays(400);
     String uuid(){return UUID.randomUUID().toString().replace("-","");}
     Map<String,Object> m(Object... v){Map<String,Object> out=new LinkedHashMap<>();for(int i=0;i<v.length;i+=2)out.put(v[i].toString(),v[i+1]);return out;}
-    long operator(String suffix){String name=marker+suffix;operators.save(null,m("username",name,"name",name,"password","test-only-password","enabled",true));return jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,name);}
+    long operator(String suffix){String name=marker+suffix;operators.save(null,m("username",name,"name",name,"password","test-only-password","enabled",true,"permissions",Arrays.asList("marketing.view","marketing.entry","marketing.returns","marketing.export","my-traffic.view","my-traffic.details")));return jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,name);}
     long link(long who,int d){String name=uuid();jdbc.update("INSERT INTO nova_ad_link(traffic_id,name,platform,account,operator_name,product_id,drama_id,operator_id,created_at) VALUES (?,?,'facebook',?,'',1,?,?,UTC_TIMESTAMP(3))",name,name,account,d,who);return jdbc.queryForObject("SELECT id FROM nova_ad_link WHERE traffic_id=?",Long.class,name);}
     String customer(long link,LocalDateTime utc){String s="roi:"+uuid(),visit=uuid();jdbc.update("INSERT INTO nova_user(subject,display_name,email,avatar,created_at) VALUES (?,'ROI fixture','','',FROM_UNIXTIME(?))",s,utc.toEpochSecond(ZoneOffset.UTC));jdbc.update("INSERT INTO nova_ad_visit(id,visitor_id,link_id,params,source_url,ip,ua,created_at) VALUES (?,?,?,'{}','','','',?)",visit,uuid(),link,utc);jdbc.update("INSERT INTO nova_ad_user(subject,first_visit,last_visit) VALUES (?,?,?)",s,visit,visit);service.captureUser(s);return s;}
     String pay(String s,int amount,int days,String mode,String cur){
@@ -143,7 +143,7 @@ class MarketingAnalyticsIntegrationTest {
         JsonNode result=json.valueToTree(service.report(q(),a));
         assertEquals(500,result.at("/summary/firstRevenueMinor").asLong());
         assertEquals(0,result.at("/summary/spendMinor").asLong());
-        assertEquals("NO_SPEND",result.at("/summary/health").asText());
+        assertEquals("MISSING",result.at("/summary/health").asText());
         assertEquals(0,result.at("/overview/totalSpendMinor").asLong());
         assertFalse(service.exportRoiSummary(q(),a).contains("78.91"));
         service.saveSpend(spend(a,"ACCOUNT","20"),a);
@@ -399,6 +399,24 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(0,r.at("/items/1/revenueMinor").asLong());assertEquals(300,r.at("/items/364/cumulativeMinor").asLong());
         assertEquals(700,report(null).at("/summary/lifetimeRevenueMinor").asLong());
     }
+    @Test void transferSeparatesCurrentRevenueFromSpendAndMatchingAcquisitionSnapshots() throws Exception {
+        service.saveSpend(spend(a,"ACCOUNT","100"),a);
+        pay(user,13000,0,"stripe","USD");
+        Map<String,String> target=q();target.put("operatorId",String.valueOf(b));
+        operators.assign(linkA,b,a);
+        JsonNode sourceSummary=report(null).path("summary");
+        JsonNode targetSummary=json.valueToTree(service.report(target,null)).path("summary");
+        assertEquals(10000,sourceSummary.path("spendMinor").asLong());
+        assertEquals(0,sourceSummary.path("firstRevenueMinor").asLong());
+        assertEquals(13000,sourceSummary.path("return365Minor").asLong());
+        assertEquals(13000,targetSummary.path("firstRevenueMinor").asLong());
+        assertEquals(0,targetSummary.path("return365Minor").asLong());
+        jdbc.update("DELETE FROM nova_marketing_cohort WHERE subject=?",user);
+        assertEquals(13000,json.valueToTree(service.report(target,null)).at("/summary/return365Minor").asLong());
+        operators.assign(linkA,a,b);
+        assertEquals(13000,report(null).at("/summary/firstRevenueMinor").asLong());
+        assertEquals(13000,report(null).at("/summary/return365Minor").asLong());
+    }
     @Test void snapshotDoesNotMoveWithLinkReassignmentOrAccountRename() throws Exception {pay(user,500,0,"stripe","USD");jdbc.update("UPDATE nova_ad_link SET operator_id=?,account='changed',drama_id=? WHERE id=?",b,other,linkA);service.captureUser(user);service.initializeHistory();assertEquals(500,report(a).at("/summary/return365Minor").asLong());assertEquals(a,jdbc.queryForObject("SELECT operator_id FROM nova_marketing_cohort WHERE subject=?",Long.class,user));}
     @Test void utcMinusSevenCreationBoundaryIsIndependentOfSessionTimeZone() {
         String before=customer(linkA,AdminTime.utcStart(day).minusSeconds(1)),after=customer(linkA,AdminTime.utcStart(day));assertEquals(day.minusDays(1).toString(),jdbc.queryForObject("SELECT cohort_day FROM nova_marketing_cohort WHERE subject=?",String.class,before));assertEquals(day.toString(),jdbc.queryForObject("SELECT cohort_day FROM nova_marketing_cohort WHERE subject=?",String.class,after));
@@ -437,7 +455,10 @@ class MarketingAnalyticsIntegrationTest {
         pay(user,500,0,"stripe","USD");service.saveSpend(spend(a,"ACCOUNT","10"),a);assertEquals(.5,report(a).at("/summary/firstRoi").asDouble(),.0001);service.saveSpend(spend(a,"ACCOUNT","2"),a);assertEquals(2.5,report(a).at("/summary/firstRoi").asDouble(),.0001);
     }
     @Test void thresholdsAndAbnormalRevenueAreAppliedWithoutInfinity() throws Exception {
-        service.saveSettings(m("profitRoi","1","watchBand","0.1","lowRoi","0.2","zeroRevenue","1","highSpend","10"));pay(user,500,0,"stripe","USD");assertEquals("零消耗但有大额回款",report(a).at("/items/0/alerts/0").asText());service.saveSpend(spend(a,"ACCOUNT","100"),a);assertEquals("LOSS",report(a).at("/items/0/health").asText());assertEquals("高消耗、当日充值 ROI 异常偏低",report(a).at("/items/0/alerts/0").asText());
+        service.saveSettings(m("profitRoi","1","watchBand","0.1","lowRoi","0.2","zeroRevenue","1","highSpend","10"));pay(user,500,0,"stripe","USD");
+        assertEquals("消耗未录但有大额回款",report(a).at("/items/0/alerts/0").asText());
+        service.saveSpend(spend(a,"ACCOUNT","0"),a);
+        assertEquals("零消耗但有大额回款",report(a).at("/items/0/alerts/0").asText());service.saveSpend(spend(a,"ACCOUNT","100"),a);assertEquals("LOSS",report(a).at("/items/0/health").asText());assertEquals("高消耗、当日充值 ROI 异常偏低",report(a).at("/items/0/alerts/0").asText());
     }
     @Test void comparisonPaginationAndCsvFormulaProtection() throws Exception {
         service.saveSpend(spend(a,"ACCOUNT","10"),a);Map<String,Object> v=spend(a,"ACCOUNT","20");v.put("accountId","=CMD()");service.saveSpend(v,a);Map<String,String> q=q();q.put("dimension","ACCOUNT");q.put("size","1");q.put("sort","spend");JsonNode r=json.valueToTree(service.report(q,a));assertEquals(2,r.path("total").asInt());assertEquals(1,r.path("items").size());assertEquals(2000,r.at("/items/0/spendMinor").asLong());assertTrue(service.export(q,a).contains("'=CMD()"));
@@ -474,7 +495,7 @@ class MarketingAnalyticsIntegrationTest {
         }
     }
     @Test void roiSummaryUsesSeparateLedgersAndNeverAveragesPercentages() {
-        service.saveSpend(spend(a,"DRAMA","10"),a);Map<String,Object> otherSpend=spend(b,"DRAMA","90");otherSpend.put("dramaId",other);service.saveSpend(otherSpend,b);service.saveSpend(spend(a,"ACCOUNT","999"),a);pay(user,1000,0,"stripe","USD");pay(foreign,1000,0,"stripe","USD");
+        service.saveSpend(spend(a,"DRAMA","10"),a);Map<String,Object> otherSpend=spend(b,"DRAMA","90");otherSpend.put("dramaId",other);service.saveSpend(otherSpend,b);service.saveSpend(spend(a,"ACCOUNT","999"),a);service.saveSpend(spend(b,"ACCOUNT","0"),b);pay(user,1000,0,"stripe","USD");pay(foreign,1000,0,"stripe","USD");
         Map<String,String> q=q();q.remove("operatorId");JsonNode r=json.valueToTree(service.roiSummary(q,null));assertEquals(99900,r.at("/summary/spendMinor").asLong());assertEquals(.02,r.at("/summary/windows/0/roi").asDouble(),.00001);
         q.put("dimension","ACCOUNT");assertEquals(99900,json.valueToTree(service.roiSummary(q,null)).at("/summary/spendMinor").asLong());q.put("dimension","OPERATOR");assertEquals(99900,json.valueToTree(service.roiSummary(q,null)).at("/summary/spendMinor").asLong());
     }
@@ -486,7 +507,91 @@ class MarketingAnalyticsIntegrationTest {
         jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",AdminTime.today(),user);day=AdminTime.today();
         assertFalse(json.valueToTree(service.roiSummary(q(),a)).at("/items/0/windows/0/mature").asBoolean());
     }
+    @Test void checkedOnlyRoiKeepsTodayAndHistoricalGapsOutOfProfitAndExports() throws Exception {
+        day=AdminTime.today().minusDays(3);
+        Map<String,String> query=q();
+        query.put("dashboard","1");
+        query.put("to",AdminTime.today().toString());
+        service.saveSpend(spend(a,"ACCOUNT","50"),a);
+        pay(user,3500,0,"stripe","USD");
+        day=day.plusDays(2);
+        service.saveSpend(spend(a,"ACCOUNT","50"),a);
+        pay(user,3500,0,"stripe","USD");
+        String pending=pay(user,6000,0,"stripe","USD");
+        for(boolean today:new boolean[]{true,false}){
+            jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",AdminTime.utcStart(today?AdminTime.today():day.minusDays(1)),pending);
+            for(Long scope:Arrays.asList(null,a)){
+                JsonNode report=json.valueToTree(service.report(query,scope));
+                JsonNode daily=json.valueToTree(service.roiSummary(query,scope));
+                assertEquals(daily.path("summary"),report.at("/roiDaily/summary"));
+                assertEquals(daily.path("items"),report.at("/roiDaily/items"));
+                assertEquals(13000,report.at("/summary/firstRevenueMinor").asLong());
+                assertEquals(7000,report.at("/summary/checkedRevenueMinor").asLong());
+                assertEquals(6000,report.at(today?"/summary/todayRevenueMinor":"/summary/missingRevenueMinor").asLong());
+                assertEquals(2,report.at("/summary/checkedDays").asInt());
+                int recordedDays=0;
+                for(JsonNode point:report.path("trend"))if(point.path("spendRecorded").asBoolean())recordedDays++;
+                assertEquals(2,recordedDays);
+                assertEquals(today?0:1,report.at("/freshness/missingSpendBatches").asInt());
+                assertEquals(today?"LOSS":"MISSING",report.at("/summary/health").asText());
+                assertEquals(.7,report.at("/summary/firstRoi").asDouble(),.00001);
+                assertEquals(.7,report.at("/comparison/0/firstRoi").asDouble(),.00001);
+                assertEquals(.7,daily.at("/summary/windows/0/roi").asDouble(),.00001);
+                String csv=service.exportRoiSummary(query,scope);
+                assertTrue(csv.contains("70.00%") && csv.contains("130.00") && csv.contains(today?"统计中":"历史未录"));
+                assertFalse(csv.contains("130.00%"));
+            }
+        }
+        day=day.minusDays(1);
+        service.saveSpend(spend(a,"ACCOUNT","0"),a);
+        JsonNode after=json.valueToTree(service.report(query,a));
+        assertEquals("ZERO",after.at("/roiDaily/items/1/spendState").asText());
+        assertTrue(after.at("/trend/1/spendRecorded").asBoolean());
+        assertEquals(0,after.at("/trend/1/spendMinor").asLong());
+        assertEquals(1.3,after.at("/summary/firstRoi").asDouble(),.00001);
+        assertEquals(1.3,after.at("/comparison/0/firstRoi").asDouble(),.00001);
+        assertTrue(service.exportRoiSummary(query,a).contains("130.00%"));
+    }
+    @Test void changedAccountAttributionCannotConsumeAnotherAccountsSpend(){
+        service.saveSpend(spend(a,"ACCOUNT","50"),a);
+        pay(user,3500,0,"stripe","USD");
+        Map<String,String> query=q();
+        query.put("dimension","ACCOUNT");
+        query.put("dashboard","1");
+        jdbc.update("UPDATE nova_ad_link SET account=? WHERE id=?",account+"-reassigned",linkA);
+        JsonNode report=json.valueToTree(service.report(query,a));
+        JsonNode daily=json.valueToTree(service.roiSummary(query,a));
+        assertEquals("PARTIAL",daily.at("/items/0/spendState").asText());
+        assertEquals(daily.path("summary"),report.at("/roiDaily/summary"));
+        assertEquals(3500,report.at("/summary/firstRevenueMinor").asLong());
+        assertEquals(3500,report.at("/summary/missingRevenueMinor").asLong());
+        assertEquals(0,report.at("/summary/checkedRevenueMinor").asLong());
+        assertEquals(0,report.at("/summary/firstRoi").asDouble(),.00001);
+        assertEquals("MISSING",report.at("/summary/health").asText());
+    }
+    @Test void aSecondOperatorsMissingSpendIsNotCoveredByTheFirstOperatorsLedger(){
+        Map<String,String> query=q();
+        query.remove("operatorId");
+        query.put("dashboard","1");
+        service.saveSpend(spend(a,"ACCOUNT","50"),a);
+        pay(user,3500,0,"stripe","USD");
+        pay(foreign,6000,0,"stripe","USD");
+        for(String dimension:Arrays.asList("OPERATOR","ACCOUNT")){
+            query.put("dimension",dimension);
+            JsonNode report=json.valueToTree(service.report(query,null));
+            JsonNode daily=json.valueToTree(service.roiSummary(query,null));
+            assertEquals("PARTIAL",daily.at("/items/0/spendState").asText());
+            assertEquals(daily.path("summary"),report.at("/roiDaily/summary"));
+            assertEquals(9500,report.at("/summary/firstRevenueMinor").asLong());
+            assertEquals(3500,report.at("/summary/checkedRevenueMinor").asLong());
+            assertEquals(.7,report.at("/summary/firstRoi").asDouble(),.00001);
+            assertEquals(.7,report.at("/trend/0/firstRoi").asDouble(),.00001);
+            assertEquals(.7,daily.at("/summary/windows/0/roi").asDouble(),.00001);
+            assertEquals("MISSING",report.at("/summary/health").asText());
+        }
+    }
     @Test void roiSummaryZeroSpendRetainsRevenueButNeverInfinityAndExportIncludesAllPages() {
+        service.saveSpend(spend(a,"ACCOUNT","0"),a);
         pay(user,500,0,"stripe","USD");Map<String,Object> v=spend(a,"ACCOUNT","10");v.put("day",day.plusDays(1).toString());service.saveSpend(v,a);
         Map<String,String> q=q();q.put("to",day.plusDays(1).toString());q.put("size","1");JsonNode r=json.valueToTree(service.roiSummary(q,a));assertEquals(2,r.path("total").asInt());assertEquals(1,r.path("items").size());assertEquals(.5,r.at("/summary/windows/0/roi").asDouble(),.00001);
         q.put("page","2");r=json.valueToTree(service.roiSummary(q,a));assertTrue(r.at("/items/0/windows/0/roi").isNull()||r.at("/items/0/windows/0/roi").isMissingNode());assertEquals(500,r.at("/items/0/windows/0/revenueMinor").asLong());String csv=service.exportRoiSummary(q,a);assertTrue(csv.contains(day.toString()));assertTrue(csv.contains(day.plusDays(1).toString()));assertTrue(csv.contains("5.00"));assertTrue(csv.contains("50.00%"));
@@ -499,7 +604,104 @@ class MarketingAnalyticsIntegrationTest {
         service.saveSpend(spend(a,"ACCOUNT","10"),a);String p=pay(user,500,0,"stripe","USD");assertEquals(.5,json.valueToTree(service.roiSummary(q(),a)).at("/summary/windows/0/roi").asDouble(),.00001);service.saveSpend(spend(a,"ACCOUNT","20"),a);assertEquals(.25,json.valueToTree(service.roiSummary(q(),a)).at("/summary/windows/0/roi").asDouble(),.00001);
         day=AdminTime.today();jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",day,user);jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 DAY) WHERE id=?",p);assertEquals(0,json.valueToTree(service.roiSummary(q(),a)).at("/items/0/windows/0/revenueMinor").asLong());
     }
-    Map<String,Object> batch(String total,String previous,String amount){return m("operatorId",b,"day",day.toString(),"accounts",Collections.singletonList(m("accountId",account,"total",total,"previousTotal",previous)),"dramas",Collections.singletonList(m("dramaId",drama,"accountId",account,"amount",amount)));}
+    Map<String,Object> batch(String total,String previous,String amount){return batchFor(a,total,previous,amount);}
+    Map<String,Object> batchFor(long who,String total,String previous,String amount){
+        JsonNode entry=json.valueToTree(entries.entry(Collections.singletonMap("day",day.toString()),who));
+        Map<String,Object> row=m("accountId",account,"total",total,"previousTotal",previous,"expectedTotalMinor",null,"expectedPreviousMinor",null);
+        Map<String,Object> show=m("dramaId",drama,"accountId",account,"amount",amount,"expectedAmountMinor",null);
+        for(JsonNode r:entry.path("accounts"))if(r.path("accountId").asText().equals(account)){
+            if(r.hasNonNull("totalMinor"))row.put("expectedTotalMinor",r.get("totalMinor").asLong());
+            if(r.hasNonNull("previousMinor"))row.put("expectedPreviousMinor",r.get("previousMinor").asLong());
+        }
+        for(JsonNode r:entry.path("dramas"))if(r.path("dramaId").asInt()==drama)
+            show.put("expectedAmountMinor",r.get("amountMinor").asLong());
+        return m("operatorId",b,"day",day.toString(),"accounts",Collections.singletonList(row),"dramas",Collections.singletonList(show));
+    }
+    Map<String,Object> accountPatch(String id,String total,Long expected,Long previous){
+        return m("operatorId",a,"day",day.toString(),"dramas",Collections.emptyList(),"accounts",Collections.singletonList(
+            m("accountId",id,"originalAccountId",id,"total",total,"expectedTotalMinor",expected,"expectedPreviousMinor",previous)));
+    }
+    @Test void legacyDailyAmountIsNotOverwrittenByFirstCumulativeEntry() throws Exception {
+        Map<String,Object> draft=batch("130","100","0");
+        draft.put("dramas",Collections.emptyList());
+        // A legacy write arriving after the form opened must also be detected.
+        service.saveSpend(spend(a,"ACCOUNT","35"),a);
+        jdbc.update("UPDATE nova_marketing_spend SET updated_at='2020-01-01 00:00:00' WHERE operator_id=? AND dimension='ACCOUNT'",a);
+        org.springframework.web.server.ResponseStatusException failure=assertThrows(
+            org.springframework.web.server.ResponseStatusException.class,()->entries.save(draft,a));
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT,failure.getStatus());
+        assertTrue(failure.getReason().contains("35.00 USD"));
+        assertTrue(failure.getReason().contains(day.toString()));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_marketing_account_total WHERE operator_id=?",Integer.class,a));
+        assertEquals(3500,report(a).at("/summary/spendMinor").asLong());
+        Map<String,Object> matching=batch("135","100","0");
+        matching.put("dramas",Collections.emptyList());
+        entries.save(matching,a);
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_marketing_spend WHERE operator_id=? AND "+
+            "amount_minor=3500 AND updated_at='2020-01-01 00:00:00'",Integer.class,a));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(spend(a,"ACCOUNT","40"),a));
+        assertEquals(3500,report(a).at("/summary/spendMinor").asLong());
+    }
+    @Test void backfillingPreviousDailyLedgerRequiresAnExactBaselineDifference() throws Exception {
+        LocalDate previous=day;
+        service.saveSpend(spend(a,"ACCOUNT","20"),a);
+        day=previous.plusDays(1);
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT,assertThrows(org.springframework.web.server.ResponseStatusException.class,
+            ()->entries.save(batch("145","120","0"),a)).getStatus());
+        day=previous.minusDays(1);
+        entries.save(batch("100","85","15"),a);
+        day=previous.plusDays(1);
+        Map<String,Object> mismatch=batch("145","119","25");
+        mvc.perform(post("/api/admin/marketing/spend-batch").session(owner).with(csrf()).contentType("application/json")
+            .content(json.writeValueAsString(mismatch))).andExpect(status().isConflict());
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_marketing_account_total WHERE operator_id=? AND spend_day>=?",Integer.class,a,previous));
+        entries.save(batch("145","120","25"),a);
+        assertEquals(2500,report(a).at("/summary/spendMinor").asLong());
+        assertEquals(2000,jdbc.queryForObject("SELECT amount_minor FROM nova_marketing_spend WHERE operator_id=? AND spend_day=? AND dimension='ACCOUNT'",Long.class,a,previous));
+        assertFalse(jdbc.queryForObject("SELECT is_baseline FROM nova_marketing_account_total WHERE operator_id=? AND spend_day=?",Boolean.class,a,previous));
+    }
+    @Test void concurrentDifferentAccountEditsKeepBothChangesInEitherOrder() throws Exception {
+        for(boolean adminFirst:new boolean[]{true,false}){
+            String x="AD-X-"+adminFirst,y="AD-Y-"+adminFirst;
+            entries.save(m("operatorId",a,"day",day.toString(),"dramas",Collections.emptyList(),"accounts",Arrays.asList(
+                m("accountId",x,"total","1050","previousTotal","1000"),m("accountId",y,"total","530","previousTotal","500"))),a);
+            Map<String,Object> adminEdit=accountPatch(x,"1065",105000L,100000L),buyerEdit=accountPatch(y,"540",53000L,50000L);
+            entries.save(adminFirst?adminEdit:buyerEdit,adminFirst?null:Long.valueOf(a));
+            JsonNode result=json.valueToTree(entries.save(adminFirst?buyerEdit:adminEdit,adminFirst?Long.valueOf(a):null));
+            assertEquals(10500,result.get("accountSpendMinor").asLong());
+            assertEquals(10500,report(a).at("/summary/spendMinor").asLong());
+            day=day.plusDays(3);
+        }
+    }
+    @Test void staleAccountOrDramaRejectsEntirePatchAndRequiresFreshValues() throws Exception {
+        entries.save(batch("120","100","20"),a);
+        Map<String,Object> stale=batch("124","100","24");
+        Map<String,Object> staleDrama=batch("120","100","30");
+        staleDrama.put("accounts",Collections.emptyList());
+        entries.save(accountPatch(account,"125",12000L,10000L),null);
+        mvc.perform(post("/api/admin/marketing/spend-batch").session(owner).with(csrf())
+            .contentType("application/json").content(json.writeValueAsString(stale))).andExpect(status().isConflict());
+        JsonNode saved=json.valueToTree(entries.entry(Collections.singletonMap("day",day.toString()),a));
+        assertEquals(12500,saved.at("/accounts/0/totalMinor").asLong());
+        assertEquals(2000,saved.at("/dramas/0/amountMinor").asLong());
+        entries.save(batch("126","100","31"),a);
+        mvc.perform(post("/api/admin/marketing/spend-batch").session(owner).with(csrf())
+            .contentType("application/json").content(json.writeValueAsString(staleDrama))).andExpect(status().isConflict());
+        Map<String,Object> unversioned=m("operatorId",a,"day",day.toString(),"dramas",Collections.emptyList(),"accounts",
+            Collections.singletonList(m("accountId",account,"originalAccountId",account,"total","120")));
+        mvc.perform(post("/api/admin/marketing/spend-batch").session(admin).with(csrf())
+            .contentType("application/json").content(json.writeValueAsString(unversioned))).andExpect(status().isConflict());
+        assertEquals(2600,report(a).at("/summary/spendMinor").asLong());
+    }
+    @Test void changedPreviousTotalInvalidatesDraftEvenWithoutExplicitCorrection() throws Exception {
+        entries.save(batch("120","100","20"),a);
+        Map<String,Object> draft=accountPatch(account,"135",12000L,10000L);
+        entries.save(correction("120","95",10000,"20"),a);
+        mvc.perform(post("/api/admin/marketing/spend-batch").session(admin).with(csrf())
+            .contentType("application/json").content(json.writeValueAsString(draft))).andExpect(status().isConflict());
+        entries.save(accountPatch(account,"135",12000L,9500L),null);
+        assertEquals(4000,report(a).at("/summary/spendMinor").asLong());
+    }
     @Test void firstCumulativeEntryRequiresPreviousDayBaselineAndKeepsOwner() {
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->entries.save(batch("120","","15"),a));
         JsonNode result=json.valueToTree(entries.save(batch("120","100","15"),a));assertEquals(2000,result.path("accountSpendMinor").asLong());assertEquals(1500,result.path("dramaSpendMinor").asLong());assertEquals(500,result.path("differenceMinor").asLong());
@@ -517,7 +719,7 @@ class MarketingAnalyticsIntegrationTest {
     }
     @Test void changingSavedAccountIdCarriesHistoryAndKeepsOtherOperatorSeparate() throws Exception {
         entries.save(batch("120","100","20"),a);
-        Map<String,Object> otherOwner=batch("920","900","20");
+        Map<String,Object> otherOwner=batchFor(b,"920","900","20");
         otherOwner.put("dramas",Collections.emptyList());
         entries.save(otherOwner,b);
         LocalDate first=day;
@@ -526,7 +728,7 @@ class MarketingAnalyticsIntegrationTest {
         day=first;
         String replacement=account+"-corrected";
         Map<String,Object> rename=batch("125","","25");
-        rename.put("accounts",Collections.singletonList(m("accountId",replacement,"originalAccountId",account,"total","125")));
+        rename.put("accounts",Collections.singletonList(m("accountId",replacement,"originalAccountId",account,"total","125","expectedTotalMinor",12000,"expectedPreviousMinor",10000)));
         String body=json.writeValueAsString(rename);
         mvc.perform(post("/api/admin/marketing/spend-batch").session(owner).with(csrf())
             .contentType("application/json").content(body))
@@ -548,7 +750,7 @@ class MarketingAnalyticsIntegrationTest {
         setup.put("dramas",Collections.emptyList());
         entries.save(setup,a);
         Map<String,Object> rename=batch("125","","25");
-        rename.put("accounts",Collections.singletonList(m("accountId",existing,"originalAccountId",account,"total","125")));
+        rename.put("accounts",Collections.singletonList(m("accountId",existing,"originalAccountId",account,"total","125","expectedTotalMinor",12000,"expectedPreviousMinor",10000)));
         org.springframework.web.server.ResponseStatusException failure=assertThrows(org.springframework.web.server.ResponseStatusException.class,()->entries.save(rename,a));
         assertEquals(org.springframework.http.HttpStatus.CONFLICT,failure.getStatus());
         assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM nova_marketing_account_total WHERE operator_id=? AND account_id=?",Integer.class,a,account));
@@ -557,7 +759,7 @@ class MarketingAnalyticsIntegrationTest {
     @Test void deletingAccountSuggestionPersistsForCurrentOperatorAndKeepsSavedSpend() throws Exception {
         String path="/api/admin/marketing/spend-entry";
         entries.save(batch("120","100","20"),a);
-        Map<String,Object> theirs=batch("920","900","20");
+        Map<String,Object> theirs=batchFor(b,"920","900","20");
         theirs.put("dramas",Collections.emptyList());
         entries.save(theirs,b);
         mvc.perform(get(path).session(owner).param("day",day.toString()))
@@ -580,12 +782,12 @@ class MarketingAnalyticsIntegrationTest {
     }
     Map<String,Object> correction(String total,String previous,long expected,String dramaAmount){
         Map<String,Object> v=batch(total,previous,dramaAmount);
-        v.put("accounts",Collections.singletonList(m("accountId",account,"total",total,"previousTotal",previous,"correctPrevious",true,"expectedPreviousMinor",expected)));return v;
+        v.put("accounts",Collections.singletonList(m("accountId",account,"total",total,"previousTotal",previous,"correctPrevious",true,"expectedPreviousMinor",expected,"expectedTotalMinor",((List<Map<String,Object>>)v.get("accounts")).get(0).get("expectedTotalMinor"))));return v;
     }
     @Test void missingPreviousDayShowsLatestOlderTotalWithoutChangingTheLedger() throws Exception {
         LocalDate original=day;
         entries.save(batch("120","100","20"),a);
-        Map<String,Object> theirs=batch("920","900","20");
+        Map<String,Object> theirs=batchFor(b,"920","900","20");
         theirs.put("dramas",Collections.emptyList());
         entries.save(theirs,b);
         day=original.plusDays(4);
@@ -627,7 +829,7 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(10000,jdbc.queryForObject("SELECT total_minor FROM nova_marketing_account_total WHERE operator_id=? AND spend_day=?",Long.class,a,day.minusDays(1)));
     }
     @Test void correctionKeepsSharedAccountIdIsolatedToLoggedInOperator() throws Exception {
-        entries.save(batch("120","100","20"),a);Map<String,Object> theirs=batch("900","800","0");theirs.put("dramas",Collections.emptyList());entries.save(theirs,b);
+        entries.save(batch("120","100","20"),a);Map<String,Object> theirs=batchFor(b,"900","800","0");theirs.put("dramas",Collections.emptyList());entries.save(theirs,b);
         mvc.perform(post("/api/admin/marketing/spend-batch").session(owner).with(csrf()).contentType("application/json").content(json.writeValueAsString(correction("120","90",10000,"20")))).andExpect(status().isOk()).andExpect(jsonPath("$.data.accountSpendMinor").value(3000));
         assertEquals(80000,jdbc.queryForObject("SELECT total_minor FROM nova_marketing_account_total WHERE operator_id=? AND spend_day=?",Long.class,b,day.minusDays(1)));
     }

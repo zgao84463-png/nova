@@ -27,18 +27,30 @@ class DemoAdminIntegrationTest {
     final MockHttpSession admin=new MockHttpSession();final LocalDate day=AdminTime.today().minusDays(15);
     String schema,subject="test-demo-source:"+UUID.randomUUID();
     String t(String table){return "`"+properties.getSchema()+"`."+table;}
+    final String visit=UUID.randomUUID().toString().replace("-","");
     @BeforeAll void fixtures(){
         schema=jdbc.queryForObject("SELECT DATABASE()",String.class);
         assertTrue(schema.startsWith("t450_adminadmin_test_"),"Must run in dedicated local test schema");
         admin.setAttribute("NOVA_ADMIN_AUTH",true);
         jdbc.update("INSERT INTO nova_user(subject,display_name,email,avatar,created_at) VALUES(?,'Source retained','','',FROM_UNIXTIME(?))",subject,AdminTime.epochStart(day));
-        jdbc.update("INSERT INTO nova_marketing_cohort(subject,operator_id,account_id,drama_id,cohort_day,first_visit,captured_at) VALUES(?,0,'demo-fixture-account',1,?,'12345678901234567890123456789012',?)",subject,day,AdminTime.utcStart(day));
+        // A matching account requires actual order attribution. The seed also
+        // reuses this link for the demo receipts allocated to this ledger.
+        jdbc.update("INSERT INTO nova_ad_link(traffic_id,name,platform,account,operator_name,product_id,drama_id,created_at) "+
+            "VALUES(?,?,'facebook','demo-fixture-account','','1',1,UTC_TIMESTAMP(3))",visit,visit);
+        jdbc.update("INSERT INTO nova_ad_visit(id,visitor_id,link_id,params,source_url,ip,ua,created_at) "+
+            "SELECT ?,?,id,'{}','','','',? FROM nova_ad_link WHERE traffic_id=?",visit,visit,AdminTime.utcStart(day),visit);
+        jdbc.update("INSERT INTO nova_marketing_cohort(subject,operator_id,account_id,drama_id,cohort_day,first_visit,captured_at) "+
+            "VALUES(?,0,'demo-fixture-account',1,?,?,?)",subject,day,visit,AdminTime.utcStart(day));
         for(int i=0;i<4;i++)for(String dimension:Arrays.asList("DRAMA","ACCOUNT"))jdbc.update("INSERT INTO nova_marketing_spend(operator_id,spend_day,dimension,resource_id,account_id,drama_id,currency,amount_minor,updated_at) VALUES(0,?,?,?,'demo-fixture-account',1,'USD',?,UTC_TIMESTAMP(3))",day.plusDays(i),dimension,dimension.equals("DRAMA")?"1":"demo-fixture-account",10000+i*123);
         for(int i=0;i<6;i++)jdbc.update("INSERT INTO nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,currency,coins,duration_hours,mode,status,created_at,expires_at,paid_at,charge_type) VALUES(?,?,?,'pass-week','Source fixture','TIME',100,'USD',0,168,'stripe',?,?,?,?,?)",UUID.randomUUID().toString().replace("-",""),subject,"source-"+i,i<2?"PAID":"FAILED",AdminTime.utcStart(day).plusHours(i+1),AdminTime.utcStart(day).plusHours(i+2),i<2?AdminTime.utcStart(day).plusHours(i+1):null,i==0?"INITIAL":"RENEWAL");
+        jdbc.update("INSERT INTO nova_ad_order(order_id,visit_id,created_at) SELECT id,?,created_at FROM nova_payment_order WHERE subject=?",visit,subject);
     }
     Map<String,Object> checksums(){Map<String,Object> values=new TreeMap<>();for(String table:jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema=? AND table_type='BASE TABLE' ORDER BY table_name",String.class,schema))values.put(table,jdbc.queryForMap("CHECKSUM TABLE `"+schema+"`.`"+table+"`").get("Checksum"));return values;}
     @AfterAll void removeTestFixtures(){
         if(schema==null||!schema.startsWith("t450_adminadmin_test_"))return;
+        jdbc.update("DELETE FROM nova_ad_order WHERE visit_id=?",visit);
+        jdbc.update("DELETE FROM nova_ad_visit WHERE id=?",visit);
+        jdbc.update("DELETE FROM nova_ad_link WHERE traffic_id=?",visit);
         jdbc.update("DELETE FROM nova_payment_order WHERE subject=?",subject);jdbc.update("DELETE FROM nova_marketing_cohort WHERE subject=?",subject);jdbc.update("DELETE FROM nova_user WHERE subject=?",subject);
         jdbc.update("DELETE FROM nova_marketing_spend WHERE account_id='demo-fixture-account'");
     }
@@ -62,6 +74,8 @@ class DemoAdminIntegrationTest {
             String query="/marketing/roi-summary?from="+day+"&to="+day.plusDays(4)+"&dimension="+dimension;
             JsonNode demo=getJson("/api/adminadmin"+query),production=getJson("/api/admin"+query);
             assertNotEquals(production,demo);assertTrue(demo.toString().contains("0.2"));
+            assertEquals(0,demo.at("/summary/windows/0/missingDays").asInt());
+            assertEquals(demo.at("/summary/windows/0/revenueMinor"),demo.at("/summary/windows/0/checkedRevenueMinor"));
             for(JsonNode row:demo.path("items"))if(row.path("spendMinor").asLong()>0){double roi=row.path("windows").get(0).path("roi").asDouble();assertTrue(roi>=.22&&roi<=.25,row.toString());}
             // Use the existing report's trend: one entry per acquisition day, same formula as roi-summary.
             JsonNode trend=getJson("/api/adminadmin/marketing/report?from="+day+"&to="+day.plusDays(4)+"&dimension="+dimension).path("trend");

@@ -122,10 +122,12 @@ public class MarketingRollupServiceImpl implements MarketingRollupService {
             Long built=jdbc.queryForObject("SELECT IF(cutoff=?,built,0) FROM studio_receipt_state WHERE id=1",Long.class,today);
             if (built==null || built<=state.invalidated || built>now || now-built>MAX_AGE_MS) return null;
             String filter=" WHERE currency=?"+(owner==null?"":" AND operator_id=?");
-            List<Object> args=new ArrayList<>(Arrays.asList(today.withDayOfMonth(1),from,to,currency));
+            List<Object> args=new ArrayList<>(Arrays.asList(today.withDayOfMonth(1),today.withDayOfMonth(1),from,to,currency));
             if (owner!=null) args.add(owner);
             Map<String,Object> totals=jdbc.queryForMap("SELECT SUM(active_minor) allActive,"+
-                "SUM(IF(receipt_day>=?,active_minor,0)) monthActive,SUM(IF(receipt_day BETWEEN ? AND ?,"+
+                "SUM(IF(receipt_day>=?,active_minor,0)) monthActive,"+
+                "SUM(IF(receipt_day>=? AND "+MarketingAnalyticsServiceImpl.recordedSpend("studio_receipt_day.operator_id","receipt_day","studio_receipt_day.currency")+
+                ",active_minor,0)) monthChecked,SUM(IF(receipt_day BETWEEN ? AND ?,"+
                 (includeRenewals?"all_minor":"active_minor")+",0)) periodMinor FROM studio_receipt_day"+filter,args.toArray());
             args=new ArrayList<>(Collections.singletonList(currency));
             if (owner!=null) args.add(owner);
@@ -134,7 +136,7 @@ public class MarketingRollupServiceImpl implements MarketingRollupService {
                 "SELECT operator_id,receipt_day day,CAST(operator_id AS CHAR) resource,active_minor revenueMinor"+
                 " FROM studio_receipt_day"+filter+" AND receipt_day BETWEEN ? AND ? AND active_minor>0",args.toArray())
                 :Collections.emptyList();
-            return new History(today,Instant.ofEpochMilli(built),number(totals,"allActive"),number(totals,"monthActive"),
+            return new History(today,Instant.ofEpochMilli(built),number(totals,"allActive"),number(totals,"monthActive"),number(totals,"monthChecked"),
                 number(totals,"periodMinor"),days);
         } catch (DataAccessException failure) {
             state.ready=false;

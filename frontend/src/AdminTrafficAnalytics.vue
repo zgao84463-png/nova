@@ -1,4 +1,5 @@
 <script setup>
+import { useReportPage } from './report-page.js'
 import { metricTone, deliveryTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
@@ -56,9 +57,15 @@ function removeFilter(key){
 }
 const defaults=()=>({from:adminDay(),to:adminDay(),platform:'',linkId:'',productId:'',dramaId:'',operator:'',account:'',campaign_id:'',adset_id:'',ad_id:'',q:'',currency:'USD'})
 const filters=reactive(defaults()),applied=ref(defaults()),options=ref({links:[],operators:[],accounts:[],currencies:[]})
-const report=ref(null),groups=ref({items:[],total:0,page:1,size:20}),details=ref({items:[],total:0,page:1,size:20})
+const report=ref(null)
+const groupPage = useReportPage(props.api, '/api/admin/traffic/analytics/groups')
+const detailPage = useReportPage(props.api, '/api/admin/traffic/analytics/details')
+const {result:groups, busy:groupBusy, error:groupError, blocked:groupBlocked} = groupPage
+const {result:details, busy:detailBusy, error:detailError, blocked:detailBlocked} = detailPage
+const review = inject('trafficReview', null)
+const personal = props.restricted && !props.detailScope && !props.fixedFilters.operatorId
 const dimension=ref('link'),sort=ref('visits'),detailType=ref('events'),event=ref(''),status=ref(''),detailId=ref(''),metric=ref('visits')
-const busy=ref(false),refreshing=ref(false),groupBusy=ref(false),detailBusy=ref(false),error=ref(''),selected=ref(null)
+const busy=ref(false),refreshing=ref(false),error=ref(''),selected=ref(null)
 const queriedAt=ref(null),historyStack=ref([]),groupColumns=ref([]),scope=inject('adminPreferenceScope',ref('admin'))
 const orderDetailsDialog=ref(null),orderError=ref(''),paidDetail=ref(false)
 const drilldown=ref(null)
@@ -76,8 +83,8 @@ const columns=computed(()=>[
   {key:'actions',label:'操作',group:'下钻',export:false,sortable:false}
 ])
 function saveDrill(){historyStack.value.push({applied:{...applied.value},dimension:dimension.value,sort:sort.value,groups:{page:groups.value.page,size:groups.value.size},details:{page:details.value.page,size:details.value.size}})}
-async function backDrill(){const previous=historyStack.value.pop();if(!previous)return;applied.value=previous.applied;Object.assign(filters,previous.applied);dimension.value=previous.dimension;sort.value=previous.sort;Object.assign(groups.value,previous.groups);Object.assign(details.value,previous.details);await loadResults(true)}
-let generation=0,groupVersion=0,detailVersion=0
+async function backDrill(){const previous=historyStack.value.pop();if(!previous)return;applied.value=previous.applied;Object.assign(filters,previous.applied);dimension.value=previous.dimension;sort.value=previous.sort;await loadResults(false, previous)}
+let generation=0
 const dimensions=[['link','投流链接'],['operator','投手'],['account','广告账户'],['platform','平台'],['campaign','Campaign'],['adset','Ad set'],['ad','Ad'],['drama','短剧']]
 const events={PageView:'页面浏览',ViewContent:'播放',PaywallView:'套餐弹窗（站内）',CompleteRegistration:'正式注册成功',InitiateCheckout:'点击购买进入支付',Purchase:'支付成功',Subscribe:'订阅成功（历史）'}
 const states={PENDING:'待处理',SENDING:'发送中',READY:'已暂停',RETRY:'重试中',FAILED:'失败',SKIPPED:'已停止',SENT:'平台已接收',PAID:'已付款',CANCELLED:'已取消',EXPIRED:'已过期',SUCCESS:'成功'}
@@ -120,37 +127,42 @@ const chart = computed(() => {
   return {max,points,line:points.map(({x,y})=>x+','+y).join(' ')}
 })
 function params(extra={}){return new URLSearchParams({...applied.value,...extra,...props.fixedFilters})}
-async function loadGroups(page=1,size=groups.value.size){if(!may('groups'))return;const version=++groupVersion,g= generation;groupBusy.value=true;try{const result=await props.api('/api/admin/traffic/analytics/groups?'+params({dimension:dimension.value,sort:sort.value,page,size}));if(version===groupVersion&&g===generation)groups.value=result}catch(e){if(version===groupVersion)error.value=e.message}finally{if(version===groupVersion)groupBusy.value=false}}
-async function loadDetails(page=1,size=details.value.size){
-  if(!may('details'))return
-  const version=++detailVersion,g=generation,type=detailType.value
-  detailBusy.value=true;selected.value=null
-  try {
-    const result=await props.api('/api/admin/traffic/analytics/details?'+params({type,event:event.value,status:status.value,id:detailId.value,page,size}))
-    if(version===detailVersion && g===generation)details.value=result
-  }catch(e){
-    if(version===detailVersion && g===generation)error.value=e.message
-  }finally{if(version===detailVersion)detailBusy.value=false}
+function loadGroups(page=1,size=groups.value.size,clear=false) {
+  if (!may('groups')) return
+  return groupPage.load(params({dimension:dimension.value,sort:sort.value,page,size}),clear)
 }
-async function loadResults(refresh=false){
+function loadDetails(page=1,size=details.value.size,clear=false) {
+  if (!may('details')) return
+  selected.value = null
+  return detailPage.load(params({type:detailType.value,event:event.value,status:status.value,id:detailId.value,page,size}),clear)
+}
+async function loadResults(refresh=false, restore=null){
   const g=++generation
   busy.value=true;refreshing.value=refresh;error.value=''
-  if(!refresh){report.value=null;groups.value={...groups.value,items:[],total:0};details.value={...details.value,items:[],total:0}}
-  try{
+  if(!refresh) report.value=null
+  if (personal && review) review.last = { scope:scope.value, filters:{...applied.value}, dimension:dimension.value, sort:sort.value }
+  const cursor = refresh ? {groups:groups.value,details:details.value} : restore
+  try {
     await Promise.all([
-      props.api('/api/admin/traffic/analytics/report?'+params()).then(r=>{if(g===generation){report.value=r;queriedAt.value=new Date().toISOString()}}),
-      loadGroups(refresh?groups.value.page:1),
-      loadDetails(refresh?details.value.page:1)
+      props.api('/api/admin/traffic/analytics/report?'+params()).then(r=>{
+        if(g===generation){report.value=r;queriedAt.value=new Date().toISOString()}
+      }).catch(e=>{if(g===generation){report.value=null;error.value=e.message}}),
+      loadGroups(cursor?.groups?.page, cursor?.groups?.size, !refresh),
+      loadDetails(cursor?.details?.page, cursor?.details?.size, !refresh)
     ])
-  }catch(e){if(g===generation)error.value=e.message}
-  finally{if(g===generation){busy.value=false;refreshing.value=false}}
+    if (g===generation && personal && review?.last && review.last.scope === scope.value) {
+      review.last.dimension=groupPage.query?.dimension || dimension.value
+      review.last.sort=groupPage.query?.sort || sort.value
+    }
+  } finally {if(g===generation){busy.value=false;refreshing.value=false}}
 }
 function query(){applied.value={...filters};return loadResults()}
 function refresh(){if(busy.value||groupBusy.value||detailBusy.value)return;return loadResults(true)}
 function quick(days,ago=0){Object.assign(filters,adminRange(days,ago));query()}
 function drill(row){
+  if (groupBlocked.value || !may('groups') || !groups.value.items.includes(row)) return
   const keys={link:'linkId',operator:'operator',account:'account',platform:'platform',drama:'dramaId',campaign:'campaign_id',adset:'adset_id',ad:'ad_id'}
-  const scope={...applied.value,[keys[dimension.value]]:row.dimensionId}
+  const scope={...applied.value,[keys[groupPage.query.dimension]]:row.dimensionId}
   if(!may('details'))return applyDrill(scope)
   drilldown.value={label:groupLabel(row),scope}
 }
@@ -202,15 +214,26 @@ function closeOrderDetails(){
   orderDetailsDialog.value?.close()
   paidDetail.value=false
 }
-const groupLabel = row => dimension.value === 'drama' ? displayDramaTitle({ id: row.dimensionId, title: props.dramas?.find(d=>String(d.id)===String(row.dimensionId))?.title || row.label }) : row.label
-function exportPage(rows,name){if(!rows.length)return;const keys=rows===groups.value.items?['dimensionId',...groupColumns.value]:Object.keys(rows[0]);const escape=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';const csv='\uFEFF'+[keys,...rows.map(r=>keys.map(k=>adminExportValue(k,rows===groups.value.items&&k==='label'?groupLabel(r):r[k])))].map(r=>r.map(escape).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`投流-${name}-${applied.value.from}-${applied.value.to}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+const groupLabel = row => groupPage.query?.dimension === 'drama' ? displayDramaTitle({ id: row.dimensionId, title: props.dramas?.find(d=>String(d.id)===String(row.dimensionId))?.title || row.label }) : row.label
+function exportPage(rows,name){
+  if (!may('export') || !rows.length || (rows === groups.value.items && groupBlocked.value) ||
+      (rows === details.value.items && detailBlocked.value)) return
+  const keys=rows===groups.value.items?['dimensionId',...groupColumns.value]:Object.keys(rows[0]);const escape=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';const csv='\uFEFF'+[keys,...rows.map(r=>keys.map(k=>adminExportValue(k,rows===groups.value.items&&k==='label'?groupLabel(r):r[k])))].map(r=>r.map(escape).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`投流-${name}-${applied.value.from}-${applied.value.to}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 onMounted(async()=>{
   if(props.detailScope){
     applied.value={...props.detailScope}
     await loadDetails()
     return
   }
-  try{options.value=await props.api('/api/admin/traffic/analytics/options');await query()}catch(e){error.value=e.message}
+  try {
+    options.value=await props.api('/api/admin/traffic/analytics/options')
+    if (personal && review?.last?.scope === scope.value) {
+      Object.assign(filters,review.last.filters)
+      dimension.value=review.last.dimension
+      sort.value=review.last.sort
+    }
+    await query()
+  } catch(e){error.value=e.message}
 })
 </script>
 <template>
@@ -359,13 +382,18 @@ onMounted(async()=>{
     </div>
     <section v-if="may('groups')" class="admin-card">
       <StudioTableFocus title="分维度表现" :subtitle="applied.from+' 至 '+applied.to+' · UTC−7'" :page="groups.page" :error="error">
-      <template #heading><div class="section-head"><div><h2>分维度表现</h2><p class="admin-hint">可在明细中按该维度筛选整张报表。各行去重人数不可相加为整体人数。</p></div><button v-if="may('export')" class="admin-secondary" :disabled="busy||groupBusy||!groups.items.length" @click="exportPage(groups.items,'分组当前页')">导出当前页</button></div><div class="analytics-actions"><button v-if="historyStack.length" @click="backDrill">返回上级报表</button><label>维度 <select v-model="dimension" :disabled="busy||groupBusy" @change="loadGroups()"><option v-for="[value,label] in dimensions" :key="value" :value="value">{{ label }}</option></select></label><label>排序 <select v-model="sort" :disabled="busy||groupBusy" @change="loadGroups()"><option v-for="[label,key] in [...kpis,['成交金额','revenueMinor']]" :key="key" :value="key">{{ label }} ↓</option></select></label><span v-if="groupBusy">正在加载…</span></div></template>
-      <AdminReportTable :columns="columns" :rows="groups.items" :preference-key="'nova-traffic-columns-'+scope" :row-key="r=>r.dimensionId" :busy="groupBusy" @columns="groupColumns=$event">
+      <template #heading><div class="section-head"><div><h2>分维度表现</h2><p class="admin-hint">可在明细中按该维度筛选整张报表。各行去重人数不可相加为整体人数。</p></div><button v-if="may('export')" class="admin-secondary" :disabled="busy||groupBlocked||!groups.items.length" @click="exportPage(groups.items,'分组当前页')">导出当前页</button></div><div class="analytics-actions"><button v-if="historyStack.length" @click="backDrill">返回上级报表</button><label>维度 <select v-model="dimension" :disabled="busy" @change="loadGroups()"><option v-for="[value,label] in dimensions" :key="value" :value="value">{{ label }}</option></select></label><label>排序 <select v-model="sort" :disabled="busy" @change="loadGroups()"><option v-for="[label,key] in [...kpis,['成交金额','revenueMinor']]" :key="key" :value="key">{{ label }} ↓</option></select></label><span v-if="groupBusy">正在加载…</span></div></template>
+      <p v-if="groupError" class="traffic-error" role="alert">
+        分组读取失败，{{ groupError }}
+        <template v-if="groupPage.query">以下为上次结果（{{ dimensions.find(d=>d[0]===groupPage.query.dimension)?.[1] }}，第 {{ groups.page }} 页），暂不可下钻或导出。</template>
+        <button v-if="groupPage.canRetry" class="admin-secondary" type="button" @click="groupPage.retry">重试分组</button>
+      </p>
+      <AdminReportTable :columns="columns" :rows="groups.items" :empty="groupError ? '分组暂不可用' : undefined" :preference-key="'nova-traffic-columns-'+scope" :row-key="r=>r.dimensionId" :busy="groupBusy" @columns="groupColumns=$event">
         <template #cell-failed="{row}"><span class="metric-tag" :data-metric="metricTone('danger',row.failed)">{{ num(row.failed) }}</span></template>
         <template #cell-label="{row:r}"><strong>{{ groupLabel(r) }}</strong><small>{{ r.dimensionId }}</small></template>
-        <template #cell-actions="{row}"><button class="admin-secondary" :disabled="busy||groupBusy" :aria-haspopup="may('details')?'dialog':undefined" @click="drill(row)">{{ may('details')?'查看明细':'按此筛选' }}</button></template>
+        <template #cell-actions="{row}"><button class="admin-secondary" :disabled="busy||groupBlocked" :aria-haspopup="may('details')?'dialog':undefined" @click="drill(row)">{{ may('details')?'查看明细':'按此筛选' }}</button></template>
       </AdminReportTable>
-      <AdminPagination :page="groups.page" :size="groups.size" :total="groups.total" :busy="busy||groupBusy" @update:page="loadGroups($event)" @update:size="loadGroups(1,$event)" />
+      <AdminPagination :page="groups.page" :size="groups.size" :total="groups.total" :busy="busy||groupBlocked" @update:page="loadGroups($event)" @update:size="loadGroups(1,$event)" />
       </StudioTableFocus>
     </section>
       <StudioDialog v-if="drilldown && may('details')" :title="(drilldown.label || '该分组')+' · 投流明细'"
@@ -381,10 +409,14 @@ onMounted(async()=>{
     <p v-if="detailScope && error" role="alert" class="traffic-error">{{ error }}</p>
     <section v-if="may('details')" class="admin-card">
       <StudioTableFocus title="行为与订单明细" :subtitle="applied.from+' 至 '+applied.to+' · UTC−7'" :page="details.page" :error="error">
-      <template #heading><div class="section-head"><div><h2>行为与订单明细</h2><p class="admin-hint">沿用上方已应用筛选。行为和投递按事件时间。国家为归因访问时的 IP 所属地；未识别显示“未知”。<a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a></p></div><button v-if="may('export')" class="admin-secondary" :disabled="busy||detailBusy||!details.items.length" @click="exportPage(details.items,'明细当前页')">导出当前页</button></div>
+      <template #heading><div class="section-head"><div><h2>行为与订单明细</h2><p class="admin-hint">沿用上方已应用筛选。行为和投递按事件时间。国家为归因访问时的 IP 所属地；未识别显示“未知”。<a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a></p></div><button v-if="may('export')" class="admin-secondary" :disabled="busy||detailBlocked||!details.items.length" @click="exportPage(details.items,'明细当前页')">导出当前页</button></div>
       <form class="analytics-actions" @submit.prevent="loadDetails()"><select :value="detailType" aria-label="明细类型" :disabled="busy||detailBusy" @change="typeChanged"><option value="events">业务行为（事件去重）</option><option value="visits">访问触点</option><option value="orders">归因订单</option><option value="deliveries">像素回传</option></select><select v-if="['events','deliveries'].includes(detailType)" v-model="event"><option value="">全部事件</option><option v-for="(label,value) in events" :key="value" :value="value">{{ label }}</option></select><select v-if="detailType==='deliveries'" v-model="status"><option value="">全部结果</option><option v-for="(s,key) in states" :key="key" :value="key">{{ s }}</option></select><input v-model.trim="detailId" maxlength="100" :placeholder="detailType==='visits'?'搜索访客编号':'搜索事件编号'" /><button class="admin-secondary" :disabled="busy||detailBusy">查询明细</button></form></template>
-      <div class="table-wrap"><table><thead><tr><th>事件 / 内容</th><th>链接 / 投手</th><th>身份 / 编号</th><th>国家</th><th>广告路径</th><th>状态 / 金额</th><th>发生时间</th><th></th></tr></thead><tbody><tr v-for="r in details.items" :key="r.deliveryId||r.id"><td>{{ events[r.event_name]||r.title||'访问触点' }}<small>{{ r.content_id||r.pixel_name||r.kind }}</small></td><td>{{ r.link_name }}<small>{{ r.operator_name||'未设置投手' }} · {{ r.account||'未设置账户' }}</small><small v-if="r.deleted">历史已删除链接</small></td><td class="analytics-code">{{ r.subject||r.visitor_id||'匿名行为' }}<small>{{ r.id }}</small></td><td>{{ r.country || '未知' }}</td><td>{{ r.campaignName }}<small>{{ r.campaignId }} / {{ r.adsetId }} / {{ r.adId }}</small></td><td><span v-if="r.status" class="metric-tag" :data-metric="deliveryTone(r.status,1)">{{ states[r.status]||r.status }}</span><template v-else>已记录</template><small v-if="r.currency">{{ money(r.price_minor??r.value_minor,r.currency) }}</small></td><td>{{ date(r.created_at) }}</td><td><button class="admin-secondary" aria-haspopup="dialog" @click="selected=r">详情</button></td></tr><tr v-if="!details.items.length"><td colspan="8" class="analytics-empty">{{ detailBusy?'查询中…':'暂无符合条件的数据' }}</td></tr></tbody></table></div>
-      <AdminPagination :page="details.page" :size="details.size" :total="details.total" :busy="busy||detailBusy" @update:page="loadDetails($event)" @update:size="loadDetails(1,$event)" />
+      <p v-if="detailError" class="traffic-error" role="alert">
+        明细读取失败，{{ detailError }} <span v-if="detailPage.query">以下为上次结果，暂不可操作。</span>
+        <button v-if="detailPage.canRetry" class="admin-secondary" type="button" @click="detailPage.retry">重试明细</button>
+      </p>
+      <div class="table-wrap"><table><thead><tr><th>事件 / 内容</th><th>链接 / 投手</th><th>身份 / 编号</th><th>国家</th><th>广告路径</th><th>状态 / 金额</th><th>发生时间</th><th></th></tr></thead><tbody><tr v-for="r in details.items" :key="r.deliveryId||r.id"><td>{{ events[r.event_name]||r.title||'访问触点' }}<small>{{ r.content_id||r.pixel_name||r.kind }}</small></td><td>{{ r.link_name }}<small>{{ r.operator_name||'未设置投手' }} · {{ r.account||'未设置账户' }}</small><small v-if="r.deleted">历史已删除链接</small></td><td class="analytics-code">{{ r.subject||r.visitor_id||'匿名行为' }}<small>{{ r.id }}</small></td><td>{{ r.country || '未知' }}</td><td>{{ r.campaignName }}<small>{{ r.campaignId }} / {{ r.adsetId }} / {{ r.adId }}</small></td><td><span v-if="r.status" class="metric-tag" :data-metric="deliveryTone(r.status,1)">{{ states[r.status]||r.status }}</span><template v-else>已记录</template><small v-if="r.currency">{{ money(r.price_minor??r.value_minor,r.currency) }}</small></td><td>{{ date(r.created_at) }}</td><td><button class="admin-secondary" :disabled="detailBlocked" aria-haspopup="dialog" @click="selected=r">详情</button></td></tr><tr v-if="!details.items.length"><td colspan="8" class="analytics-empty">{{ detailBusy?'查询中…':detailError?'明细暂不可用':'暂无符合条件的数据' }}</td></tr></tbody></table></div>
+      <AdminPagination :page="details.page" :size="details.size" :total="details.total" :busy="busy||detailBlocked" @update:page="loadDetails($event)" @update:size="loadDetails(1,$event)" />
       </StudioTableFocus>
       <StudioDialog v-if="selected" size="wide" title="归因明细" :subtitle="selected.id || selected.deliveryId" @close="selected=null">
         <dl class="studio-pairs">

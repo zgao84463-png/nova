@@ -47,7 +47,7 @@ public class MarketingSpendEntryServiceImpl implements MarketingSpendEntryServic
     }
     @Override @Transactional(readOnly=true) public Map<String,Object> entry(Map<String,String> q,Long scope){
         long owner=owner(q.get("operatorId"),scope);LocalDate d=date(q.getOrDefault("day",AdminTime.today().minusDays(1).toString()));
-        List<Map<String,Object>> accounts=jdbc.queryForList("SELECT a.account_id accountId,MAX(CASE WHEN a.spend_day=? AND a.is_baseline=FALSE THEN a.total_minor END) totalMinor,MAX(CASE WHEN a.spend_day=? THEN a.total_minor END) previousMinor FROM nova_marketing_account_total a WHERE a.operator_id=? AND a.currency='USD' AND a.spend_day IN (?,?) GROUP BY a.account_id HAVING totalMinor IS NOT NULL OR previousMinor IS NOT NULL ORDER BY a.account_id",d,d.minusDays(1),owner,d,d.minusDays(1));
+        List<Map<String,Object>> accounts=jdbc.queryForList("SELECT a.account_id accountId,MAX(CASE WHEN a.spend_day=? AND a.is_baseline=FALSE THEN a.total_minor END) totalMinor,MAX(CASE WHEN a.spend_day=? AND a.is_baseline=TRUE THEN a.total_minor END) baselineMinor,MAX(CASE WHEN a.spend_day=? THEN a.total_minor END) previousMinor FROM nova_marketing_account_total a WHERE a.operator_id=? AND a.currency='USD' AND a.spend_day IN (?,?) GROUP BY a.account_id ORDER BY a.account_id",d,d,d.minusDays(1),owner,d,d.minusDays(1));
         List<Map<String,Object>> priorTotals=jdbc.queryForList(
             "SELECT a.account_id accountId,CAST(a.spend_day AS CHAR) day,a.total_minor totalMinor "+
             "FROM nova_marketing_account_total a JOIN (SELECT account_id,MAX(spend_day) spend_day "+
@@ -76,23 +76,90 @@ public class MarketingSpendEntryServiceImpl implements MarketingSpendEntryServic
         jdbc.update("INSERT INTO nova_marketing_hidden_account(operator_id,account_id) VALUES (?,?) ON DUPLICATE KEY UPDATE account_id=VALUES(account_id)",owner,account);
     }
     @SuppressWarnings("unchecked") private List<Map<String,Object>> rows(Object v){if(!(v instanceof List)||((List<?>)v).size()>100)throw bad("每类最多录入 100 条");for(Object r:(List<?>)v)if(!(r instanceof Map))throw bad("录入行格式无效");return (List<Map<String,Object>>)v;}
+    private ResponseStatusException changed(String label) {
+        return new ResponseStatusException(HttpStatus.CONFLICT,label+"已变化，请核对最新数据后再保存。旧版表单请刷新页面。");
+    }
+
+    // Historical /spend entries have a daily amount but no cumulative
+    // snapshot. Backfill the snapshot only if it explains the existing ledger.
+    private boolean matchesDailyLedger(long owner,String id,LocalDate day,Long current,Long previous) {
+        List<Map<String,Object>> rows=jdbc.queryForList("SELECT amount_minor,resource_id,account_id FROM nova_marketing_spend "+
+            "WHERE operator_id=? AND spend_day=? AND dimension='ACCOUNT' AND currency='USD' "+
+            "AND (resource_id=? OR account_id=?) FOR UPDATE",owner,day,id,id);
+        if(rows.isEmpty())return false;
+        Map<String,Object> saved=rows.get(0);
+        String label="账户 "+id+" 在 "+day;
+        if(rows.size()!=1 || !id.equalsIgnoreCase(text(saved.get("resource_id"))) || !id.equalsIgnoreCase(text(saved.get("account_id"))))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,label+" 的旧日账标识不一致，请先核对广告账户。");
+        long recorded=((Number)saved.get("amount_minor")).longValue();
+        if(current==null || previous==null || current-previous!=recorded)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,label+" 已有日消耗 "+amount(recorded)+
+                " USD，请先补齐 "+day.minusDays(1)+" 和 "+day+" 的累计，差额须与旧日账一致。");
+        return true;
+    }
+
+    // All spend writers take the operator lock first. Compare the form's snapshot
+    // before renaming accounts or writing any ledger, including newly inserted rows.
+    private void checkAccount(long owner,LocalDate day,String id,Map<String,Object> row,
+                              Set<String> preserveCurrent,Set<String> preservePrevious) {
+        Long total=total(owner,id,day);
+        Long previous=total(owner,id,day.minusDays(1));
+        boolean base=total!=null && baseline(owner,id,day);
+        if(row.containsKey("expectedTotalMinor")) {
+            if(!text(total).equals(text(row.get("expectedTotalMinor"))) ||
+                    base!=Boolean.TRUE.equals(row.get("expectedBaseline")))
+                throw changed("账户 "+id+" 当日累计");
+            if(!row.containsKey("expectedPreviousMinor") || !text(previous).equals(text(row.get("expectedPreviousMinor"))))
+                throw changed("账户 "+id+" 前一日累计");
+        } else if(total!=null || (previous!=null && !text(row.get("previousTotal")).isEmpty()
+                && previous.longValue()!=money(row.get("previousTotal")))) {
+            throw changed("账户 "+id+" 累计");
+        }
+        if(!text(row.get("originalAccountId")).isEmpty() && (total==null||base))
+            throw changed("原广告账户 "+id);
+        Long basis=previous;
+        if(previous==null || Boolean.TRUE.equals(row.get("correctPrevious"))) {
+            basis=text(row.get("previousTotal")).isEmpty()?null:money(row.get("previousTotal"));
+            if(previous==null && matchesDailyLedger(owner,id,day.minusDays(1),basis,total(owner,id,day.minusDays(2))))
+                preservePrevious.add(id);
+        }
+        if((total==null || base) && matchesDailyLedger(owner,id,day,money(row.get("total")),basis))
+            preserveCurrent.add(id);
+    }
+
+    private void checkDrama(long owner,LocalDate day,Map<String,Object> row) {
+        String id;
+        try { id=Integer.toString(Integer.parseInt(text(row.get("dramaId")))); }
+        catch(NumberFormatException e) { throw bad("剧集编号无效"); }
+        List<Map<String,Object>> saved=jdbc.queryForList("SELECT amount_minor,account_id FROM nova_marketing_spend "+
+            "WHERE operator_id=? AND spend_day=? AND dimension='DRAMA' AND resource_id=? AND currency='USD'",
+            owner,day,id);
+        if(saved.isEmpty()) {
+            if(row.get("expectedAmountMinor")!=null)throw changed("剧集 "+id+" 消耗");
+        } else if(!text(saved.get(0).get("amount_minor")).equals(text(row.get("expectedAmountMinor"))) ||
+                  !text(saved.get(0).get("account_id")).equalsIgnoreCase(text(row.get("accountId")))) {
+            throw changed("剧集 "+id+" 消耗或归属");
+        }
+    }
+
     @Override @Transactional public Map<String,Object> save(Map<String,Object> v,Long scope){
         long owner=owner(v.get("operatorId"),scope);LocalDate d=date(v.get("day"));
         if(jdbc.queryForList("SELECT id FROM nova_ad_operator WHERE id=? FOR UPDATE",owner).isEmpty())throw bad("投手不存在");
         List<Map<String,Object>> accounts=rows(v.get("accounts")),dramas=rows(v.get("dramas"));if(accounts.isEmpty()&&dramas.isEmpty())throw bad("请至少填写一条消耗");
         Set<String> seen=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         Map<String,String> renamed=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> preserveCurrent=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> preservePrevious=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for(Map<String,Object> row:accounts){
             String id=account(row.get("accountId"));
             if(!seen.add(id))throw bad("广告账户重复，请合并录入");
             String original=text(row.get("originalAccountId"));
+            checkAccount(owner,d,original.isEmpty()?id:account(original),row,preserveCurrent,preservePrevious);
             if(original.isEmpty())continue;
-            original=account(original);
-            if(total(owner,original,d)==null||baseline(owner,original,d))
-                throw new ResponseStatusException(HttpStatus.CONFLICT,"原广告账户记录已变化，请重新打开录入窗口后修改");
             if(!original.equalsIgnoreCase(id)&&renamed.putIfAbsent(original,id)!=null)
                 throw bad("同一广告账户只能修改一次");
         }
+        for(Map<String,Object> row:dramas)checkDrama(owner,d,row);
         for(Map.Entry<String,String> change:renamed.entrySet()){
             if(seen.contains(change.getKey()))throw bad("更正的原广告账户 ID 与本次录入的 ID 重复");
             renameAccount(owner,change.getKey(),change.getValue());
@@ -101,26 +168,26 @@ public class MarketingSpendEntryServiceImpl implements MarketingSpendEntryServic
             String id=account(a.get("accountId"));long current=money(a.get("total"));Long previous=total(owner,id,d.minusDays(1));
             boolean correcting=Boolean.TRUE.equals(a.get("correctPrevious"));
             if(correcting){
-                if(previous==null||!text(previous).equals(text(a.get("expectedPreviousMinor"))))throw new ResponseStatusException(HttpStatus.CONFLICT,"前天累计记录已变化，请重新打开录入窗口后修改");
+                if(previous==null||!text(previous).equals(text(a.get("expectedPreviousMinor"))))throw new ResponseStatusException(HttpStatus.CONFLICT,"前一日累计已变化，请核对后重新保存");
                 long corrected=money(a.get("previousTotal"));Long before=total(owner,id,d.minusDays(2));boolean isBaseline=baseline(owner,id,d.minusDays(1));
                 Long earlier=before==null?earlierTotal(owner,id,d.minusDays(1)):before;
                 if(earlier!=null&&corrected<earlier)throw bad("前一天累计不能低于更早的已保存累计 "+amount(earlier));
-                if(!isBaseline&&before==null)throw bad("前天已有实际消耗，但缺少 "+d.minusDays(2)+" 累计，请先补录该日累计及其基准后再修正");
-                if(corrected>current)throw bad("修正后的前天累计不能高于昨日累计，请同时调整昨日累计总消耗");
+                if(!isBaseline&&before==null)throw bad("前一日已有实际消耗，但缺少 "+d.minusDays(2)+" 累计，请先补录该日累计及其基准后再修正");
+                if(corrected>current)throw bad("修正后的前一日累计不能高于当日累计，请同时调整当日累计总消耗");
                 snapshot(owner,id,d.minusDays(1),corrected,isBaseline);if(!isBaseline)actual(owner,id,d.minusDays(1),corrected-before);previous=corrected;
             }
-            if(previous==null){if(text(a.get("previousTotal")).isEmpty())throw bad("账户 "+id+" 缺少前天累计总消耗，请补填基准");previous=money(a.get("previousTotal"));
+            if(previous==null){if(text(a.get("previousTotal")).isEmpty())throw bad("账户 "+id+" 缺少前一日累计总消耗，请补填基准");previous=money(a.get("previousTotal"));
                 Long before=total(owner,id,d.minusDays(2));
                 Long earlier=before==null?earlierTotal(owner,id,d.minusDays(1)):before;
                 if(earlier!=null&&previous<earlier)throw bad("基准不能低于更早的已保存累计 "+amount(earlier));
-                boolean hasLedger=jdbc.queryForObject("SELECT COUNT(*) FROM nova_marketing_spend WHERE operator_id=? AND account_id=? AND spend_day=? AND dimension='ACCOUNT' AND currency='USD'",Integer.class,owner,id,d.minusDays(1))>0;
-                if(hasLedger&&before==null)throw bad("前一天已有旧账本，请先补录该日累计及其基准，避免覆盖历史消耗");
-                snapshot(owner,id,d.minusDays(1),previous,!hasLedger);if(hasLedger)actual(owner,id,d.minusDays(1),previous-before);
+                String original=text(a.get("originalAccountId"));
+                snapshot(owner,id,d.minusDays(1),previous,!preservePrevious.contains(original.isEmpty()?id:original));
             }
-            if(current<previous)throw bad("账户 "+id+" 昨日累计不能低于前天累计");
+            if(current<previous)throw bad("账户 "+id+" 当日累计不能低于前一日累计");
             List<Map<String,Object>> next=jdbc.queryForList("SELECT total_minor,is_baseline FROM nova_marketing_account_total WHERE operator_id=? AND account_id=? AND spend_day=? AND currency='USD'",owner,id,d.plusDays(1));
             if(!next.isEmpty()&&current>((Number)next.get(0).get("total_minor")).longValue())throw bad(d+" 累计不能高于 "+d.plusDays(1)+" 已保存累计 "+amount(((Number)next.get(0).get("total_minor")).longValue())+"，请先核正下一天累计");
-            snapshot(owner,id,d,current,false);actual(owner,id,d,current-previous);
+            snapshot(owner,id,d,current,false);
+            if(!preserveCurrent.contains(id))actual(owner,id,d,current-previous);
             if(!next.isEmpty()&&!Boolean.TRUE.equals(next.get(0).get("is_baseline"))&& !"1".equals(text(next.get(0).get("is_baseline"))))actual(owner,id,d.plusDays(1),((Number)next.get(0).get("total_minor")).longValue()-current);
         }
         seen.clear();

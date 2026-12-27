@@ -2,6 +2,7 @@ package com.shortdrama.service.impl;
 
 import com.shortdrama.utils.AdminTime;
 import com.shortdrama.service.OperatorService;
+import com.shortdrama.service.OperatorPermissionService;
 import com.shortdrama.service.TrafficService;
 import com.shortdrama.utils.AdminSearchFilters;
 import static com.shortdrama.utils.TrafficValues.number;
@@ -23,10 +24,13 @@ public class OperatorServiceImpl implements OperatorService {
     private static final int SESSION_TIMEOUT_SECONDS=5*60*60;
     private final JdbcTemplate jdbc;
     private final TrafficService traffic;
+    private final OperatorPermissionService permissions;
     private final String adminUsername;
     private final BCryptPasswordEncoder passwords=new BCryptPasswordEncoder();
     private final String dummyHash=passwords.encode(UUID.randomUUID().toString());
-    public OperatorServiceImpl(JdbcTemplate jdbc,TrafficService traffic,@Value("${app.admin-username:}") String adminUsername) {this.jdbc=jdbc;this.traffic=traffic;this.adminUsername=adminUsername;}
+    public OperatorServiceImpl(JdbcTemplate jdbc,TrafficService traffic,OperatorPermissionService permissions,@Value("${app.admin-username:}") String adminUsername) {
+        this.jdbc=jdbc;this.traffic=traffic;this.permissions=permissions;this.adminUsername=adminUsername;
+    }
     private static void bad(String message){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,message);}
     private Map<String,Object> account(long id){List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM nova_ad_operator WHERE id=?",id);if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"投手不存在");return rows.get(0);}
     /** 持久化失败计数，连续失败五次锁定十五分钟；不同请求间同一账户串行校验。 */
@@ -69,7 +73,9 @@ public class OperatorServiceImpl implements OperatorService {
         long total=jdbc.queryForObject("SELECT COUNT(*)"+where,Long.class,args.toArray());page=(int)Math.min(page,Math.max(1,(total+size-1)/size));
         args.add(size);args.add((page-1)*size);
         Map<String,Object> out=new LinkedHashMap<>();out.put("total",total);out.put("page",page);out.put("size",size);
-        out.put("items",AdminTime.utcRows(jdbc.queryForList("SELECT o.id,o.username,o.name,o.enabled,o.created_at,o.last_login,(SELECT COUNT(*) FROM nova_ad_link l WHERE l.operator_id=o.id AND l.deleted=FALSE) AS linkCount"+where+" ORDER BY o.id DESC LIMIT ? OFFSET ?",args.toArray()),"created_at","last_login"));return out;
+        out.put("items",AdminTime.utcRows(jdbc.queryForList("SELECT o.id,o.username,o.name,o.enabled,o.created_at,o.last_login,"+
+            "(SELECT COUNT(*) FROM nova_ad_link l WHERE l.operator_id=o.id AND l.deleted=FALSE) AS linkCount,"+
+            "(SELECT COUNT(*) FROM nova_ad_link l WHERE l.operator_id=o.id AND l.deleted=FALSE AND l.enabled=TRUE) AS activeLinkCount"+where+" ORDER BY o.id DESC LIMIT ? OFFSET ?",args.toArray()),"created_at","last_login"));return out;
     }
     @Override @Transactional public void save(Long id,Map<String,Object> value) {
         String username=String.valueOf(value.getOrDefault("username","")).trim(),name=String.valueOf(value.getOrDefault("name","")).trim(),password=String.valueOf(value.getOrDefault("password",""));
@@ -78,8 +84,24 @@ public class OperatorServiceImpl implements OperatorService {
         if((id==null||!password.isEmpty())&&(password.length()<10||password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72))bad("密码至少10位，且不超过72字节");
         if(jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_operator WHERE username=? AND id<>?",Integer.class,username,id==null?0:id)>0)bad("投手账号已存在");
         boolean enabled=Boolean.TRUE.equals(value.get("enabled"));
-        if(id==null)jdbc.update("INSERT INTO nova_ad_operator(username,name,password_hash,enabled,created_at) VALUES (?,?,?,?,?)",username,name,passwords.encode(password),enabled,LocalDateTime.now(ZoneOffset.UTC));
-        else {account(id);jdbc.update("UPDATE nova_ad_operator SET username=?,name=?,enabled=?,session_version=session_version+1 WHERE id=?",username,name,enabled,id);
+        if(id==null){
+            // 旧账号缺权限行时保留原工作台。新建账号必须在同一事务显式写入权限，避免沿用旧默认值。
+            Object raw=value.get("permissions");
+            if(!(raw instanceof List))bad("请刷新页面，先确认投手权限再创建账号");
+            List<String> granted=new ArrayList<>();
+            for(Object item:(List<?>)raw){
+                if(!(item instanceof String))bad("权限项无效");
+                granted.add((String)item);
+            }
+            jdbc.update("INSERT INTO nova_ad_operator(username,name,password_hash,enabled,created_at) VALUES (?,?,?,FALSE,?)",username,name,passwords.encode(password),LocalDateTime.now(ZoneOffset.UTC));
+            long created=jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
+            permissions.save(created,granted);
+            if(enabled)jdbc.update("UPDATE nova_ad_operator SET enabled=TRUE WHERE id=?",created);
+        }
+        else {
+            account(id);
+            // 修改资料时保留数据库最新的启停状态。只有明确的启停操作才会提交 enabled。
+            jdbc.update("UPDATE nova_ad_operator SET username=?,name=?,enabled=COALESCE(?,enabled),session_version=session_version+1 WHERE id=?",username,name,value.containsKey("enabled")?enabled:null,id);
             if(!password.isEmpty())jdbc.update("UPDATE nova_ad_operator SET password_hash=?,failed_attempts=0,locked_until=NULL WHERE id=?",passwords.encode(password),id);
             jdbc.update("UPDATE nova_ad_link SET operator_name=? WHERE operator_id=?",name,id);
         }
@@ -95,6 +117,13 @@ public class OperatorServiceImpl implements OperatorService {
         for(Map<String,Object> item:items){item.put("url",traffic.landing(item));item.put("macros",traffic.macros(item.get("platform").toString()));}
         Map<String,Object> out=new LinkedHashMap<>();out.put("items",items);out.put("total",total);out.put("page",page);out.put("size",size);return out;
     }
+    @Override @Transactional public void assign(long linkId,Long operatorId,Long expectedOperatorId){
+        List<Long> owners=jdbc.queryForList("SELECT operator_id FROM nova_ad_link WHERE id=? AND deleted=FALSE FOR UPDATE",Long.class,linkId);
+        if(owners.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"链接不存在或已删除");
+        if(!Objects.equals(owners.get(0),expectedOperatorId))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"链接归属已发生变化，请重新查询后确认");
+        assign(linkId,operatorId);
+    }
     @Override @Transactional public void assign(long linkId,Long operatorId){
         Map<String,Object> user=operatorId==null?null:account(operatorId);
         if(jdbc.update("UPDATE nova_ad_link SET operator_id=?,operator_name=? WHERE id=? AND deleted=FALSE",operatorId,user==null?"":user.get("name"),linkId)!=1)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"链接不存在或已删除");
@@ -106,6 +135,7 @@ public class OperatorServiceImpl implements OperatorService {
         List<Map<String,Object>> pixels=jdbc.queryForList("SELECT p.id,p.product_id,p.name,p.platform,p.pixel_code,p.test_code,p.enabled,(LENGTH(p.secret)>0) AS hasSecret,(p.operator_id=? AND EXISTS (SELECT 1 FROM nova_ad_product pr WHERE pr.id=p.product_id AND pr.operator_id=? AND NOT EXISTS (SELECT 1 FROM nova_ad_link l WHERE l.product_id=pr.id AND l.deleted=FALSE AND (l.operator_id IS NULL OR l.operator_id<>?)) AND NOT EXISTS (SELECT 1 FROM nova_ad_pixel x WHERE x.product_id=pr.id AND (x.operator_id IS NULL OR x.operator_id<>?)))) AS canManage FROM nova_ad_pixel p WHERE p.operator_id=? OR EXISTS (SELECT 1 FROM nova_ad_link l WHERE l.operator_id=? AND l.deleted=FALSE AND l.product_id=p.product_id AND l.platform=p.platform AND (l.pixel_id=p.id OR l.pixel_id IS NULL)) ORDER BY p.id DESC",operatorId,operatorId,operatorId,operatorId,operatorId,operatorId);
         for(Map<String,Object> pixel:pixels)if(!flag(pixel.get("canManage")))pixel.remove("test_code");
         out.put("pixels",pixels);
+        out.put("deliveryEnabled",traffic.deliveryEnabled());
         // 只提供推广选项，不返回片源、私有配置或观众数据。
         out.put("dramas",jdbc.queryForList("SELECT d.id,d.title,d.en FROM nova_drama d WHERE EXISTS (SELECT 1 FROM nova_episode e WHERE e.drama_id=d.id AND e.video_url<>'') ORDER BY d.id DESC"));
         return out;
@@ -136,7 +166,7 @@ public class OperatorServiceImpl implements OperatorService {
     private void readablePixel(long operatorId,long pixel){
         if(jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_pixel p WHERE p.id=? AND (p.operator_id=? OR EXISTS (SELECT 1 FROM nova_ad_link l WHERE l.operator_id=? AND l.deleted=FALSE AND l.product_id=p.product_id AND l.platform=p.platform AND (l.pixel_id=p.id OR l.pixel_id IS NULL)))",Integer.class,pixel,operatorId,operatorId)==0)forbidden();
     }
-    @Override @Transactional public void saveTrafficResource(long operatorId,String resource,Long id,Map<String,Object> value){
+    @Override @Transactional public Map<String,Object> saveTrafficResource(long operatorId,String resource,Long id,Map<String,Object> value){
         String table=resourceTable(resource);Map<String,Object> old=id==null?null:owned(operatorId,table,id);
         Map<String,Object> safe=new HashMap<>(value);
         // 所有权只取会话，客户端不得转移或冒用其他投手。
@@ -144,7 +174,7 @@ public class OperatorServiceImpl implements OperatorService {
         if("links".equals(resource)){
             readableProduct(operatorId,number(safe.get("productId")));
             long pixel=number(safe.get("pixelId"));if(pixel>0)readablePixel(operatorId,pixel);
-            traffic.saveLink(id,safe);
+            return traffic.saveLink(id,safe,operatorId);
         }else if("products".equals(resource)){
             if(id!=null)independentProduct(operatorId,id);
             traffic.saveProduct(id,safe);
@@ -153,10 +183,11 @@ public class OperatorServiceImpl implements OperatorService {
             independentProduct(operatorId,number(safe.get("productId")));
             traffic.savePixel(id,safe);
         }
-        if(id==null&&!"links".equals(resource)){
+        if(id==null){
             long created=jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
             jdbc.update("UPDATE "+table+" SET operator_id=? WHERE id=?",operatorId,created);
         }
+        return null;
     }
     @Override @Transactional public void deleteTrafficResource(long operatorId,String resource,long id){
         Map<String,Object> old=owned(operatorId,resourceTable(resource),id);

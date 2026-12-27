@@ -12,15 +12,16 @@ public interface MarketingRollupService {
     final class History {
         public final LocalDate cutoff;
         public final Instant built;
-        public final long allActive, monthActive, period;
+        public final long allActive, monthActive, monthChecked, period;
         public final List<Map<String,Object>> activeByDay;
 
-        public History(LocalDate cutoff, Instant built, long allActive, long monthActive, long period,
+        public History(LocalDate cutoff, Instant built, long allActive, long monthActive, long monthChecked, long period,
                        List<Map<String,Object>> activeByDay) {
             this.cutoff=cutoff;
             this.built=built;
             this.allActive=allActive;
             this.monthActive=monthActive;
+            this.monthChecked=monthChecked;
             this.period=period;
             this.activeByDay=activeByDay;
         }

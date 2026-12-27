@@ -46,7 +46,7 @@ public class TrafficServiceImpl implements TrafficService {
     private Map<String,Object> row(String table,long id) { List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM "+table+" WHERE id=?",id);if(rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"记录不存在");return rows.get(0); }
     @Override
     public Map<String,Object> options() {
-        Map<String,Object> result=new LinkedHashMap<>();result.put("deliveryEnabled",deliveryEnabled&&queueEnabled);result.put("mockConversionsEnabled",billing.isMockConversionsEnabled());result.put("products",jdbc.queryForList("SELECT * FROM nova_ad_product ORDER BY id DESC"));
+        Map<String,Object> result=new LinkedHashMap<>();result.put("deliveryEnabled",deliveryEnabled());result.put("mockConversionsEnabled",billing.isMockConversionsEnabled());result.put("products",jdbc.queryForList("SELECT * FROM nova_ad_product ORDER BY id DESC"));
         result.put("pixels",jdbc.queryForList("SELECT id,product_id,name,platform,pixel_code,test_code,enabled,(LENGTH(secret)>0) AS hasSecret FROM nova_ad_pixel ORDER BY id DESC"));
         result.put("operators",jdbc.queryForList("SELECT id,username,name,enabled FROM nova_ad_operator ORDER BY name,id"));return result;
     }
@@ -92,19 +92,73 @@ public class TrafficServiceImpl implements TrafficService {
     @Transactional public void deleteProduct(long id) { if(jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_link WHERE product_id=? AND deleted=FALSE",Integer.class,id)>0 || jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_pixel WHERE product_id=?",Integer.class,id)>0) bad("请先移除产品下的投流链接及像素");jdbc.update("DELETE FROM nova_ad_product WHERE id=?",id); }
     @Override
     @Transactional public void deletePixel(long id) { if(jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_link WHERE pixel_id=? AND deleted=FALSE",Integer.class,id)>0) bad("像素仍被投流链接指定使用");jdbc.update("UPDATE nova_ad_delivery SET status='SKIPPED',message='像素已删除' WHERE pixel_id=? AND status IN ('PENDING','RETRY','READY','SENDING')",id);jdbc.update("DELETE FROM nova_ad_pixel WHERE id=?",id); }
-    @Override
-    @Transactional public void saveLink(Long id,Map<String,Object> value) {
-        String name=required(value.get("name"),100),p=platform(value.get("platform"));long product=number(value.get("productId")),drama=number(value.get("dramaId")),episode=number(value.get("episode")),pixel=number(value.get("pixelId"));
-        row("nova_ad_product",product);if(drama<1||drama>Integer.MAX_VALUE||episode<1||episode>10000) bad("推广短剧或集数无效");catalog.validateEpisode((int)drama,(int)episode);
-        if(pixel>0) { Map<String,Object> px=row("nova_ad_pixel",pixel);if(number(px.get("product_id"))!=product||!p.equals(px.get("platform"))) bad("像素须属于当前产品及平台"); }
-        Map<String,Object> old=id==null?null:row("nova_ad_link",id);
-        long operator=value.containsKey("operatorId")?number(value.get("operatorId")):old==null?0:number(old.get("operator_id"));
+    @Override public boolean deliveryEnabled(){return deliveryEnabled&&queueEnabled;}
+
+    @Override @Transactional
+    public Map<String,Object> saveLink(Long id,Map<String,Object> value){
+        return saveLink(id,value,null);
+    }
+
+    // 请求标识按站点、操作人隔离，复用现有唯一键。旧客户端没有标识时仍分配随机 ID。
+    private String newTrafficId(Object requestKey,Long actingOperator){
+        if(requestKey==null)return "t"+uuid();
+        String key=required(requestKey,64);
+        if(!key.matches("[a-zA-Z0-9-]{16,64}"))bad("建链请求标识无效");
+        String scope=SiteWorkspaceContext.current()+":"+(actingOperator==null?"admin":actingOperator)+":"+key;
+        return "t"+UUID.nameUUIDFromBytes(scope.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().replace("-","");
+    }
+
+    @Override @Transactional
+    public Map<String,Object> saveLink(Long id,Map<String,Object> value,Long actingOperator) {
+        String name=required(value.get("name"),100),p=platform(value.get("platform"));
+        long product=number(value.get("productId")),drama=number(value.get("dramaId")),episode=number(value.get("episode")),pixel=number(value.get("pixelId"));
+        row("nova_ad_product",product);
+        if(drama<1||drama>Integer.MAX_VALUE||episode<1||episode>10000||pixel<0)bad("推广短剧、集数或像素无效");
+        catalog.validateEpisode((int)drama,(int)episode);
+        if(pixel>0) {
+            Map<String,Object> px=row("nova_ad_pixel",pixel);
+            if(number(px.get("product_id"))!=product||!p.equals(px.get("platform")))bad("像素须属于当前产品及平台");
+        }
+        long oldOwner=0;
+        if(id!=null){
+            List<Map<String,Object>> rows=jdbc.queryForList("SELECT operator_id,drama_id,episode,platform FROM nova_ad_link WHERE id=? AND deleted=FALSE FOR UPDATE",id);
+            if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"链接不存在或已删除");
+            Map<String,Object> old=rows.get(0);
+            oldOwner=number(old.get("operator_id"));
+            if(actingOperator!=null&&oldOwner!=actingOperator)throw new ResponseStatusException(HttpStatus.FORBIDDEN,"链接已改派");
+            if(value.containsKey("expectedOperatorId")&&number(value.get("expectedOperatorId"))!=oldOwner)
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"链接归属已变化，请刷新后重试");
+            if(drama!=number(old.get("drama_id"))||episode!=number(old.get("episode"))||!p.equals(old.get("platform")))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"请保留原链接，另建链接后替换广告网址");
+        }
+        long operator=actingOperator!=null?actingOperator:value.containsKey("operatorId")?number(value.get("operatorId")):oldOwner;
         if(operator<0)bad("投手编号无效");
-        String operatorName=text(value.get("operator"),80);
-        if(operator>0)operatorName=row("nova_ad_operator",operator).get("name").toString();
-        Object[] values={name,p,text(value.get("account"),100),operatorName,product,pixel==0?null:pixel,drama,episode,text(value.get("remark"),500),flag(value.get("enabled")),operator==0?null:operator};
-        if(id==null) { List<Object> args=new ArrayList<>(Arrays.asList(values));args.add("t"+uuid());args.add(now());jdbc.update("INSERT INTO nova_ad_link(name,platform,account,operator_name,product_id,pixel_id,drama_id,episode,remark,enabled,operator_id,traffic_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",args.toArray()); }
-        else { if(flag(old.get("deleted"))) bad("已删除链接不可编辑");List<Object> args=new ArrayList<>(Arrays.asList(values));args.add(id);jdbc.update("UPDATE nova_ad_link SET name=?,platform=?,account=?,operator_name=?,product_id=?,pixel_id=?,drama_id=?,episode=?,remark=?,enabled=?,operator_id=? WHERE id=?",args.toArray()); }
+        // 旧管理页在暂停或编辑时也提交打开页面时的投手，不能覆盖另一窗口已确认的归属。
+        if(id!=null && operator!=oldOwner && !value.containsKey("expectedOperatorId"))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"请刷新链接列表，重新确认改派前的归属");
+        String operatorName=operator>0?row("nova_ad_operator",operator).get("name").toString():text(value.get("operator"),80);
+        String account=text(value.get("account"),100),remark=text(value.get("remark"),500);
+        boolean enabled=flag(value.get("enabled"));
+        if(id!=null){
+            jdbc.update("UPDATE nova_ad_link SET name=?,account=?,operator_name=?,product_id=?,pixel_id=?,remark=?,enabled=?,operator_id=? WHERE id=?",
+                name,account,operatorName,product,pixel==0?null:pixel,remark,enabled,operator==0?null:operator,id);
+            return null;
+        }
+        String trafficId=newTrafficId(value.get("requestKey"),actingOperator);
+        jdbc.update("INSERT INTO nova_ad_link(name,platform,account,operator_name,product_id,pixel_id,drama_id,episode,remark,enabled,operator_id,traffic_id,created_at) "+
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id",
+            name,p,account,operatorName,product,pixel==0?null:pixel,drama,episode,remark,enabled,operator==0?null:operator,trafficId,now());
+        // 当前读可看到并发创建的结果。标识复用不能覆盖、复活或泄露改派后的链接。
+        Map<String,Object> saved=jdbc.queryForMap("SELECT id,name,platform,account,operator_name,product_id,pixel_id,drama_id,episode,remark,enabled,operator_id,traffic_id,deleted "+
+            "FROM nova_ad_link WHERE traffic_id=? FOR UPDATE",trafficId);
+        if(flag(saved.get("deleted"))||operator!=number(saved.get("operator_id"))||!name.equals(saved.get("name"))||
+            !p.equals(saved.get("platform"))||!account.equals(saved.get("account"))||!operatorName.equals(saved.get("operator_name"))||
+            product!=number(saved.get("product_id"))||pixel!=number(saved.get("pixel_id"))||drama!=number(saved.get("drama_id"))||
+            episode!=number(saved.get("episode"))||!remark.equals(saved.get("remark"))||enabled!=flag(saved.get("enabled")))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"本次请求已创建过链接，内容或归属有变化，请先查询原链接");
+        saved.put("landingUrl",landing(saved));
+        saved.put("urlParameters",macros(p));
+        return saved;
     }
     /** 软删除保留统计及订单归因；暂停或删除链接会同时停止未发送回传。 */
     @Override

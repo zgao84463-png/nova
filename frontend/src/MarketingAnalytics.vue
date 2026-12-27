@@ -18,7 +18,7 @@ import MarketingComparison from './MarketingComparison.vue'
 import MarketingInsights from './MarketingInsights.vue'
 import MarketingSpendEntry from './MarketingSpendEntry.vue'
 import MarketingRoiSummary from './MarketingRoiSummary.vue'
-import { adminRange, adminDate } from './admin-time.js'
+import { adminRange, adminDate, adminDay } from './admin-time.js'
 
 import { useOperatorPermission } from './operator-permissions.js'
 const can = useOperatorPermission()
@@ -173,8 +173,9 @@ const moneyFormat = computed(() => new Intl.NumberFormat('en-US', {
   style: 'currency', currency: data.value?.currency || filter.value.currency
 }))
 const money = value => moneyFormat.value.format(Number(value || 0) / 100)
-const roi = value => value == null ? '—' : Number(value).toFixed(2) + '×'
-const health = value => ({ PROFIT: '盈利', WATCH: '观望', LOSS: '亏损', NO_SPEND: '无消耗', NOT_APPLICABLE: '仅对账' }[value] || '—')
+const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 })
+const roi = value => value == null ? '—' : percent.format(value)
+const health = value => ({ PROFIT: '盈利', WATCH: '观望', LOSS: '亏损', NO_SPEND: '暂无可核对数据', TODAY: '今日统计中', FUTURE: '未到期', NO_ACTIVITY: '无当日投放数据', MISSING: '历史消耗未录全', ZERO: '已确认零消耗', NOT_APPLICABLE: '仅对账' }[value] || '—')
 const change = value => value == null ? '—' : `${value > 0 ? '+' : ''}${(value * 100).toFixed(1)}%`
 const accountOptions = computed(() => [{ value: '', label: '全部账户' }, ...options.value.accounts])
 const dramaOptions = computed(() => [{ value: '', label: '全部剧集' }, ...options.value.dramas])
@@ -264,12 +265,17 @@ function matchesRange(days, ago) {
 }
 function quick(days, ago = 0) { Object.assign(filter.value, adminRange(days, ago)); void load() }
 function dimensionChanged() { if (filter.value.dimension === 'ACCOUNT') filter.value.dramaId = ''; void load() }
-function openEntry() { if (entryDisabled.value) return; entryInitial.value = null; showEntry.value = true }
+function openEntry() {
+  if (entryDisabled.value) return
+  const operatorId = applied.value?.operatorId
+  entryInitial.value = Number(operatorId) > 0 ? { operatorId } : null
+  showEntry.value = true
+}
 async function entrySaved(result) {
   message.value = `${result.message}；账户消耗 ${money(result.accountSpendMinor)}，剧集合计 ${money(result.dramaSpendMinor)}，差额 ${money(result.differenceMinor)}`
   await Promise.all([queryOptions(), load(page.value,false,false,true)])
 }
-function edit(row) { if (entryDisabled.value) return; entryInitial.value = { operatorId: row.operatorId, day: row.day }; showEntry.value = true }
+function edit(row) { if (entryDisabled.value || row.day >= adminDay()) return; entryInitial.value = { operatorId: row.operatorId, day: row.day }; showEntry.value = true }
 function openBatch(row, filters=applied.value) {
   closeBatch()
   const q = { ...filters, from: row.day, to: row.day, operatorId: row.operatorId, exactResource: '1', resourceId: row.resourceId, accountId: data.value.dimension === 'ACCOUNT' ? row.resourceId : filters.accountId, dramaId: data.value.dimension === 'DRAMA' ? row.resourceId : filters.dramaId }
@@ -369,13 +375,13 @@ onMounted(() => {
       <article :data-metric="metricTone('spend', data.overview?.monthSpendMinor)"><span><CreditCard :size="17" aria-hidden="true" />本月总消耗</span><strong>{{ money(data.overview?.monthSpendMinor) }}</strong><small>UTC−7 自然月</small></article>
       <article :data-metric="metricTone('income', data.overview?.totalRecoveryMinor)"><span><ReceiptText :size="17" aria-hidden="true" />总回收</span><strong>{{ money(data.overview?.totalRecoveryMinor) }}</strong><small>主动充值实付累计</small></article>
       <article :data-metric="metricTone('income', data.overview?.monthRecoveryMinor)"><span><CircleDollarSign :size="17" aria-hidden="true" />本月回收</span><strong>{{ money(data.overview?.monthRecoveryMinor) }}</strong><small>UTC−7 本月到账</small></article>
-      <article :data-metric="roiTone(data.overview?.monthRoi)"><span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI</span><strong>{{ roi(data.overview?.monthRoi) }}</strong><small>本月主动充值 ÷ 本月消耗</small></article>
+      <article :data-metric="roiTone(data.overview?.monthRoi)"><span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI（按投手和日期核对）</span><strong>{{ roi(data.overview?.monthRoi) }}</strong><small>已核对 {{ money(data.overview?.monthCheckedRevenueMinor) }} ÷ {{ money(data.overview?.monthCheckedSpendMinor) }}</small></article>
     </div>
 
     <StudioDialog v-if="!operator && ruleDraft" title="盈利与异常预警阈值" :locked="saving" :error="rulesError" @close="ruleDraft=null">
       <form class="studio-form" @submit.prevent="saveRules">
         <div class="rule-fields"><label>盈利 ROI 阈值<input v-model="ruleDraft.profitRoi" type="number" min="0" step="0.0001" required /></label><label>观望区间（阈值下方）<input v-model="ruleDraft.watchBand" type="number" min="0" step="0.0001" required /></label><label>零消耗回款预警金额<input v-model="ruleDraft.zeroRevenue" type="number" min="0" step="0.01" required /></label><label>高消耗预警金额<input v-model="ruleDraft.highSpend" type="number" min="0" step="0.01" required /></label><label>异常偏低 ROI<input v-model="ruleDraft.lowRoi" type="number" min="0" step="0.0001" required /></label></div>
-        <p class="marketing-note">金额按当前报表币种的数值比较，不进行汇率换算。高于盈利阈值为盈利，阈值下方观望区间内为观望，其余为亏损。</p>
+        <p class="marketing-note">金额按当前报表币种的数值比较，不进行汇率换算。按已核对批次计算。高于盈利阈值为盈利，阈值下方观望区间内为观望，其余为亏损。标签只反映广告回报，不代表净利润。</p>
         <div class="studio-form-actions">
           <button type="button" class="admin-secondary" :disabled="saving" @click="ruleDraft=null">取消</button>
           <button class="admin-primary" :disabled="saving">保存阈值</button>
@@ -390,12 +396,19 @@ onMounted(() => {
         <div class="marketing-kpis" :class="{ compact: operator }">
           <article :data-metric="metricTone('spend', summary.spendMinor)"><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article>
           <article :data-metric="metricTone('volume', summary.customers)"><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article>
-          <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>当日充值金额</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article>
-          <article :data-metric="roiTone(summary.firstRoi, summary.health)"><span>当日充值 ROI</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ health(summary.health) }}</small></article>
+          <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>主动充值到账</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article>
+          <article :data-metric="roiTone(summary.firstRoi, summary.health)"><span>{{ dramaView ? '当日充值 ROI' : '已核对 ROI' }}</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ health(summary.health) }}</small></article>
           <article :data-metric="metricTone('income', summary.periodRevenueMinor)"><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article>
           <article><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article>
-          <article v-if="!operator" :data-metric="roiTone(summary.totalRoi)"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>批次全生命周期回款</small></article>
+          <article v-if="!operator" :data-metric="roiTone(summary.totalRoi)"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>已核对批次全生命周期回款</small></article>
           <article v-if="!operator"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article>
+        </div>
+        <div v-if="!dramaView && summary.checkedDays != null" class="roi-check" role="status">
+          <span v-if="data.dimension === 'OPERATOR'">按投手和日期核对。同一天只录了部分账户时，请切到广告账户维度逐笔核对。</span>
+          <span v-else>按投手、广告账户和日期核对。</span>
+          <span>已核对 {{ summary.checkedDays }} 天 · 到账 {{ money(summary.checkedRevenueMinor) }} ÷ 消耗 {{ money(summary.checkedSpendMinor) }}</span>
+          <span v-if="data.from <= adminDay() && data.to >= adminDay()">今日到账 {{ money(summary.todayRevenueMinor) }}，统计中，明日可录消耗</span>
+          <strong v-if="summary.missingSpendBatches">历史 {{ summary.missingSpendBatches }} 个批次未录消耗，到账 {{ money(summary.missingRevenueMinor) }} 暂不计入 ROI</strong>
         </div>
       </section>
       <MarketingInsights v-if="summaryFilter && can('marketing.returns')" :api="api" :query="summaryFilter" :operator="operator" />
@@ -409,7 +422,7 @@ onMounted(() => {
         :subtitle="resource.filters.from+' 至 '+resource.filters.to+' · '+resource.filters.currency+' · UTC−7'"
         :error="resourceError" @close="closeResource">
         <div class="marketing-section-head">
-          <strong>消耗 {{ money(resource.row.spendMinor) }} · 当日 ROI {{ roi(resource.row.firstRoi) }}</strong>
+          <strong>已核对消耗 {{ money(resource.row.checkedSpendMinor) }} · ROI {{ roi(resource.row.firstRoi) }}</strong>
           <button class="admin-secondary" type="button" @click="filterResource">应用到整张报表</button>
         </div>
         <button v-if="resourceError" class="admin-secondary" @click="loadResource(resourceTarget.next, resourceTarget.limit)">重试</button>
@@ -443,7 +456,7 @@ onMounted(() => {
               {{ roi(row.firstRoi) }}
             </b>
           </template>
-          <template #cell-health="{row}"><span :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]">{{ row.future?'未到期':!row.spendRecorded?'待补录':health(row.health) }}</span><small v-for="alert in row.alerts" :key="alert" class="marketing-warning">{{ alert }}</small></template>
+          <template #cell-health="{row}"><span :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]">{{ health(row.health) }}</span><small v-for="alert in row.alerts" :key="alert" class="marketing-warning">{{ alert }}</small></template>
           <template #cell-actions="{row}"><div class="marketing-row-actions"><button v-if="can('marketing.returns')" aria-haspopup="dialog" @click="openBatch(row)">365 天回报</button></div></template>
         </AdminReportTable>
         <AdminPagination :page="page" :size="size" :total="data.total" :busy="readOnly" @update:page="load($event,false,true)" @update:size="load(1,false,true,false,$event)" />
@@ -526,6 +539,8 @@ onMounted(() => {
 .marketing-overview strong,.marketing-kpis strong{display:block;font-size:clamp(20px,2.1cqi,32px);line-height:1.24;font-weight:650;letter-spacing:-.025em;margin:10px 0 6px;overflow-wrap:anywhere}
 
 .marketing-overview small,.marketing-kpis small{color:var(--mk-muted);font-size:13px;line-height:1.55}
+.roi-check{display:flex;flex-wrap:wrap;gap:6px 22px;line-height:1.65;margin-top:16px;padding-top:12px;border-top:1px solid var(--mk-line);font-size:13px;color:var(--mk-muted)}
+.roi-check strong{font-weight:550;color:var(--amber-11,var(--mk-ink))}
 .marketing-kpis{grid-template-columns:repeat(4,minmax(0,1fr));gap:18px 0}
 .marketing-kpis.compact{grid-template-columns:repeat(3,minmax(0,1fr))}
 .marketing-kpis strong{font-size:clamp(20px,1.9cqi,28px);margin:6px 0 4px}

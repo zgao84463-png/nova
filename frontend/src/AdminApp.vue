@@ -8,6 +8,8 @@ import { restoreStudioTheme, saveStudioTheme, setStudioTheme } from './admin-the
 import { useAdminConfirm } from './admin-confirm.js'
 const askAdmin = useAdminConfirm()
 import { adminBase, adminApiPath, isDemoAdmin } from './admin-routing.js'
+import { orderContext, receiveOrder, sourceExpired } from './marketing-order.js'
+import { provideTrafficDraft } from './traffic-draft.js'
 import { adminReadTimeout, fetchAdminJson } from './admin-read.js'
 import AdminDateRange from './AdminDateRange.vue'
 import { adminDate } from './admin-time.js'
@@ -82,6 +84,10 @@ provide('catalogChineseFirst', isOperator)
 const permissions = ref([])
 const can = key => !isOperator.value || permissions.value.includes(key) && permissions.value.includes(key.split('.')[0]+'.view')
 provide('operatorPermission', can)
+provideTrafficDraft(selectedSite, can, selectPanel, user)
+const sourceOrder = ref(null)
+const trafficReview = { last: null, watch: null }
+provide('trafficReview', trafficReview)
 const overview = ref({ dramaCount: 0, episodeCount: 0, activeJobs: 0 })
 const dramas = ref([])
 const jobs = ref([])
@@ -115,8 +121,11 @@ function openEditor(kind, draft = {}) {
   error.value=''
   editor.value={kind,draft:{...draft}}
 }
-function dismissEditor(){
+let originalDrama
+async function dismissEditor(){
   if (busy.value || imageBusy.value) return
+  if (editor.value?.kind === 'drama' && JSON.stringify(dramaPayload()) !== originalDrama &&
+      !await askAdmin('尚有未保存的修改，确定放弃吗？', '放弃修改', true)) return
   editor.value=null
   error.value=''
 }
@@ -126,6 +135,7 @@ function editDrama(create=false) {
     const { episodes, episodeNumbers, ...fields }=currentDrama.value
     dramaForm.value={...blankDrama(),...fields,tags:parseTags(fields.tags).join(', ')}
   }
+  originalDrama = JSON.stringify(dramaPayload())
   openEditor('drama',{id:create ? null : editingDramaId.value})
 }
 function openEpisode(ep) {
@@ -235,6 +245,11 @@ watch([activePanel,user,panels], () => {
 }, { flush:'post' })
 function selectPanel(id) {
   if(!panels.value.some(p=>p.id===id))return
+  if (activePanel.value === 'my-traffic' && id === 'watch' && trafficReview.last?.scope === preferenceScope.value) {
+    const { from, to, dramaId } = trafficReview.last.filters
+    trafficReview.watch = { from, to, dramaId }
+  } else if (id !== 'watch') trafficReview.watch = null
+  if (id !== 'orders') sourceOrder.value = null
   if (activePanel.value !== id) window.scrollTo({top:0,behavior:'instant'})
   if (activePanel.value !== id) { editor.value=null; activityUser.value=null; assignmentUser.value=null }
   activePanel.value = id; message.value = ''; error.value = ''
@@ -266,6 +281,9 @@ async function api(path, options = {}) {
     if ((response.status === 401 || (response.status === 403 && /会话已失效|请重新登录|需要管理员登录|Sign in to select a website/.test(payload.msg || payload.message || ''))) && allowed.value) {
       allowed.value = false; user.value = null; csrfToken = null
       failure.message = '后台会话已失效，请重新登录'
+    }
+    if (response.status === 403 && path !== '/api/admin/operator/permissions' && path !== '/api/admin/me') {
+      void refreshPermissions(true)
     }
     throw failure
   }
@@ -373,6 +391,10 @@ async function ensureCatalog() {
 }
 watch([user,needsCatalog], ([current]) => {
   if (current) { ensureCatalog(); return }
+  trafficReview.last = trafficReview.watch = null
+  sourceOrder.value = null
+  permissionCheck = null
+  permissions.value = []
   optionsRequest = null
   optionsError.value = ''
   catalogReady.value = false
@@ -388,6 +410,54 @@ watch([user,needsCatalog], ([current]) => {
   setCatalogTitles({})
 })
 
+let permissionCheck
+const permissionRevision = ref(0)
+async function refreshPermissions(denied = false) {
+  if (!user.value || !isOperator.value || booting.value) return
+  if (permissionCheck?.user === user.value) {
+    permissionCheck.denied ||= denied
+    return
+  }
+  const check = { user: user.value, denied }
+  permissionCheck = check
+  try {
+    const [access, config] = await Promise.all([api('/api/admin/me'), api('/api/admin/operator/permissions')])
+    if (check.user !== user.value) return
+    if (access.role !== 'OPERATOR' || access.operator?.id !== check.user.operatorId) {
+      user.value = null
+      await load()
+      return
+    }
+    const granted = config.granted
+    if (granted.length === permissions.value.length && granted.every(key => permissions.value.includes(key))) return
+    const reduced = permissions.value.some(key => !granted.includes(key))
+    const affected = key => key.startsWith(activePanel.value + '.')
+    const currentChanged = granted.some(key => affected(key) && !permissions.value.includes(key)) ||
+      permissions.value.some(key => affected(key) && !granted.includes(key))
+    permissions.value = granted
+    if (reduced) trafficReview.last = trafficReview.watch = null
+    if (currentChanged || activePanel.value === 'manager-analysis') permissionRevision.value++
+    if (!panels.value.some(p => p.id === activePanel.value)) {
+      if (panels.value.length) selectPanel(panels.value[0].id)
+      else activePanel.value = ''
+    }
+    message.value = '管理员已调整权限，菜单和可用操作已更新。'
+  } catch {
+    if (check.user !== user.value) return
+    if (check.denied) {
+      permissions.value = []
+      activePanel.value = ''
+      trafficReview.last = trafficReview.watch = null
+    }
+    error.value = '暂时无法核实权限，请刷新工作台重试。'
+  } finally {
+    if (permissionCheck === check) permissionCheck = null
+  }
+}
+function verifyOnReturn() {
+  if (!document.hidden) void refreshPermissions()
+}
+
 async function load() {
   booting.value = true
   bootFailure.value = ''
@@ -398,16 +468,49 @@ async function load() {
     preferenceScope.value=(isDemoAdmin()?'demo-':'')+(role.value==='OPERATOR'?'operator-'+access.operator.id:'admin')
     allowed.value = !!access.admin||role.value==='OPERATOR'
     if (!allowed.value) { user.value = null; return }
-    if(!isDemoAdmin()){const scope=await api('/api/admin/sites');siteOptions.value=scope.items;siteWorkspacesEnabled.value=scope.enabled;if(scope.enabled){selectedSite.value=scope.current;sessionStorage.setItem(workspaceKey,scope.current);preferenceScope.value+='-'+scope.current}}
+    const linked = activePanel.value === 'orders' && new URLSearchParams(location.search).get('source') === 'marketing'
+    const source = linked && access.admin ? await receiveOrder(location.hash.slice(1)) : null
+    if (linked && (!source?.site || !/^[a-z0-9.-]+$/i.test(source.site) || isOperator.value)) {
+      bootFailure.value = sourceExpired
+      return
+    }
+    if (!isDemoAdmin()) {
+      const scope = await api('/api/admin/sites', source ? { headers: { 'X-Nova-Site': source.site } } : {})
+      siteOptions.value = scope.items
+      siteWorkspacesEnabled.value = scope.enabled
+      if (source && (scope.enabled
+          ? scope.current !== source.site || !scope.items.some(s => s.key === source.site)
+          : selectedSite.value !== source.site)) {
+        bootFailure.value = sourceExpired
+        return
+      }
+      if (scope.enabled) {
+        selectedSite.value = scope.current
+        sessionStorage.setItem(workspaceKey, scope.current)
+        preferenceScope.value += '-' + scope.current
+      }
+    }
+    if (linked) {
+      const context = orderContext(source, preferenceScope.value)
+      if (!context || source.site !== selectedSite.value) {
+        bootFailure.value = sourceExpired
+        return
+      }
+      sessionStorage.setItem('nova-marketing-state-' + preferenceScope.value, JSON.stringify(context.state))
+      sourceOrder.value = context.order
+      history.replaceState({}, '', adminBase + '/orders')
+    }
     if(isOperator.value){const [p,t]=await Promise.all([api('/api/admin/operator/permissions'),api('/api/admin/catalog-titles')]);permissions.value=p.granted;setCatalogTitles(t)}
     // Defer panel mounting until the selected site and operator permissions are known.
-    user.value = { name: isOperator.value?access.operator.name:'管理员账户' }
+    user.value = { operatorId: access.operator?.id, name: isOperator.value?access.operator.name:'管理员账户' }
     if(isOperator.value){dramas.value=[];jobs.value=[];users.value=[];selectPanel(new URLSearchParams(location.search).get('panel')==='library'?'library':['traffic','watch','marketing','manager-analysis'].includes(activePanel.value)?activePanel.value:'my-traffic');if(!panels.value.some(p=>p.id===activePanel.value))activePanel.value=panels.value[0]?.id||'';return}
     if(!panels.value.some(p=>p.id===activePanel.value)) selectPanel('library')
     else if(activePanel.value==='users') searchUsers()
     void refreshQualityCount()
   } catch (e) {
-    if (!e.status || e.status >= 500 || e.status === 429) {
+    if (activePanel.value === 'orders' && new URLSearchParams(location.search).get('source') === 'marketing') {
+      bootFailure.value = sourceExpired
+    } else if (!e.status || e.status >= 500 || e.status === 429) {
       bootFailure.value = '工作台暂时无法加载，请检查网络后重试。'
     } else error.value = e.message
   } finally { booting.value = false }
@@ -594,6 +697,8 @@ watch(activePanel, refreshOnReturn)
 watch([catalogReady, user, () => activeJobs.value.length > 0], scheduleJobCheck)
 onMounted(() => {
   document.addEventListener('visibilitychange', refreshOnReturn)
+  document.addEventListener('visibilitychange', verifyOnReturn)
+  window.addEventListener('focus', verifyOnReturn)
   qualityTimer = setInterval(refreshQualityCount, 300000)
   load()
   // Only warm the component. Its data requests still require an authorized mount.
@@ -603,6 +708,8 @@ onMounted(() => {
 })
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', refreshOnReturn)
+  document.removeEventListener('visibilitychange', verifyOnReturn)
+  window.removeEventListener('focus', verifyOnReturn)
   setStudioTheme(false)
   clearInterval(qualityTimer)
   pollingDisposed = true
@@ -664,7 +771,7 @@ onUnmounted(() => {
         {{ optionsError }} <button type="button" class="admin-secondary" @click="ensureDramaOptions">重新加载剧目</button>
       </div>
       <AdminPanelStatus v-if="waitingForCatalog" :error="catalogError" retryable message="正在加载片库…" @retry="ensureCatalog" />
-      <OperatorManagerAnalytics v-else-if="isOperator&&activePanel==='manager-analysis'&&can('manager-analysis.view')" :api="api" /><MarketingAnalytics v-else-if="activePanel==='marketing'" :api="api" :operator="isOperator" /><OperatorWatchAnalytics v-else-if="isOperator&&activePanel==='watch'" :api="api" /><OperatorLibrary v-else-if="isOperator&&activePanel==='library'" :api="api" /><OperatorTraffic v-else-if="isOperator&&activePanel==='traffic'" :api="api" /><OperatorDashboard v-else-if="isOperator&&activePanel==='my-traffic'&&can('my-traffic.view')" :api="api" /><p v-else-if="isOperator" class="admin-alert">暂无可用数据模块，请联系管理员分配权限。</p><AdminOperators v-else-if="activePanel==='operators'" :api="api" :dramas="dramas" /><section v-else-if="activePanel==='library'" class="library-layout">
+      <OperatorManagerAnalytics :key="'OperatorManagerAnalytics-' + permissionRevision" v-else-if="isOperator&&activePanel==='manager-analysis'&&can('manager-analysis.view')" :api="api" /><MarketingAnalytics :key="'MarketingAnalytics-' + permissionRevision" v-else-if="activePanel==='marketing'" :api="api" :operator="isOperator" /><OperatorWatchAnalytics :key="'OperatorWatchAnalytics-' + permissionRevision" v-else-if="isOperator&&activePanel==='watch'" :api="api" /><OperatorLibrary :key="'OperatorLibrary-' + permissionRevision" v-else-if="isOperator&&activePanel==='library'" :api="api" /><OperatorTraffic :key="'OperatorTraffic-' + permissionRevision" v-else-if="isOperator&&activePanel==='traffic'" :api="api" /><OperatorDashboard :key="'OperatorDashboard-' + permissionRevision" v-else-if="isOperator&&activePanel==='my-traffic'&&can('my-traffic.view')" :api="api" /><p v-else-if="isOperator" class="admin-alert">暂无可用数据模块，请联系管理员分配权限。</p><AdminOperators :site="workspace.name" v-else-if="activePanel==='operators'" :api="api" :dramas="dramas" /><section v-else-if="activePanel==='library'" class="library-layout">
         <aside class="admin-card drama-list"><div class="section-head"><h2 class="studio-panel-title"><Film :size="18" aria-hidden="true" />短剧目录</h2><button class="admin-secondary compact-button" aria-haspopup="dialog" :disabled="busy" @click="editDrama(true)"><AdminIcon name="plus" :size="16" />新建</button></div><div class="catalog-search"><AdminIcon name="search" :size="17" /><input v-model="dramaQuery" aria-label="搜索短剧" placeholder="搜索短剧、类型、标签" /></div><div class="admin-filter-grid compact-filters"><label>类型<SearchableSelect v-model="dramaGenre" :options="[{value:'',label:'全部类型'},...tags.genres.map(v=>({value:v,label:v}))]" /></label><label>标签<SearchableSelect v-model="dramaTag" :options="[{value:'',label:'全部标签'},...tags.tags.map(v=>({value:v,label:v}))]" /></label><label>剧集状态<SearchableSelect v-model="dramaStatus" :options="[{value:'',label:'全部状态'},...dramaStatuses.map(v=>({value:v,label:v}))]" /></label><label>片源<select v-model="dramaEpisodes"><option value="">全部片源</option><option value="yes">已有分集</option><option value="no">暂无分集</option></select></label><label>排序<select v-model="dramaSort"><option value="default">默认顺序</option><option value="new">最新添加</option><option value="views">播放量从高到低</option><option value="title">名称顺序</option></select></label><button class="admin-secondary" @click="resetDramas">重置</button></div><button v-for="drama in dramaPager.items.value" :key="drama.id" class="drama-item" :class="{selected:drama.id===editingDramaId}" @click="catalogPane?.reveal();chooseDrama(drama)"><span class="drama-thumbnail"><AdminIcon name="film" :size="19" /><img v-if="drama.image" :src="imageUrl(drama.image)" alt="" loading="lazy" referrerpolicy="no-referrer" @error="posterFailed" /></span><span class="drama-list-copy"><span>{{ drama.title }}<template v-if="drama.chineseTitle && drama.chineseTitle !== drama.title">（{{ drama.chineseTitle }}）</template></span><small>{{ drama.genre || '未分类' }} · {{ numbersFor(drama).length }} 集</small></span><span class="selection-dot" aria-hidden="true"></span></button><p v-if="!filteredDramas.length" class="admin-hint">没有匹配的短剧</p><AdminPagination v-model:page="dramaPager.page.value" v-model:size="dramaPager.size.value" :total="filteredDramas.length" /></aside>
         <StudioInspector ref="catalogPane" :title="currentDrama?.title || '短剧详情'">
         <div class="library-main">
@@ -722,7 +829,7 @@ onUnmounted(() => {
       <MediaWorkspace v-else-if="activePanel === 'upload'" :api="api" mode="upload" :dramas="dramas" :jobs="jobs" @refresh="refreshJobs" />
       <AdminBilling v-else-if="activePanel === 'billing'" :api="api" :dramas="dramas" :workspace-site="siteWorkspacesEnabled ? selectedSite : ''" />
       <DisputeReview v-else-if="activePanel==='disputes' && !isDemoAdmin()" admin :api="api" />
-      <AdminOrders v-else-if="activePanel === 'orders'" :api="api" />
+      <AdminOrders v-else-if="activePanel === 'orders'" :api="api" :source-order="sourceOrder" />
       <AdminStripeMonitor v-else-if="activePanel==='stripe-monitor' && !isOperator && !isDemoAdmin()"
         :key="selectedSite" :api="api" :site="workspace.name" :night="nightMode" @navigate="selectPanel" />
       <AdminWatchAnalytics v-else-if="activePanel === 'watch'" :api="api" :dramas="dramas" />

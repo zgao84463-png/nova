@@ -1,11 +1,15 @@
 <script setup>
 import StudioDialog from './StudioDialog.vue'
-const showHistory=ref(false)
 import { X } from '@lucide/vue' 
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
+import { useAdminConfirm } from './admin-confirm.js'
+import { blankAccount, blankDrama, cents, accountKey, rowAccountKey, originalAccounts, spendChanges, compareSpend, mergeSpend } from './marketing-spend.js'
 import AdminDateRange from './AdminDateRange.vue'
 import SearchableSelect from './SearchableSelect.vue'
 import { adminRange } from './admin-time.js'
+const showHistory = ref(false)
+const confirm = useAdminConfirm()
+const site = inject('adminSite', ref(''))
 const props = defineProps({ api: Function, operator: Boolean, options: Object, initial: Object })
 const emit = defineEmits(['close', 'saved'])
 const dialog = ref(null), owner = ref(props.initial && !props.operator ? props.initial.operatorId || '' : props.initial?.operatorId || props.options.operators[0]?.value || ''), day = ref(props.initial?.day || adminRange(1, 1).from)
@@ -13,14 +17,15 @@ const accounts = ref([]), dramas = ref([]), known = ref(new Map()), busy = ref(f
 const priorTotals = ref(new Map())
 const historyAccounts = ref([]), removingAccount = ref(''), canManageHistory = ref(false)
 const working = computed(() => busy.value || saving.value || !!removingAccount.value)
-const blankAccount = () => ({ accountId: '', originalAccountId: '', total: '', previousTotal: '' })
-const blankDrama = () => ({ dramaId: '', accountId: '', amount: '', saved: false })
-const cents = value => Math.round(Number(value || 0) * 100)
+const conflict = ref(null), ready = ref(false), loadedOwner = ref(null)
+const changes = computed(() => spendChanges(accounts.value, dramas.value, known.value))
+const dirtyCount = computed(() => changes.value.accounts.length + changes.value.dramas.length)
+const ownerLabel = computed(() => props.operator ? '本人 #' + (loadedOwner.value || '—') :
+  props.options.operators.find(o => String(o.value) === String(owner.value))?.label || '未选投手')
 const amounts = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 const money = value => amounts.format(value / 100)
-const accountKey = id => String(id).trim().toLowerCase()
-const rowAccountKey = row => accountKey(row.originalAccountId || row.accountId)
-const savedPrevious = row => known.value.get(rowAccountKey(row)) ?? null
+const display = value => value == null ? '未录' : money(value)
+const savedPrevious = row => known.value.get(rowAccountKey(row))?.previousMinor ?? null
 const priorTotal = row => priorTotals.value.get(rowAccountKey(row))
 const previous = row => row.correctPrevious ? cents(row.previousTotal) : savedPrevious(row)
 const previousDay = computed(() => new Date(Date.parse(day.value + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10))
@@ -33,9 +38,37 @@ function togglePrevious(row) {
 }
 const accountSum = computed(() => accounts.value.reduce((sum, row) => sum + (cents(row.total) - (previous(row) ?? cents(row.previousTotal))), 0))
 const dramaSum = computed(() => dramas.value.reduce((sum, row) => sum + cents(row.amount), 0))
+const readEntry = () => props.api('/api/admin/marketing/spend-entry?' + new URLSearchParams({ day: day.value, operatorId: owner.value }))
+function applyEntry(entry, edits) {
+  const draft = mergeSpend(entry, edits)
+  historyAccounts.value = entry.historyAccounts || []
+  canManageHistory.value = !!entry.canManageHistory
+  loadedOwner.value = entry.operatorId
+  known.value = originalAccounts(entry)
+  priorTotals.value = new Map((entry.priorTotals || []).map(a => [accountKey(a.accountId), a]))
+  accounts.value = draft.accounts
+  dramas.value = draft.dramas
+  conflict.value = null
+  ready.value = true
+  error.value = ''
+}
+const mayDiscard = () => !dirtyCount.value || confirm('尚有未保存的修改，确定放弃吗？', '放弃修改', true)
+async function closeEntry() {
+  if (!saving.value && !removingAccount.value && await mayDiscard()) emit('close')
+}
+async function selectScope(field, value) {
+  const target = field === 'day' ? day : owner
+  if (!working.value && value !== target.value && await mayDiscard()) target.value = value
+}
+async function resolveConflict(keep) {
+  if (!conflict.value || (!keep && !await mayDiscard())) return
+  applyEntry(conflict.value.entry, keep ? changes.value : undefined)
+}
 let version = 0
 async function load() {
   const current = ++version; busy.value = true; error.value = ''
+  ready.value = false
+  conflict.value = null
   historyAccounts.value = []
   canManageHistory.value = false
   accounts.value = []
@@ -44,18 +77,8 @@ async function load() {
   priorTotals.value = new Map()
   if(!props.operator && !owner.value){busy.value=false;return}
   try {
-    const entry = await props.api('/api/admin/marketing/spend-entry?' + new URLSearchParams({ day: day.value, operatorId: owner.value }))
-    if (version !== current) return
-    historyAccounts.value = entry.historyAccounts || []
-    canManageHistory.value = !!entry.canManageHistory
-    known.value = new Map(entry.accounts.filter(a => a.previousMinor != null).map(a => [accountKey(a.accountId), Number(a.previousMinor)]))
-    priorTotals.value = new Map((entry.priorTotals || []).map(a => [accountKey(a.accountId), a]))
-    accounts.value = entry.accounts.filter(a => a.totalMinor != null).map(a => ({
-      accountId: a.accountId, originalAccountId: a.accountId, total: (a.totalMinor / 100).toFixed(2), previousTotal: ''
-    }))
-    dramas.value = entry.dramas.map(a => ({ ...a, amount: (a.amountMinor / 100).toFixed(2), saved: true }))
-    if (!accounts.value.length) accounts.value.push(blankAccount())
-    if (!dramas.value.length) dramas.value.push(blankDrama())
+    const entry = await readEntry()
+    if (current === version) applyEntry(entry)
   } catch (e) { if (current === version) error.value = e.message }
   finally { if (current === version) busy.value = false }
 }
@@ -76,25 +99,66 @@ async function removeHistoricalAccount(accountId) {
 async function save() {
   if (working.value) return
   if(!props.operator && !owner.value){error.value='请先选择需要修改消耗的投手';return}
-  saving.value = true; error.value = ''
+  if (!ready.value || conflict.value || !dirtyCount.value) return
+  // The server receives changed rows only, so also check them against
+  // untouched rows still visible in this editor.
+  const accountIds = accounts.value.filter(a => a.accountId).map(a => accountKey(a.accountId))
+  const dramaIds = dramas.value.filter(d => d.dramaId).map(d => String(d.dramaId))
+  if (new Set(accountIds).size !== accountIds.length || new Set(dramaIds).size !== dramaIds.length) {
+    error.value = '广告账户或剧集重复，请在已有行中修改。'
+    dialog.value?.scrollTo({ top: 0 })
+    return
+  }
+  const edits = changes.value
+  saving.value = true
+  error.value = ''
   try {
-    const result = await props.api('/api/admin/marketing/spend-batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operatorId: owner.value, day: day.value, accounts: accounts.value.filter(a => a.accountId || a.total !== '').map(a => ({ ...a, ...(a.correctPrevious ? { expectedPreviousMinor: savedPrevious(a) } : {}) })), dramas: dramas.value.filter(a => a.dramaId || a.amount !== '') }) })
-    emit('saved', { ...result, day: day.value, operatorId: owner.value }); emit('close')
-  } catch (e) { error.value = e.message } finally { saving.value = false }
+    const result = await props.api('/api/admin/marketing/spend-batch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operatorId: owner.value, day: day.value, ...edits })
+    })
+    emit('saved', { ...result, day: day.value, operatorId: owner.value })
+    emit('close')
+  } catch (e) {
+    error.value = e.message
+    if (e.status === 409) {
+      try {
+        const entry = await readEntry()
+        const rows = compareSpend(edits, entry)
+        if (rows.length) conflict.value = { entry, rows }
+      } catch { error.value += ' 最新数据读取失败，已保留输入。请重试。' }
+    }
+    dialog.value?.scrollTo({ top: 0 })
+  } finally { saving.value = false }
 }
 watch([day, owner], load)
 onMounted(() => { dialog.value.showModal(); void load() })
 </script>
 
 <template>
-  <Teleport to="body"><dialog ref="dialog" class="spend-dialog" lang="zh-CN" translate="no" aria-labelledby="spend-entry-title" @cancel.prevent="!saving && emit('close')">
-    <header><div><h2 id="spend-entry-title">消耗录入</h2><p>账户累计总消耗与剧集昨日消耗同时填写 · USD · UTC−7</p></div><button type="button" :disabled="saving" aria-label="关闭" @click="emit('close')"><X :size="18"/></button></header>
-    <form @submit.prevent="save"><fieldset :disabled="working"><div class="spend-entry-meta"><label v-if="!operator">归属投手<SearchableSelect v-model="owner" :options="options.operators" required :disabled="working" /></label><AdminDateRange v-model="day" single label="消耗归属日期" min="2000-01-02" :max="adminRange(1, 1).from" :disabled="working" /></div></fieldset>
+  <Teleport to="body"><dialog ref="dialog" class="spend-dialog" lang="zh-CN" translate="no" aria-labelledby="spend-entry-title" @cancel.prevent="closeEntry">
+    <header><div><h2 id="spend-entry-title">消耗录入</h2><p>按所选日期录入账户累计和剧集消耗 · USD · UTC−7</p></div><button type="button" :disabled="saving" aria-label="关闭" @click="closeEntry"><X :size="18"/></button></header>
+    <form @submit.prevent="save"><fieldset :disabled="working"><div class="spend-entry-meta"><label v-if="!operator">归属投手<SearchableSelect :model-value="owner" @update:model-value="selectScope('owner', $event)" :options="options.operators" required :disabled="working" /></label><AdminDateRange :model-value="day" @update:model-value="selectScope('day', $event)" single label="消耗归属日期" min="2000-01-02" :max="adminRange(1, 1).from" :disabled="working" /></div></fieldset>
       <p v-if="error && !showHistory" class="spend-entry-error" role="alert">{{ error }}</p><p v-if="busy" role="status">正在读取已保存消耗…</p>
-      <fieldset :disabled="working"><h3>广告账户消耗</h3><p class="spend-entry-note">当日消耗 = 当日累计 − 前一日累计。前一日未录入时，请补填该日的累计。</p>
+      <button v-if="!ready && !busy && error" type="button" @click="load">重试读取</button>
+      <section v-if="conflict" class="spend-conflict" aria-label="消耗冲突" role="alert">
+        <h3>记录已变化，本次修改尚未保存</h3>
+        <table><thead><tr><th>项目</th><th>原值</th><th>最新值</th><th>本次输入</th></tr></thead>
+          <tbody><tr v-for="item in conflict.rows" :key="item.label">
+            <th>{{ item.label }}</th><td data-label="原值">{{ display(item.before) }}</td><td data-label="最新值">{{ display(item.latest) }}</td><td data-label="本次输入">{{ display(item.mine) }}</td>
+          </tr></tbody>
+        </table>
+        <p v-if="conflict.rows.some(r => r.disappeared)">原账户可能已更名，请核对后重新录入。</p>
+        <template v-else>
+          <p>继续编辑会保留本次修改，未主动修正的前一日累计采用最新值。请核对重算结果后再保存。</p>
+          <button type="button" @click="resolveConflict(true)">保留修改，重新计算</button>
+        </template>
+        <button type="button" @click="resolveConflict(false)">放弃全部修改，使用最新数据</button>
+      </section>
+      <fieldset :disabled="working || !!conflict || !ready"><h3>广告账户消耗</h3><p class="spend-entry-note">当日消耗 = 当日累计 − 前一日累计。前一日未录入时，请补填该日的累计。</p>
         <div v-for="(row,index) in accounts" :key="index" class="spend-account-row">
-          <label>广告账户 ID<input v-model.trim="row.accountId" list="spend-entry-accounts" maxlength="100" :readonly="!row.originalAccountId && row.correctPrevious" :required="row.total !== '' || !!row.accountId" @input="!row.originalAccountId && (row.previousTotal = '')" /></label>
-          <label>昨日累计总消耗<input v-model="row.total" type="number" min="0" max="100000000" step="0.01" :required="!!row.accountId" /></label>
+          <label>广告账户 ID<input v-model.trim="row.accountId" list="spend-entry-accounts" maxlength="100" :readonly="!row.originalAccountId && row.correctPrevious" :required="!!row.originalAccountId || row.total !== '' || !!row.accountId" @input="!row.originalAccountId && (row.previousTotal = '')" /></label>
+          <label>当日累计总消耗<input v-model="row.total" type="number" min="0" max="100000000" step="0.01" :required="!!row.accountId" /></label>
           <div class="spend-account-baseline">
             <label>前一日累计总消耗<small>{{ previousDay }}</small>
               <input v-if="savedPrevious(row) == null || row.correctPrevious" v-model="row.previousTotal" type="number" min="0" max="100000000" step="0.01" :required="!!row.accountId" :placeholder="row.correctPrevious ? '输入正确的历史累计' : '补填前一日累计'" />
@@ -102,7 +166,7 @@ onMounted(() => { dialog.value.showModal(); void load() })
             </label>
             <button v-if="savedPrevious(row) != null" type="button" @click="togglePrevious(row)">{{ row.correctPrevious ? '取消修正' : '修改前一日累计' }}</button>
           </div>
-          <label>昨日总消耗<strong :class="{negative:cents(row.total) < (previous(row) ?? cents(row.previousTotal))}">{{ money(cents(row.total) - (previous(row) ?? cents(row.previousTotal))) }}</strong></label>
+          <label>当日总消耗<strong :class="{negative:cents(row.total) < (previous(row) ?? cents(row.previousTotal))}">{{ money(cents(row.total) - (previous(row) ?? cents(row.previousTotal))) }}</strong></label>
           <button v-if="!row.originalAccountId" type="button" @click="accounts.splice(index,1)">移除</button>
           <div v-if="savedPrevious(row) == null && priorTotal(row)" class="spend-account-reference">
             <small>最近已保存 {{ priorTotal(row).day }} · {{ money(priorTotal(row).totalMinor) }}</small>
@@ -114,8 +178,8 @@ onMounted(() => { dialog.value.showModal(); void load() })
         <datalist id="spend-entry-accounts"><option v-for="id in historyAccounts" :key="id" :value="id" /></datalist>
         <button type="button" :disabled="accounts.length >= 100" @click="accounts.push(blankAccount())">＋ 添加广告账户</button>
         <button v-if="canManageHistory" type="button" aria-haspopup="dialog" @click="showHistory=true">管理历史账户 ID</button>
-        <h3>剧集消耗（仅对账，不计入 ROI）</h3><div v-for="(row,index) in dramas" :key="index" class="spend-drama-row"><label>短剧名称 / ID<SearchableSelect drama v-model="row.dramaId" :options="options.dramas" :disabled="row.saved" :required="row.amount !== '' || !!row.dramaId" /></label><label>昨日总消耗<input v-model="row.amount" type="number" min="0" max="100000000" step="0.01" :required="!!row.dramaId" /></label><button v-if="!row.saved" type="button" @click="dramas.splice(index,1)">移除</button></div><button type="button" :disabled="dramas.length >= 100" @click="dramas.push(blankDrama())">＋ 添加剧集</button>
-      </fieldset><div class="spend-reconcile"><article><span>账户昨日总消耗</span><strong>{{ money(accountSum) }}</strong></article><article><span>剧集消耗合计</span><strong>{{ money(dramaSum) }}</strong></article><article :class="{negative:accountSum !== dramaSum}"><span>差额（账户 − 剧集）</span><strong>{{ money(accountSum - dramaSum) }}</strong></article></div><p class="spend-entry-note">已保存的行支持覆盖更新；不再产生消耗可填 0。历史累计修正会同步重算下一天差额。保存结果以服务端计算为准。</p><footer><button type="button" :disabled="saving" @click="emit('close')">取消</button><button class="spend-save" :disabled="busy || saving">{{ saving ? '保存中…' : '保存并刷新看板' }}</button></footer>
+        <h3>剧集消耗（仅对账，不计入 ROI）</h3><div v-for="(row,index) in dramas" :key="index" class="spend-drama-row"><label>短剧名称 / ID<SearchableSelect drama v-model="row.dramaId" :options="options.dramas" :disabled="row.saved || !!conflict || working" :required="row.amount !== '' || !!row.dramaId" /></label><label>当日总消耗<input v-model="row.amount" type="number" min="0" max="100000000" step="0.01" :required="!!row.dramaId" /></label><button v-if="!row.saved" type="button" @click="dramas.splice(index,1)">移除</button></div><button type="button" :disabled="dramas.length >= 100" @click="dramas.push(blankDrama())">＋ 添加剧集</button>
+      </fieldset><div class="spend-reconcile"><article><span>账户当日总消耗</span><strong>{{ money(accountSum) }}</strong></article><article><span>剧集消耗合计</span><strong>{{ money(dramaSum) }}</strong></article><article :class="{negative:accountSum !== dramaSum}"><span>差额（账户 − 剧集）</span><strong>{{ money(accountSum - dramaSum) }}</strong></article></div><p class="spend-entry-note">只保存修改过的行。零消耗请填写与前一日相同的累计值。历史累计修正会同步重算下一天差额。保存结果以服务端计算为准。</p><footer :class="{resolving:conflict}"><span>{{ site }} · {{ ownerLabel }} · {{ day }} · 已修改 {{ dirtyCount }} 行</span><button type="button" :disabled="saving" @click="closeEntry">取消</button><button class="spend-save" :disabled="working || !!conflict || !ready || !dirtyCount">{{ saving ? '保存中…' : '保存并刷新看板' }}</button></footer>
     </form>
   </dialog></Teleport>
   <StudioDialog v-if="showHistory && canManageHistory" title="管理历史账户 ID" :locked="!!removingAccount"
@@ -163,7 +227,14 @@ onMounted(() => { dialog.value.showModal(); void load() })
 .spend-reconcile strong{padding:6px 0 0}
 .spend-dialog strong.negative,.spend-reconcile .negative strong,.spend-entry-error,.spend-account-history button{color:var(--night-danger,#ad3747)}
 .spend-entry-error{background:var(--night-danger-soft,#fff0f1);padding:12px;border-radius:8px}
-.spend-dialog footer{justify-content:end;margin-top:18px}
+.spend-dialog footer{position:sticky;bottom:-24px;background:var(--entry-bg);border-top:1px solid var(--entry-line);padding:12px 0;justify-content:end;flex-wrap:wrap;margin:18px 0 -12px}
+.spend-dialog footer.resolving{position:static}
+.spend-dialog footer span{flex:1;min-width:min(100%,180px);overflow-wrap:anywhere;color:var(--entry-muted);font-size:13px}
+.spend-conflict{overflow:auto;padding:14px;background:var(--slate-2);border-radius:12px}
+.spend-conflict h3{margin-top:0}
+.spend-conflict table{border-collapse:collapse;width:100%}
+.spend-conflict td,.spend-conflict th{padding:8px;text-align:left;overflow-wrap:anywhere;border-bottom:1px solid var(--entry-line)}
+.spend-conflict button{margin:5px 8px 0 0}
 .spend-dialog .spend-save{background:var(--indigo-9);color:white;border-color:transparent}
 .spend-dialog .spend-save:hover:not(:disabled){background:var(--indigo-10)}
 .spend-dialog button:disabled{opacity:.5;cursor:wait}
@@ -177,11 +248,18 @@ onMounted(() => { dialog.value.showModal(); void load() })
 .spend-account-history li button{padding:5px 10px;flex-shrink:0}
 @media(max-width:850px){
  .spend-dialog{width:calc(100vw - 24px);padding:15px}
+ .spend-dialog footer{bottom:-15px}
  .spend-account-row{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
  .spend-account-row>label:first-child,.spend-account-reference{grid-column:1/-1}
  .spend-drama-row{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:520px){
+ .spend-conflict thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+ .spend-conflict table,.spend-conflict tbody,.spend-conflict tr,.spend-conflict th{display:block}
+ .spend-conflict td{display:flex;justify-content:space-between;gap:8px}
+ .spend-conflict td::before{content:attr(data-label);flex-shrink:0;color:var(--entry-muted)}
+ .spend-dialog footer{gap:8px}
+ .spend-dialog footer span{flex:0 0 100%}
  .spend-account-row,.spend-reconcile{grid-template-columns:minmax(0,1fr)}
  .spend-reconcile article{display:flex;align-items:center;justify-content:space-between;gap:8px}
  .spend-dialog input{font-size:16px}

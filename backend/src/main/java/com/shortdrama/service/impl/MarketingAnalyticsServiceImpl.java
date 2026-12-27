@@ -151,25 +151,36 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
                 || f.exactResource!=null || f.drama!=null || !f.account.isEmpty()) return null;
         return rollups.history(f.from,f.to,f.currency,f.owner,!f.operatorView);
     }
+    // Month, period and trend must not infer a zero spend from a missing ledger.
+    static String recordedSpend(String owner,String date,String currency) {
+        return "EXISTS(SELECT 1 FROM nova_marketing_spend ledger WHERE ledger.operator_id="+owner+
+            " AND ledger.spend_day="+date+" AND ledger.currency="+currency+" AND ledger.dimension='ACCOUNT')";
+    }
+
     private Map<String,Object> overview(Filter f, History history){
         LocalDate today=AdminTime.today(),first=today.withDayOfMonth(1);
         // This card only needs amounts. Do not rebuild all cohort, lifetime and
         // 365-day rows for the month on every report query.
-        List<Object> spendArgs=new ArrayList<>(Arrays.asList(first,today,f.currency));
+        List<Object> spendArgs=new ArrayList<>(Arrays.asList(first,today,today,f.currency));
         if(f.owner!=null)spendArgs.add(f.owner);
         Map<String,Object> spend=jdbc.queryForMap("SELECT COALESCE(SUM(amount_minor),0) totalSpendMinor,"+
-            "COALESCE(SUM(CASE WHEN spend_day BETWEEN ? AND ? THEN amount_minor ELSE 0 END),0) monthSpendMinor "+
+            "COALESCE(SUM(CASE WHEN spend_day BETWEEN ? AND ? THEN amount_minor ELSE 0 END),0) monthSpendMinor,"+
+            "COALESCE(SUM(CASE WHEN spend_day=? THEN amount_minor ELSE 0 END),0) pendingSpendMinor "+
             "FROM nova_marketing_spend WHERE dimension='ACCOUNT' AND currency=?"+(f.owner==null?"":" AND operator_id=?"),spendArgs.toArray());
-        List<Object> args=new ArrayList<>(Arrays.asList(AdminTime.utcStart(first),AdminTime.utcStart(first.plusMonths(1)),f.currency));
+        List<Object> args=new ArrayList<>(Arrays.asList(AdminTime.utcStart(first),AdminTime.utcStart(first.plusMonths(1)),AdminTime.utcStart(first),AdminTime.utcStart(today),f.currency));
         String owner=f.owner==null?"":" AND "+ORDER_OWNER+"=?";if(f.owner!=null)args.add(f.owner);
         if(history!=null){owner+=" AND o.paid_at>=?";args.add(AdminTime.utcStart(history.cutoff));}
         // 主动购买的首款及再次主动充值均计入；自动续订和未实际到账的订单不计入。
-        Map<String,Object> recovery=jdbc.queryForMap("SELECT COALESCE(SUM(o.price_minor),0) totalRecoveryMinor,COALESCE(SUM(CASE WHEN o.paid_at>=? AND o.paid_at<? THEN o.price_minor ELSE 0 END),0) monthRecoveryMinor FROM nova_payment_order o"+ORDER_LINKS+" WHERE "+REAL+" AND o.currency=? AND "+SubmittedCardPayment.activePurchase("o")+" AND o.paid_at<=UTC_TIMESTAMP(3)"+owner,args.toArray());
-        // Both monthly cards count the same active purchases through now, by payment day.
+        Map<String,Object> recovery=jdbc.queryForMap("SELECT COALESCE(SUM(o.price_minor),0) totalRecoveryMinor,COALESCE(SUM(CASE WHEN o.paid_at>=? AND o.paid_at<? THEN o.price_minor ELSE 0 END),0) monthRecoveryMinor,"+
+            "COALESCE(SUM(CASE WHEN o.paid_at>=? AND o.paid_at<? AND "+recordedSpend(ORDER_OWNER,AdminTime.sqlDay("o.paid_at"),"o.currency")+
+            " THEN o.price_minor ELSE 0 END),0) checkedMinor FROM nova_payment_order o"+ORDER_LINKS+" WHERE "+REAL+" AND o.currency=? AND "+SubmittedCardPayment.activePurchase("o")+" AND o.paid_at<=UTC_TIMESTAMP(3)"+owner,args.toArray());
+        long checked=number(recovery.get("checkedMinor"))+(history==null?0:history.monthChecked);
         long monthRevenue=number(recovery.get("monthRecoveryMinor"))+(history==null?0:history.monthActive),monthSpend=number(spend.get("monthSpendMinor"));
         return map("totalSpendMinor",number(spend.get("totalSpendMinor")),"monthSpendMinor",monthSpend,
             "totalRecoveryMinor",number(recovery.get("totalRecoveryMinor"))+(history==null?0:history.allActive),"monthRecoveryMinor",monthRevenue,
-            "monthFirstRevenueMinor",monthRevenue,"monthRoi",ratio(monthRevenue,monthSpend));
+            "monthFirstRevenueMinor",monthRevenue,"monthCheckedRevenueMinor",checked,
+            "monthCheckedSpendMinor",monthSpend-number(spend.get("pendingSpendMinor")),
+            "monthRoi",ratio(checked,monthSpend-number(spend.get("pendingSpendMinor"))));
     }
     @Override @Transactional public Map<String,Object> saveSpend(Map<String,Object> v,Long scope){
         long owner=scope==null?positive(str(v.get("operatorId"))):scope;
@@ -294,11 +305,58 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
             r.put("cumulativeSpendMinor",cumulative.getOrDefault(key(r.get("operatorId"),"",id),0L));
             long old=previous.getOrDefault(key(r.get("operatorId"),LocalDate.parse(str(r.get("day"))).minusDays(1),id),0L);r.put("previousSpendMinor",old);
             r.put("spendChange",old==0?null:BigDecimal.valueOf(number(r.get("spendMinor"))-old).divide(BigDecimal.valueOf(old),4,RoundingMode.HALF_UP));
-            r.putIfAbsent("spendRecorded",false);r.put("future",LocalDate.parse(str(r.get("day"))).isAfter(AdminTime.today()));decorate(r,rules,admin,f.dramaView());
+            r.putIfAbsent("spendRecorded",false);
+            String state=spendState(r,AdminTime.today().toString());
+            r.put("future","FUTURE".equals(state));
+            r.put("spendState",state);
+            if(!Boolean.TRUE.equals(r.get("spendRecorded")))r.put("spendChange",null);
+            decorate(r,rules,admin,f.dramaView());
         }
         List<Map<String,Object>> result=new ArrayList<>(rows.values());AdminTime.utcRows(result,"spendUpdatedAt");return result;
     }
     private Object ratio(long numerator,long spend){return spend==0?null:BigDecimal.valueOf(numerator).divide(BigDecimal.valueOf(spend),4,RoundingMode.HALF_UP);}
+    private static String spendState(Map<String,Object> row,String today) {
+        int delta=str(row.get("day")).compareTo(today);
+        if(delta>0)return "FUTURE";
+        if(delta==0)return "TODAY";
+        if(Boolean.TRUE.equals(row.get("spendRecorded")))return number(row.get("spendMinor"))==0?"ZERO":"CHECKED";
+        return number(row.get("customers"))>0||number(row.get("firstRevenueMinor"))>0?"MISSING":"NO_ACTIVITY";
+    }
+
+    // Match receipts to an ended, recorded spend batch BEFORE reducing by
+    // date or resource, so another operator's spend cannot cover a missing one.
+    private static final class RoiBasis {
+        long spend,revenue,lifetime,todayRevenue,missingRevenue;
+        int missing,checked;
+        final Set<String> days=new HashSet<>();
+        final String today=AdminTime.today().toString();
+        void add(Map<String,Object> row) {
+            long active=number(row.get("firstRevenueMinor"));
+            switch(spendState(row,today)) {
+                case "CHECKED": case "ZERO":
+                    checked++;
+                    days.add(str(row.get("day")));
+                    spend+=number(row.get("spendMinor"));
+                    revenue+=active;
+                    lifetime+=number(row.get("lifetimeRevenueMinor"));
+                    break;
+                case "MISSING": missing++;missingRevenue+=active;break;
+                case "TODAY": todayRevenue+=active;break;
+                default: break;
+            }
+        }
+        void put(Map<String,Object> row,boolean admin) {
+            row.put("checkedDays",days.size());
+            row.put("checkedBatches",checked);
+            row.put("checkedSpendMinor",spend);
+            row.put("checkedRevenueMinor",revenue);
+            row.put("todayRevenueMinor",todayRevenue);
+            row.put("missingRevenueMinor",missingRevenue);
+            row.put("missingSpendBatches",missing);
+            if(admin)row.put("checkedLifetimeMinor",lifetime);
+        }
+    }
+
     private void decorate(Map<String,Object> r,Map<String,Object> rules,boolean admin,boolean dramaView){
         if(dramaView){
             r.put("firstRoi",null);
@@ -307,12 +365,28 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
             r.put("alerts",Collections.emptyList());
             return;
         }
-        long spend=number(r.get("spendMinor"));Object roi=ratio(number(r.get("firstRevenueMinor")),spend);r.put("firstRoi",roi);
-        if(admin){r.putIfAbsent("lifetimeRevenueMinor",0L);r.putIfAbsent("retainedCustomers",0L);r.put("totalRoi",ratio(number(r.get("lifetimeRevenueMinor")),spend));}
+        String state=str(r.get("spendState"));
+        boolean pending=!state.isEmpty() && !"CHECKED".equals(state) && !"ZERO".equals(state);
+        long spend=number(r.getOrDefault("checkedSpendMinor",r.get("spendMinor")));
+        Object roi=pending?null:ratio(number(r.getOrDefault("checkedRevenueMinor",r.get("firstRevenueMinor"))),spend);
+        r.put("firstRoi",roi);
+        if(admin){
+            r.putIfAbsent("lifetimeRevenueMinor",0L);
+            r.putIfAbsent("retainedCustomers",0L);
+            r.put("totalRoi",pending?null:ratio(number(r.getOrDefault("checkedLifetimeMinor",r.get("lifetimeRevenueMinor"))),spend));
+        }
         BigDecimal threshold=new BigDecimal(str(rules.get("profitRoi"))),band=new BigDecimal(str(rules.get("watchBand")));
         r.put("health",roi==null?"NO_SPEND":((BigDecimal)roi).compareTo(threshold)>0?"PROFIT":((BigDecimal)roi).compareTo(threshold.subtract(band))>=0?"WATCH":"LOSS");
+        if(pending)r.put("health",state);
+        if(number(r.get("missingSpendBatches"))>0)r.put("health","MISSING");
+        if(roi==null && number(r.get("checkedBatches"))>0 && number(r.get("missingSpendBatches"))==0)r.put("health","ZERO");
+        if("ZERO".equals(state))r.put("health","ZERO");
+        if(roi==null && number(r.get("checkedBatches"))==0 && number(r.get("missingSpendBatches"))==0 && number(r.get("todayRevenueMinor"))>0)r.put("health","TODAY");
         List<String> alerts=new ArrayList<>();
-        if(spend==0&&number(r.get("return365Minor"))>=number(rules.get("zeroRevenueMinor")))alerts.add("零消耗但有大额回款");
+        if(spend==0&&number(r.get("return365Minor"))>=number(rules.get("zeroRevenueMinor"))){
+            if("ZERO".equals(r.get("health")))alerts.add("零消耗但有大额回款");
+            if("MISSING".equals(r.get("health")))alerts.add("消耗未录但有大额回款");
+        }
         if(spend>=number(rules.get("highSpendMinor"))&&roi!=null&&((BigDecimal)roi).compareTo(new BigDecimal(str(rules.get("lowRoi"))))<0)alerts.add("高消耗、当日充值 ROI 异常偏低");r.put("alerts",alerts);
     }
     private Map<String,Object> sum(List<Map<String,Object>> rows,boolean admin){Map<String,Object> result=map("spendMinor",0L,"customers",0L,"firstRevenueMinor",0L,"sameDayRevenueMinor",0L,"return365Minor",0L);if(admin){result.put("lifetimeRevenueMinor",0L);result.put("retainedCustomers",0L);}for(Map<String,Object> r:rows)for(String field:new ArrayList<>(result.keySet()))result.put(field,number(result.get(field))+number(r.get(field)));return result;}
@@ -334,7 +408,17 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         Map<String,Object> rules=settings();
         History history=history(f,q);
         List<Map<String,Object>> rows=rows(f,admin,rules,history);
-        Map<String,Object> summary=sum(rows,admin);decorate(summary,rules,admin,f.dramaView());
+        Map<String,Object> summary=sum(rows,admin);
+        RoiBasis basis=new RoiBasis();
+        Map<String,RoiBasis> dateBasis=new HashMap<>();
+        if(!f.dramaView()){
+            for(Map<String,Object> r:rows){
+                basis.add(r);
+                dateBasis.computeIfAbsent(str(r.get("day")),day->new RoiBasis()).add(r);
+            }
+            basis.put(summary,admin);
+        }
+        decorate(summary,rules,admin,f.dramaView());
         // 所选日期的实际到账（含历史批次），与批次首充及生命周期指标区分。
         List<Object> args=new ArrayList<>();String w=f.where("attribution","cohort_day",false,args);args.add(f.currency);
         args.add(AdminTime.utcStart(history==null?f.from:history.liveFrom(f.from)));
@@ -345,8 +429,17 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         summary.put("periodRevenueMinor",recent+(history==null?0:history.period));
         args.clear();w=f.where("s","spend_day",false,args);args.add(f.to);args.add(f.ledger());args.add(f.currency);
         summary.put("cumulativeSpendMinor",jdbc.queryForObject("SELECT COALESCE(SUM(s.amount_minor),0) FROM nova_marketing_spend s"+w+" AND s.spend_day<=? AND s.dimension=? AND s.currency=?",Long.class,args.toArray()));
-        Map<String,Map<String,Object>> days=new TreeMap<>();for(LocalDate d=f.from;!d.isAfter(f.to);d=d.plusDays(1))days.put(d.toString(),map("day",d.toString(),"spendMinor",0L,"firstRevenueMinor",0L));
-        for(Map<String,Object> r:rows){Map<String,Object> d=days.get(str(r.get("day")));d.put("spendMinor",number(d.get("spendMinor"))+number(r.get("spendMinor")));d.put("firstRevenueMinor",number(d.get("firstRevenueMinor"))+number(r.get("firstRevenueMinor")));}for(Map<String,Object> d:days.values())d.put("firstRoi",f.dramaView()?null:ratio(number(d.get("firstRevenueMinor")),number(d.get("spendMinor"))));
+        Map<String,Map<String,Object>> days=new TreeMap<>();for(LocalDate d=f.from;!d.isAfter(f.to);d=d.plusDays(1))days.put(d.toString(),map("day",d.toString(),"spendRecorded",false,"spendMinor",0L,"firstRevenueMinor",0L));
+        for(Map<String,Object> r:rows){
+            Map<String,Object> d=days.get(str(r.get("day")));
+            if(Boolean.TRUE.equals(r.get("spendRecorded")))d.put("spendRecorded",true);
+            d.put("spendMinor",number(d.get("spendMinor"))+number(r.get("spendMinor")));
+            d.put("firstRevenueMinor",number(d.get("firstRevenueMinor"))+number(r.get("firstRevenueMinor")));
+        }
+        for(Map<String,Object> d:days.values()){
+            RoiBasis checked=dateBasis.get(str(d.get("day")));
+            d.put("firstRoi",checked==null?null:ratio(checked.revenue,checked.spend));
+        }
         String sort=q.getOrDefault("sort","day");Comparator<Map<String,Object>> comparator;
         if("firstRoi".equals(sort))comparator=Comparator.comparingDouble(r->r.get("firstRoi")==null?-1:((Number)r.get("firstRoi")).doubleValue());
         else if("spend".equals(sort))comparator=Comparator.comparingLong(r->number(r.get("spendMinor")));
@@ -358,7 +451,10 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         if(history!=null)metadata.put("historyAsOf",history.built.toString());
         if ("1".equals(q.get("dashboard"))) {
             metadata.put("thresholds",rules);
-            if (!f.dramaView()) metadata.put("roiDaily",dashboardRoi(f,rows,history));
+            if (!f.dramaView()){
+                List<Map<String,Object>> dates=dailyRoiRows(rows);
+                metadata.put("roiDaily",roiView(f,history,dates,1,Math.max(1,dates.size())));
+            }
         }
         return pages.remember(revision,key,rows,metadata,f.page,f.size);
     }
@@ -377,67 +473,91 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
     private Object[] append(List<Object> list,Object... values){list.addAll(Arrays.asList(values));return list.toArray();}
 
     private static final int[] ROI_DAYS={0};
-    private static final String ROI_NOTE="当日 ROI = 按订单投流链接归属的实际到账充值 / 当日广告账户消耗。含新老用户主动充值，排除自动续订、模拟及沙盒订单。日期按 UTC−7。合计只纳入已结束日期。";
+    private static final String ROI_NOTE="ROI 仅计算已结束且已录入消耗的批次，按投手和所选维度匹配。主动充值按 UTC−7 到账日统计，排除自动续订、模拟及沙盒订单。已确认零消耗保留到账，单笔不计算比率。";
     private Map<String,Object> roiDate(Map<String,Map<String,Object>> dates,String date){
         Map<String,Object> r=dates.get(date);if(r==null){r=map("day",date,"spendMinor",0L,"spendRecorded",false,"customers",0L);for(int n:ROI_DAYS)r.put("revenue"+n,0L);dates.put(date,r);}return r;
     }
-    /** Two set-based queries; account and drama ledgers stay independent, including under operator scope. */
+    // Standalone export and summary reuse the dashboard reduction without
+    // querying lifetime/365-day receipts. Keep each spend owner until matched.
     private List<Map<String,Object>> roiDates(Filter f,History history){
-        Map<String,Map<String,Object>> dates=new TreeMap<>(Collections.reverseOrder());List<Object> args=new ArrayList<>();
-        // 日期汇总不按资源分行。无单剧限制时，即便旧页面传 DRAMA，也只取账户账本。
+        Map<String,Map<String,Object>> batches=new LinkedHashMap<>();
+        List<Object> args=new ArrayList<>();
         boolean singleDrama=f.drama!=null || ("DRAMA".equals(f.dimension) && f.exactResource!=null);
-        String where=f.where("s","spend_day",true,args)+" AND s.dimension='ACCOUNT' AND s.currency=?";args.add(f.currency);
-        if(!singleDrama)for(Map<String,Object> r:jdbc.queryForList("SELECT s.spend_day,SUM(s.amount_minor) spend FROM nova_marketing_spend s"+where+" GROUP BY s.spend_day",args.toArray())){Map<String,Object> row=roiDate(dates,str(r.get("spend_day")));row.put("spendMinor",number(r.get("spend")));row.put("spendRecorded",true);}
-        args.clear();where=f.where("c","cohort_day",true,args);
-        for(Map<String,Object> fact:jdbc.queryForList("SELECT c.cohort_day,COUNT(*) customers FROM "+CUSTOMERS+where+" GROUP BY c.cohort_day",args.toArray())){
-            roiDate(dates,str(fact.get("cohort_day"))).put("customers",number(fact.get("customers")));
+        String where=f.where("s","spend_day",true,args)+" AND s.dimension='ACCOUNT' AND s.currency=?";
+        args.add(f.currency);
+        String resource=f.dramaView()?"CAST(s.operator_id AS CHAR)":f.resource("s");
+        if(!singleDrama)for(Map<String,Object> r:jdbc.queryForList("SELECT s.operator_id,s.spend_day,"+resource+
+                " resource,SUM(s.amount_minor) spend FROM nova_marketing_spend s"+where+
+                " GROUP BY s.operator_id,s.spend_day,resource",args.toArray())){
+            Map<String,Object> b=row(batches,r.get("operator_id"),r.get("spend_day"),r.get("resource"));
+            b.put("spendMinor",number(r.get("spend")));
+            b.put("spendRecorded",true);
         }
-        for(Map<String,Object> fact:dailyRecharges(f,history)){
-            Map<String,Object> r=roiDate(dates,str(fact.get("day")));
-            r.put("revenue0",number(r.get("revenue0"))+number(fact.get("revenueMinor")));
+        args.clear();
+        where=f.where("c","cohort_day",true,args);
+        resource=f.dramaView()?"CAST(c.operator_id AS CHAR)":f.resource("c");
+        for(Map<String,Object> r:jdbc.queryForList("SELECT c.operator_id,c.cohort_day,"+resource+
+                " resource,COUNT(*) customers FROM "+CUSTOMERS+where+" GROUP BY c.operator_id,c.cohort_day,resource",args.toArray())){
+            row(batches,r.get("operator_id"),r.get("cohort_day"),r.get("resource")).put("customers",number(r.get("customers")));
         }
-        return finishRoiDates(dates);
+        for(Map<String,Object> r:dailyRecharges(f,history)){
+            Map<String,Object> b=row(batches,r.get("operator_id"),r.get("day"),r.get(f.dramaView()?"operator_id":"resource"));
+            b.put("firstRevenueMinor",number(b.get("firstRevenueMinor"))+number(r.get("revenueMinor")));
+        }
+        return dailyRoiRows(batches.values());
     }
 
-    /** One snapshot for both tables. CUSTOMERS assigns a subject to a single cohort
-     * and resource. Retention and cross-day distinct customers are never summed here.
-     * A late receipt on its own must not introduce a day absent from the ROI ledger. */
-    private Map<String,Object> dashboardRoi(Filter f,List<Map<String,Object>> batches,History history) {
-        Map<String,Map<String,Object>> byDate=new TreeMap<>(Collections.reverseOrder());
+    private List<Map<String,Object>> dailyRoiRows(Collection<Map<String,Object>> batches){
+        Map<String,Map<String,Object>> dates=new TreeMap<>(Collections.reverseOrder());
+        Map<String,RoiBasis> bases=new HashMap<>();
         for(Map<String,Object> batch:batches) {
             boolean recorded=Boolean.TRUE.equals(batch.get("spendRecorded"));
-            long customers=number(batch.get("customers"));
-            long active=number(batch.get("firstRevenueMinor"));
-            if (!recorded && customers==0 && active==0) continue;
-            Map<String,Object> row=roiDate(byDate,str(batch.get("day")));
-            if (recorded) {
+            long customers=number(batch.get("customers")),active=number(batch.get("firstRevenueMinor"));
+            if(!recorded && customers==0 && active==0)continue;
+            String date=str(batch.get("day"));
+            Map<String,Object> row=roiDate(dates,date);
+            bases.computeIfAbsent(date,k->new RoiBasis()).add(batch);
+            if(recorded){
                 row.put("spendRecorded",true);
                 row.put("spendMinor",number(row.get("spendMinor"))+number(batch.get("spendMinor")));
             }
             row.put("customers",number(row.get("customers"))+customers);
             row.put("revenue0",number(row.get("revenue0"))+active);
         }
-        List<Map<String,Object>> dates=finishRoiDates(byDate);
-        return roiView(f,history,dates,1,Math.max(1,dates.size()));
-    }
-
-    private List<Map<String,Object>> finishRoiDates(Map<String,Map<String,Object>> dates) {
-        LocalDate today=AdminTime.today();
-        for(Map<String,Object> r:dates.values()){
-            List<Map<String,Object>> windows=new ArrayList<>();long spend=number(r.get("spendMinor"));LocalDate date=LocalDate.parse(str(r.get("day")));
-            for(int n:ROI_DAYS){long revenue=number(r.remove("revenue"+n));windows.add(map("dayIndex",n,"revenueMinor",revenue,"roi",ratio(revenue,spend),"mature",date.plusDays(n).isBefore(today)));}
-            r.put("windows",windows);
-        }
+        dates.forEach((date,row)->{
+            RoiBasis basis=bases.get(date);
+            boolean ended=date.compareTo(basis.today)<0;
+            String state=!ended?"TODAY":basis.missing>0?(basis.checked>0?"PARTIAL":"MISSING"):basis.spend==0?"ZERO":"CHECKED";
+            row.put("spendState",state);
+            row.put("windows",Collections.singletonList(map("dayIndex",0,"revenueMinor",number(row.remove("revenue0")),
+                "checkedRevenueMinor",basis.revenue,"spendMinor",basis.spend,"roi",ratio(basis.revenue,basis.spend),"mature",ended)));
+        });
         return new ArrayList<>(dates.values());
     }
     @SuppressWarnings("unchecked") private List<Map<String,Object>> roiWindows(Map<String,Object> row){return (List<Map<String,Object>>)row.get("windows");}
     private Map<String,Object> roiTotals(List<Map<String,Object>> rows){
-        long spend=0,customers=0;for(Map<String,Object> r:rows){spend+=number(r.get("spendMinor"));customers+=number(r.get("customers"));}
-        List<Map<String,Object>> windows=new ArrayList<>();
-        for(int i=0;i<ROI_DAYS.length;i++){long eligibleSpend=0,revenue=0;int mature=0;for(Map<String,Object> r:rows){Map<String,Object> w=roiWindows(r).get(i);if(Boolean.TRUE.equals(w.get("mature"))){eligibleSpend+=number(r.get("spendMinor"));revenue+=number(w.get("revenueMinor"));mature++;}}
-            windows.add(map("dayIndex",ROI_DAYS[i],"spendMinor",eligibleSpend,"revenueMinor",revenue,"roi",ratio(revenue,eligibleSpend),"matureBatches",mature,"pendingBatches",rows.size()-mature));
+        long spend=0,customers=0,checkedSpend=0,checkedRevenue=0,endedRevenue=0,todayRevenue=0;
+        int checked=0,missing=0,today=0;
+        for(Map<String,Object> r:rows){
+            spend+=number(r.get("spendMinor"));
+            customers+=number(r.get("customers"));
+            Map<String,Object> w=roiWindows(r).get(0);
+            if(!Boolean.TRUE.equals(w.get("mature"))){
+                todayRevenue+=number(w.get("revenueMinor"));
+                today++;
+                continue;
+            }
+            endedRevenue+=number(w.get("revenueMinor"));
+            if("MISSING".equals(r.get("spendState"))||"PARTIAL".equals(r.get("spendState")))missing++;
+            if(!Boolean.TRUE.equals(r.get("spendRecorded")))continue;
+            checked++;
+            checkedSpend+=number(w.get("spendMinor"));
+            checkedRevenue+=number(w.get("checkedRevenueMinor"));
         }
-        return map("spendMinor",spend,"customers",customers,"windows",windows);
+        Map<String,Object> total=map("dayIndex",0,"spendMinor",checkedSpend,"revenueMinor",endedRevenue,
+            "checkedRevenueMinor",checkedRevenue,"todayRevenueMinor",todayRevenue,"missingRevenueMinor",endedRevenue-checkedRevenue,
+            "roi",ratio(checkedRevenue,checkedSpend),"matureBatches",checked,"pendingBatches",today,"missingDays",missing);
+        return map("spendMinor",spend,"customers",customers,"windows",Collections.singletonList(total));
     }
     @Override @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ) public Map<String,Object> roiSummary(Map<String,String> q,Long scope){
         Filter f=new Filter(q,scope);
@@ -452,15 +572,29 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
     }
     @Override @Transactional(readOnly=true) public String exportRoiSummary(Map<String,String> q,Long scope){
         Filter f=new Filter(q,scope);List<Map<String,Object>> rows=roiDates(f,null);StringBuilder csv=new StringBuilder("\uFEFF");
-        List<String> headers=new ArrayList<>(Arrays.asList("日期 UTC−7","消耗","新增客户"));for(int n:ROI_DAYS){String label=n==0?"ROI":"ROI"+n;headers.addAll(Arrays.asList(label+" 回报率",label+" 累计回款",label+" 统计状态",label+" 计算消耗"));}line(csv,headers);
-        for(Map<String,Object> r:rows)roiCsvLine(csv,r,false);Map<String,Object> total=roiTotals(rows);total.put("day","合计（各列已满周期）");roiCsvLine(csv,total,true);
+        List<String> headers=new ArrayList<>(Arrays.asList("日期 UTC−7","消耗","新增客户"));for(int n:ROI_DAYS){String label=n==0?"ROI":"ROI"+n;headers.addAll(Arrays.asList(label+" 回报率",label+" 全部到账",label+" 统计状态",label+" 计算消耗",label+" 已核对到账"));}line(csv,headers);
+        for(Map<String,Object> r:rows)roiCsvLine(csv,r,false);Map<String,Object> total=roiTotals(rows);total.put("day","合计（ROI 只计已核对批次）");roiCsvLine(csv,total,true);
         line(csv,Arrays.asList("币种",f.currency,"金额单位：元（对应币种）","时区 UTC−7"));line(csv,Collections.singletonList(ROI_NOTE));return csv.toString();
     }
     private String major(Object value){return BigDecimal.valueOf(number(value),2).toPlainString();}
     private void roiCsvLine(StringBuilder csv,Map<String,Object> r,boolean summary){
-        List<String> cells=new ArrayList<>(Arrays.asList(str(r.get("day")),major(r.get("spendMinor")),str(r.get("customers"))));
-        for(Map<String,Object> w:roiWindows(r)){Object ratio=w.get("roi");String state=summary?"已满周期 "+w.get("matureBatches")+" / 统计中 "+w.get("pendingBatches"):Boolean.TRUE.equals(w.get("mature"))?"已满周期":"统计中";
-            cells.addAll(Arrays.asList(ratio==null?"—":((BigDecimal)ratio).movePointRight(2).setScale(2,RoundingMode.HALF_UP)+"%",major(w.get("revenueMinor")),state,major(summary?w.get("spendMinor"):r.get("spendMinor"))));}
+        String amount=Boolean.FALSE.equals(r.get("spendRecorded"))?"—":major(r.get("spendMinor"));
+        List<String> cells=new ArrayList<>(Arrays.asList(str(r.get("day")),amount,str(r.get("customers"))));
+        for(Map<String,Object> w:roiWindows(r)){
+            Object ratio=w.get("roi");
+            String state;
+            if(summary)state="已核对 "+w.get("matureBatches")+" 天 / 有缺项 "+w.get("missingDays")+" 天 / 统计中 "+w.get("pendingBatches")+" 天";
+            else switch(str(r.get("spendState"))){
+                case "MISSING": state="历史未录";break;
+                case "PARTIAL": state="部分未录";break;
+                case "ZERO": state="已确认零消耗";break;
+                case "TODAY": state="统计中";break;
+                default: state="已核对";
+            }
+            long receipts=number(w.get("revenueMinor"))+number(w.get("todayRevenueMinor"));
+            cells.addAll(Arrays.asList(ratio==null?"—":((BigDecimal)ratio).movePointRight(2).setScale(2,RoundingMode.HALF_UP)+"%",
+                major(receipts),state,major(w.get("spendMinor")),major(w.get("checkedRevenueMinor"))));
+        }
         line(csv,cells);
     }
     @Override @Transactional(readOnly=true) public Map<String,Object> payments(Map<String,String> q){
@@ -535,18 +669,29 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         Filter f=new Filter(q,scope);List<Map<String,Object>> rows=rows(f,scope==null,settings(),null);List<String> fields=new ArrayList<>(Arrays.asList("day","operatorName","resourceId","label","spendMinor","cumulativeSpendMinor","customers","firstRevenueMinor","firstRoi","sameDayRevenueMinor","return365Minor","health"));if(scope==null)fields.addAll(Arrays.asList("lifetimeRevenueMinor","totalRoi","retainedCustomers"));
         fields.addAll(Arrays.asList("previousSpendMinor","spendChange","spendUpdatedAt","spendRecorded"));
         if(!str(q.get("columns")).isEmpty()){List<String> selected=new ArrayList<>();for(String field:q.get("columns").split(",")){if(!fields.contains(field))throw bad("导出列无效或无权查看");if(!selected.contains(field))selected.add(field);}fields=selected;}
-        StringBuilder csv=new StringBuilder("\uFEFF");line(csv,fields);for(Map<String,Object> r:rows){List<String> cells=new ArrayList<>();for(String field:fields)cells.add(str(r.get(field)));line(csv,cells);}line(csv,Arrays.asList("币种",f.currency,"金额单位：最小货币单位（分）","时区 UTC−7"));line(csv,Collections.singletonList(NOTE));line(csv,Collections.singletonList("ROI 仅使用广告账户消耗，剧集消耗仅供对账；当日充值按实际支付日汇总并排除自动续订。"));return csv.toString();
+        StringBuilder csv=new StringBuilder("\uFEFF");line(csv,fields);for(Map<String,Object> r:rows){List<String> cells=new ArrayList<>();for(String field:fields)cells.add("spendMinor".equals(field)&&!Boolean.TRUE.equals(r.get("spendRecorded"))?"":str(r.get(field)));line(csv,cells);}line(csv,Arrays.asList("币种",f.currency,"金额单位：最小货币单位（分）","时区 UTC−7"));line(csv,Collections.singletonList(NOTE));line(csv,Collections.singletonList("ROI 仅使用已结束且已录消耗的账户批次，剧集消耗仅供对账。充值按实际支付日汇总并排除自动续订。"));return csv.toString();
     }
 
     private Map<String,Object> freshness(List<Map<String,Object>> rows){
         int missing=0;String last="";
-        for(Map<String,Object> r:rows){if(!Boolean.TRUE.equals(r.get("spendRecorded"))&&!Boolean.TRUE.equals(r.get("future")))missing++;String at=str(r.get("spendUpdatedAt"));if(at.compareTo(last)>0)last=at;}
-        return map("missingSpendBatches",missing,"lastSpendUpdatedAt",last.isEmpty()?null:last,"basis","已存在客户或消耗的批次；不推断未建批次是否漏录");
+        for(Map<String,Object> r:rows){if("MISSING".equals(r.get("spendState")))missing++;String at=str(r.get("spendUpdatedAt"));if(at.compareTo(last)>0)last=at;}
+        return map("missingSpendBatches",missing,"lastSpendUpdatedAt",last.isEmpty()?null:last,"basis","仅提示已结束且有客户或主动充值的未录批次");
     }
     private List<Map<String,Object>> comparison(List<Map<String,Object>> rows,boolean dramaView,Map<String,Object> rules){
         Map<String,Map<String,Object>> resources=new LinkedHashMap<>();
-        for(Map<String,Object> r:rows){String id=key(r.get("operatorId"),"",r.get("resourceId"));Map<String,Object> item=resources.get(id);if(item==null){item=map("operatorId",r.get("operatorId"),"resourceId",r.get("resourceId"),"operatorName",r.get("operatorName"),"label",r.get("label"),"spendMinor",0L,"firstRevenueMinor",0L,"return365Minor",0L);resources.put(id,item);}for(String field:Arrays.asList("spendMinor","firstRevenueMinor","return365Minor"))item.put(field,number(item.get(field))+number(r.get(field)));}
-        for(Map<String,Object> r:resources.values())decorate(r,rules,false,dramaView);
+        Map<String,RoiBasis> bases=new HashMap<>();
+        for(Map<String,Object> r:rows){
+            String id=key(r.get("operatorId"),"",r.get("resourceId"));
+            Map<String,Object> item=resources.computeIfAbsent(id,k->map("operatorId",r.get("operatorId"),"resourceId",r.get("resourceId"),
+                "operatorName",r.get("operatorName"),"label",r.get("label")));
+            for(String field:Arrays.asList("spendMinor","firstRevenueMinor","return365Minor"))
+                item.put(field,number(item.get(field))+number(r.get(field)));
+            bases.computeIfAbsent(id,k->new RoiBasis()).add(r);
+        }
+        resources.forEach((id,r)->{
+            if(!dramaView)bases.get(id).put(r,false);
+            decorate(r,rules,false,dramaView);
+        });
         return new ArrayList<>(resources.values());
     }
     /** Count formal registrations separately from guest checkout activations. */

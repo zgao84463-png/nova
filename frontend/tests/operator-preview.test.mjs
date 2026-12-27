@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
-import { createSSRApp } from 'vue'
+import { createSSRApp, effectScope } from 'vue'
+import { useReportPage } from '../src/report-page.js'
 import { renderToString } from '@vue/server-renderer'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
@@ -97,13 +98,13 @@ try {
   test('fixed initial-only and owner filters survive every request override', () => {
     const fixedFilters = { operatorId: '12', initialPaymentsOnly: 'true' }
     const context = vm.createContext({
-      defineProps: () => ({ fixedFilters }), useDramaTitle: () => () => '',
+      useReportPage, defineProps: () => ({ fixedFilters }), useDramaTitle: () => () => '',
       useOperatorPermission: () => () => true, adminDay: () => '2026-11-16',
       adminDate: () => '', ref: value => ({ value }), reactive: x => x,
       computed: get => ({ get value() { return get() } }), inject: (_, fallback) => fallback,
       onMounted: () => {}, URLSearchParams
     })
-    vm.runInContext(setup + '\nglobalThis.requestParams=params;', context)
+    effectScope().run(() => vm.runInContext(setup + '\nglobalThis.requestParams=params;', context))
     for (const extra of [{}, { type: 'orders' }, { dimension: 'drama' }, { initialPaymentsOnly: 'false', operatorId: '99' }]) {
       const params = context.requestParams(extra)
       assert.equal(params.get('initialPaymentsOnly'), 'true')

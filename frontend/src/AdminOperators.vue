@@ -8,73 +8,184 @@ import AdminPagination from './AdminPagination.vue'
 import AdminTrafficAnalytics from './AdminTrafficAnalytics.vue'
 import SearchableSelect from './SearchableSelect.vue'
 import OperatorPermissionEditor from './OperatorPermissionEditor.vue'
-const permissionOperator=ref(null), linksFor=ref(null)
-const props=defineProps({api:Function,dramas:Array})
-const rows=ref({items:[],total:0,page:1,size:20}),links=ref({items:[],total:0,page:1,size:20}),accounts=ref([])
-const q=ref(''),status=ref(''),linkQ=ref(''),owner=ref(''),tab=ref('accounts'),selected=ref(null),form=ref(null),busy=ref(false),error=ref(''),message=ref('')
-let applied={q:'',enabled:''},appliedLinks={q:'',operatorId:''}
-const request=(method,body)=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
-async function run(work){if(busy.value)return;busy.value=true;error.value='';message.value='';try{await work()}catch(e){error.value=e.message}finally{busy.value=false}}
-async function load(page=1,size=rows.value.size){rows.value=await props.api('/api/admin/operators?'+new URLSearchParams({...applied,page,size}))}
-async function loadAccounts(){accounts.value=(await props.api('/api/admin/traffic/options')).operators||[]}
-async function loadLinks(page=1,size=links.value.size){links.value=await props.api('/api/admin/operators/links?'+new URLSearchParams({...appliedLinks,page,size}))}
-function edit(row){error.value='';message.value='';form.value=row?{...row,password:''}:{username:'',name:'',password:'',enabled:true}}
-async function save(){await run(async()=>{const f=form.value;await props.api('/api/admin/operators'+(f.id?'/'+f.id:''),request(f.id?'PUT':'POST',f));form.value=null;await Promise.all([load(f.id ? rows.value.page : 1),loadAccounts()]);message.value='投手账号已保存'})}
-async function toggle(row){await run(async()=>{await props.api('/api/admin/operators/'+row.id,request('PUT',{...row,enabled:!row.enabled,password:''}));await Promise.all([load(rows.value.page),loadAccounts()]);message.value=row.enabled?'已停用，现有会话立即失效':'已启用'})}
-function view(row){if(row)selected.value=row}
-let previousLinks
-function closeLinks(){
-  if(busy.value)return
-  linksFor.value=null
-  error.value=''
-  if(previousLinks){
-    const state=previousLinks
-    previousLinks=null
-    owner.value=state.owner
-    linkQ.value=state.query
-    appliedLinks=state.applied
-    links.value=state.result
-    if(state.changed)void run(()=>loadLinks(state.result.page))
+import OperatorPermissionFields from './OperatorPermissionFields.vue'
+import { useAdminConfirm } from './admin-confirm.js'
+import { assignmentMessage } from './operator-assignment.js'
+import { permissionSummary, readOnlyPermissions } from './operator-permissions.js'
+
+const props = defineProps({api:Function,dramas:Array,site:String})
+const confirmAction = useAdminConfirm()
+const permissionOperator = ref(null), linksFor = ref(null), permissionMenus = ref([])
+const emptyPage = () => ({items:[],total:0,page:1,size:20})
+const rows = ref(emptyPage()), links = ref(emptyPage()), accounts = ref([])
+const q = ref(''), status = ref(''), linkQ = ref(''), owner = ref(''), tab = ref('accounts')
+const selected = ref(null), form = ref(null), busy = ref(false), error = ref(''), message = ref(''), needsReload = ref(false)
+let applied = {q:'',enabled:''}, appliedLinks = {q:'',operatorId:''}, previousLinks
+const request = (method,body) => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+async function run(work) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  message.value = ''
+  try { await work() }
+  catch (e) { error.value = e.message }
+  finally { busy.value = false }
+}
+async function load(page=1,size=rows.value.size) {
+  rows.value = await props.api('/api/admin/operators?' + new URLSearchParams({...applied,page,size}))
+}
+async function loadAccounts() {
+  accounts.value = (await props.api('/api/admin/traffic/options')).operators || []
+}
+async function loadLinks(page=1,size=links.value.size) {
+  links.value = await props.api('/api/admin/operators/links?' + new URLSearchParams({...appliedLinks,page,size}))
+}
+// Never leave an earlier owner's row or counts actionable after a successful write.
+async function refresh(page=rows.value.page) {
+  const results = await Promise.allSettled([load(page), loadAccounts(), loadLinks(links.value.page)])
+  if (results[0].status === 'rejected') rows.value = {...rows.value,items:[],total:0}
+  if (results[1].status === 'rejected') accounts.value = []
+  if (results[2].status === 'rejected') links.value = {...links.value,items:[],total:0}
+  const failed = results.find(r => r.status === 'rejected')
+  needsReload.value = !!failed
+  if (failed) error.value = '名单或链接读取失败，请重新加载。' + failed.reason.message
+}
+async function edit(row) {
+  await run(async () => {
+    if (row) {
+      // Profile edits must never restore an account disabled in another tab.
+      const { id, name, username } = row
+      form.value = {id,name,username,password:''}
+      return
+    }
+    permissionMenus.value = await props.api('/api/admin/operators/permission-options')
+    if (!permissionMenus.value?.length) throw new Error('未能读取可分配权限，请重试。')
+    form.value = {username:'',name:'',password:'',enabled:false,permissions:[...readOnlyPermissions]}
+  })
+}
+async function save() {
+  if (!form.value) return
+  await run(async () => {
+    const f = form.value
+    if (!f.id) {
+      if (!permissionMenus.value.length) throw new Error('请重新读取可分配权限。')
+      const summary = permissionSummary(permissionMenus.value,f.permissions)
+      const state = f.enabled ? '创建后可登录两站' : '创建后保持停用'
+      if (!await confirmAction(`${f.name}（${f.username}）\n${state}，两站权限共用。\n\n${summary}`, f.enabled ? '确认创建并启用' : '确认创建')) return
+    }
+    await props.api('/api/admin/operators' + (f.id ? '/' + f.id : ''),request(f.id ? 'PUT' : 'POST',f))
+    form.value = null
+    message.value = f.id ? '投手账号已保存' : f.enabled ? '已创建并启用投手账号' : '投手账号已创建，当前已停用'
+    await refresh(f.id ? rows.value.page : 1)
+  })
+}
+async function toggle(row) {
+  await run(async () => {
+    const path = '/api/admin/operators/' + row.id
+    let note = '停用后，该投手在两站的现有会话立即失效。名下链接不会随账号停用。'
+    if (!row.enabled) {
+      const {menus,granted} = await props.api(path + '/permissions')
+      note = '启用后可登录两站。当前权限如下。\n\n' + permissionSummary(menus,granted)
+    }
+    if (!await confirmAction(`${row.name}（${row.username}）\n${note}`, row.enabled ? '确认停用' : '确认启用', !!row.enabled)) return
+    await props.api(path,request('PUT',{name:row.name,username:row.username,enabled:!row.enabled,password:''}))
+    message.value = row.enabled ? '已停用，现有会话立即失效' : '已启用'
+    await refresh()
+  })
+}
+function view(row) { if (row) selected.value = row }
+function closeLinks() {
+  if (busy.value) return
+  linksFor.value = null
+  error.value = ''
+  if (previousLinks) {
+    const state = previousLinks
+    previousLinks = null
+    owner.value = state.owner
+    linkQ.value = state.query
+    appliedLinks = state.applied
+    links.value = state.changed ? {...state.result,items:[],total:0} : state.result
+    if (state.changed) void run(() => refresh())
   }
 }
-function viewLinks(row){
-  if(busy.value)return
-  previousLinks={owner:owner.value,query:linkQ.value,applied:appliedLinks,result:links.value,changed:false}
-  linksFor.value=row
-  owner.value=String(row.id)
-  appliedLinks={q:'',operatorId:owner.value}
-  linkQ.value=''
-  links.value={...links.value,items:[],total:0,page:1}
-  run(()=>loadLinks())
+function viewLinks(row) {
+  if (busy.value) return
+  previousLinks = {owner:owner.value,query:linkQ.value,applied:appliedLinks,result:links.value,changed:false}
+  linksFor.value = row
+  owner.value = String(row.id)
+  appliedLinks = {q:'',operatorId:owner.value}
+  linkQ.value = ''
+  links.value = {...links.value,items:[],total:0,page:1}
+  return run(() => loadLinks())
 }
-async function assign(link,event){const id=event.target.value;await run(async()=>{await props.api('/api/admin/operators/links/'+link.id,request('PUT',{operatorId:id?Number(id):null}));if(previousLinks)previousLinks.changed=true;await loadLinks(links.value.page);message.value='链接归属已更新，历史数据按当前归属统计'})}
-async function copy(value){try{await navigator.clipboard.writeText(value);message.value='链接已复制'}catch{error.value='复制失败，请直接复制下方地址'}}
-onMounted(()=>run(async()=>{await Promise.all([load(),loadAccounts(),loadLinks()])}))
+async function assign(link,event) {
+  const ownerId = event.target.value ? Number(event.target.value) : null
+  const expectedOperatorId = link.operator_id ?? null
+  event.target.value = String(expectedOperatorId ?? '')
+  if (String(ownerId) === String(expectedOperatorId) || needsReload.value) return
+  await run(async () => {
+    const note = assignmentMessage({site:props.site,link,accounts:accounts.value,ownerId})
+    if (!await confirmAction(note,'确认改派')) return
+    try {
+      await props.api('/api/admin/operators/links/' + link.id,request('PUT',{operatorId:ownerId,expectedOperatorId}))
+      message.value = '链接归属已更新，已录消耗保持原归属。'
+    } finally {
+      // An interrupted response may still mean the server committed the transfer.
+      if (previousLinks) previousLinks.changed = true
+      await refresh()
+    }
+  })
+}
+async function copy(link) {
+  if (!link.enabled && !await confirmAction('链接已暂停，本次点击不会归因。仅在核查时复制。','仍要复制')) return
+  try { await navigator.clipboard.writeText(link.url);message.value = '链接已复制' }
+  catch { error.value = '复制失败，请直接复制下方地址' }
+}
+onMounted(() => run(() => refresh()))
 </script>
 <template>
   <div class="operators-page"><OperatorPermissionEditor v-if="permissionOperator" :api="api" :operator="permissionOperator" @close="permissionOperator=null" @saved="message='投手权限已保存，即时生效'" />
-    <section class="admin-card operator-intro"><div><h2><Users :size="18"/>投手工作台</h2><p>统一管理子账户、分配剧集推广链接，查看每位投手从访问到成交的数据。</p><small>投手与管理员共用 /admin 登录入口。子账户仅能查看自己的推广链接和数据。</small></div><button class="admin-primary" :disabled="busy" @click="edit()"><UserRoundPlus :size="16"/>新增投手</button></section>
+    <section class="admin-card operator-intro"><div><h2><Users :size="18"/>投手工作台</h2><p>统一管理子账户、分配剧集推广链接，查看每位投手从访问到成交的数据。</p><small>两站共用账号和权限。投流与 ROI 按本人归属展示，观看报表经授权可查所选站点全部观众。</small></div><button class="admin-primary" :disabled="busy" @click="edit()"><UserRoundPlus :size="16"/>新增投手</button></section>
     <nav class="operator-tabs" aria-label="投手管理"><button :class="{active:tab==='accounts'}" @click="tab='accounts'">投手账号</button><button :class="{active:tab==='links'}" @click="tab='links'">链接归属</button></nav>
     <p v-if="error && !form && !linksFor" class="admin-error" role="alert">{{ error }}</p><p v-if="message && !linksFor" class="admin-success" role="status">{{ message }}</p>
+    <button v-if="needsReload && !linksFor" class="admin-secondary" :disabled="busy" @click="run(()=>refresh())">重新加载名单与链接</button>
     <section v-if="tab==='accounts'" class="admin-card">
       <form class="operator-filters" @submit.prevent="applied={q,enabled:status};run(()=>load())"><input v-model.trim="q" maxlength="100" placeholder="搜索投手名称 / 登录账号" aria-label="搜索投手"/><select v-model="status" aria-label="账号状态"><option value="">全部状态</option><option value="yes">已启用</option><option value="no">已停用</option></select><button class="admin-primary" :disabled="busy">查询</button></form>
       <StudioTableFocus adaptive title="投手账号" :page="rows.page" :total="rows.total" :error="error">
-      <div class="table-wrap"><table><thead><tr><th>投手 / ID</th><th>登录账号</th><th>状态</th><th>有效链接</th><th>最近登录 · UTC−7</th><th>操作</th></tr></thead><tbody><tr v-for="row in rows.items" :key="row.id"><td><b>{{ row.name }}</b><small>#{{ row.id }}</small></td><td>{{ row.username }}</td><td><span class="operator-state" :class="{enabled:row.enabled}">{{ row.enabled?'已启用':'已停用' }}</span></td><td>{{ row.linkCount }}</td><td>{{ row.last_login?adminDate(row.last_login):'尚未登录' }}</td><td><div class="operator-actions"><button :disabled="busy" aria-haspopup="dialog" @click="view(row)">查看数据</button><button :disabled="busy" aria-haspopup="dialog" @click="viewLinks(row)">查看链接</button><button :disabled="busy" @click="permissionOperator=row">权限分配</button><button :disabled="busy" @click="edit(row)">编辑 / 重置密码</button><button :disabled="busy" :class="{suspend:row.enabled}" @click="toggle(row)">{{ row.enabled?'停用':'启用' }}</button></div></td></tr><tr v-if="!rows.items.length"><td colspan="6">暂无投手，请先新增账号。</td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>投手 / ID</th><th>登录账号</th><th>状态</th><th>名下链接</th><th>最近登录 · UTC−7</th><th>操作</th></tr></thead><tbody><tr v-for="row in rows.items" :key="row.id"><td><b>{{ row.name }}</b><small>#{{ row.id }}</small></td><td>{{ row.username }}</td><td><span class="operator-state" :class="{enabled:row.enabled}">{{ row.enabled?'已启用':'已停用' }}</span></td><td>{{ row.linkCount }}<small v-if="row.activeLinkCount!=null">在投 {{ row.activeLinkCount }}，暂停 {{ row.linkCount-row.activeLinkCount }}</small></td><td>{{ row.last_login?adminDate(row.last_login):'尚未登录' }}</td><td><div class="operator-actions"><button :disabled="busy" aria-haspopup="dialog" @click="view(row)">查看数据</button><button :disabled="busy" aria-haspopup="dialog" @click="viewLinks(row)">查看链接</button><button :disabled="busy" @click="permissionOperator=row">权限分配</button><button :disabled="busy" @click="edit(row)">编辑 / 重置密码</button><button :disabled="busy" :class="{suspend:row.enabled}" @click="toggle(row)">{{ row.enabled?'停用':'启用' }}</button></div></td></tr><tr v-if="!rows.items.length"><td colspan="6">{{ needsReload?'名单暂不可用':busy?'正在读取…':'暂无匹配投手' }}</td></tr></tbody></table></div>
       <AdminPagination :page="rows.page" :size="rows.size" :total="rows.total" :busy="busy" @update:page="run(()=>load($event))" @update:size="run(()=>load(1,$event))" />
       </StudioTableFocus>
     </section>
     <component v-if="tab==='links' || linksFor" :is="linksFor ? StudioDialog : 'section'" :class="{'admin-card':!linksFor}"
       v-bind="linksFor ? {title:'投手链接归属',size:'full',stable:true,error,locked:busy} : {}" @close="closeLinks">
-      <h2 v-if="!linksFor">分配推广链接</h2><p v-if="linksFor && message" role="status">{{ message }}</p><p class="assignment-note"><ShieldAlert :size="16"/><span>历史文字标记不会自动授予数据权限。请明确选择归属账号；重新分配后，链接的全部历史统计随归属转移。未分配的链接仅管理员可见。</span></p>
+      <h2 v-if="!linksFor">分配推广链接</h2><button v-if="needsReload && linksFor" class="admin-secondary" :disabled="busy" @click="run(()=>refresh())">重新加载名单与链接</button><p v-if="linksFor && message" role="status">{{ message }}</p><p class="assignment-note"><ShieldAlert :size="16"/><span>{{ site }} 的链接按当前归属统计当日充值。已录消耗不会转移，365 天回款优先沿用匹配的获客归属。历史文字标记不授权，未分配链接仅管理员可见。</span></p>
       <form class="operator-filters" @submit.prevent="appliedLinks={q:linkQ,operatorId:owner};run(()=>loadLinks())"><input v-model.trim="linkQ" maxlength="100" placeholder="搜索链接名称 / 投流 ID" aria-label="搜索推广链接"/><SearchableSelect v-model="owner" :options="[{value:'',label:'全部投手'},...accounts.map(a=>({value:String(a.id),label:a.name+' · '+a.username}))]"/><button class="admin-primary" :disabled="busy">查询</button></form>
-      <div class="table-wrap"><table><thead><tr><th>链接 / 剧集</th><th>平台 / 账户</th><th>归属投手</th><th>推广地址</th><th>操作</th></tr></thead><tbody><tr v-for="link in links.items" :key="link.id"><td><b>{{ link.name }}</b><small>{{ dramas?.find(d=>d.id===link.drama_id)?.title||'短剧 #'+link.drama_id }} · 第{{ link.episode }}集</small><small>{{ link.enabled?'投放中':'已暂停' }}</small></td><td>{{ link.platform }}<small>{{ link.account||'未设置' }}</small></td><td><select :value="link.operator_id||''" :disabled="busy" aria-label="归属投手" @change="assign(link,$event)"><option value="">未分配</option><option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.username }}{{ a.enabled?'':'（已停用）' }}</option></select><small v-if="!link.operator_id">历史标记：{{ link.operator_name||'无' }}</small></td><td class="operator-url">{{ link.url }}<small>{{ link.macros }}</small></td><td><button @click="copy(link.url)">复制链接</button><button v-if="link.operator_id" aria-haspopup="dialog" @click="view(accounts.find(a=>a.id===link.operator_id))">投手数据</button></td></tr><tr v-if="!links.items.length"><td colspan="5">暂无匹配链接；在「投流与归因」创建链接时可直接指定投手。</td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>链接 / 剧集</th><th>平台 / 账户</th><th>归属投手</th><th>推广地址</th><th>操作</th></tr></thead><tbody><tr v-for="link in links.items" :key="link.id"><td><b>{{ link.name }}</b><small>{{ dramas?.find(d=>d.id===link.drama_id)?.title||'短剧 #'+link.drama_id }} · 第{{ link.episode }}集</small><small>{{ link.enabled?'投放中':'已暂停' }}</small></td><td>{{ link.platform }}<small>{{ link.account||'未设置' }}</small></td><td><select :value="link.operator_id||''" :disabled="busy || needsReload" aria-label="归属投手" @change="assign(link,$event)"><option value="">未分配</option><option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.username }}{{ a.enabled?'':'（已停用）' }}</option></select><small v-if="!link.operator_id">历史标记：{{ link.operator_name||'无' }}</small></td><td class="operator-url">{{ link.url }}<small>{{ link.macros }}</small></td><td><button @click="copy(link)">复制链接</button><button v-if="link.operator_id" aria-haspopup="dialog" @click="view(accounts.find(a=>a.id===link.operator_id))">投手数据</button></td></tr><tr v-if="!links.items.length"><td colspan="5">{{ needsReload?'链接暂不可用':busy?'正在读取…':'暂无匹配链接。在「投流与归因」创建链接时可直接指定投手。' }}</td></tr></tbody></table></div>
       <AdminPagination :page="links.page" :size="links.size" :total="links.total" :busy="busy" @update:page="run(()=>loadLinks($event))" @update:size="run(()=>loadLinks(1,$event))" />
     </component>
     <StudioDialog v-if="selected" :title="selected.name+' · 投流数据'" size="full" stable @close="selected=null">
     <AdminTrafficAnalytics :key="selected.id" :api="api" :dramas="dramas" :products="[]" :fixed-filters="{operatorId:String(selected.id),initialPaymentsOnly:'true'}" :operator-name="selected.name" />
     </StudioDialog>
-    <StudioDialog v-if="form" :title="form.id?'编辑投手 / 重置密码':'新增投手'" size="small" :error="error" :locked="busy" @close="form=null;error=''">
-      <form class="studio-form" @submit.prevent="save"><label>投手名称<input v-model.trim="form.name" required maxlength="80" /></label><label>登录账号<input v-model.trim="form.username" required minlength="3" maxlength="64" autocomplete="off" pattern="[A-Za-z0-9][A-Za-z0-9_.@-]{2,63}" /></label><label>{{ form.id?'新密码（留空保留原密码）':'登录密码' }}<input v-model="form.password" type="password" :required="!form.id" minlength="10" maxlength="72" autocomplete="new-password"/></label><label class="check-label"><input v-model="form.enabled" type="checkbox"/>启用子账户</label><p class="admin-hint">保存修改后该投手需重新登录。密码至少10位，重置密码同时解除临时锁定。</p><div class="studio-form-actions"><button class="admin-primary" :disabled="busy">{{ busy?'保存中…':'保存' }}</button><button type="button" class="admin-secondary" :disabled="busy" @click="form=null;error=''">取消</button></div></form>
+    <StudioDialog v-if="form" :title="form.id?'编辑投手 / 重置密码':'新增投手'" :size="form.id?'small':'medium'"
+      subtitle="NOVA 和 GLOWS 共用账号与权限" :error="error" :locked="busy" @close="form=null;error=''">
+      <form id="operator-account-form" @submit.prevent="save">
+        <div class="studio-form">
+          <label>投手名称<input v-model.trim="form.name" required maxlength="80" :disabled="busy" /></label>
+          <label>登录账号<input v-model.trim="form.username" required minlength="3" maxlength="64" autocomplete="off"
+            pattern="[A-Za-z0-9][A-Za-z0-9_.@\-]{2,63}" :disabled="busy" /></label>
+          <label>{{ form.id?'新密码（留空保留原密码）':'登录密码' }}<input v-model="form.password" type="password" :required="!form.id"
+            minlength="10" maxlength="72" autocomplete="new-password" :disabled="busy"/></label>
+          <p class="admin-hint">密码至少 10 位，最长 72 字节。<span v-if="form.id">保存后该投手需重新登录，重置密码同时解除临时锁定。启用或停用请返回名单操作。</span></p>
+        </div>
+        <template v-if="!form.id">
+          <OperatorPermissionFields v-model="form.permissions" :menus="permissionMenus" :disabled="busy" creating />
+          <label class="enable-account"><input v-model="form.enabled" type="checkbox" :disabled="busy"/>创建后启用子账户</label>
+        </template>
+      </form>
+      <template #footer>
+        <button type="button" class="admin-secondary" :disabled="busy" @click="form=null;error=''">取消</button>
+        <button type="submit" form="operator-account-form" class="admin-primary" :disabled="busy">{{ busy?'处理中…':form.id?'保存':'核对并创建' }}</button>
+      </template>
     </StudioDialog>
   </div>
 </template>
@@ -106,6 +217,9 @@ td .operator-actions{min-width:235px}
 .operator-url small{white-space:normal;overflow-wrap:anywhere}
 .assignment-note{padding:10px 12px;font-size:13px;background:var(--night-warning-soft,#fff6e5);color:var(--night-warning,#854d10);align-items:flex-start;flex-wrap:nowrap;line-height:1.65;border-radius:9px}
 .assignment-note svg{flex-shrink:0;margin-top:2px}
+.enable-account{display:flex;align-items:center;gap:8px;border-top:1px solid var(--ui-line);padding-top:14px;margin-top:14px;font-size:14px}
+.enable-account input{width:16px;height:16px;accent-color:var(--ui-accent)}
+#operator-account-form .studio-form{margin-bottom:18px}
 @media(max-width:560px){
  .operator-intro button{width:100%;justify-content:center}
  .operator-filters input,.operator-filters>div{max-width:none;flex-basis:100%}

@@ -186,7 +186,7 @@ class SiteWorkspaceIntegrationTest {
  @Test void siteHeaderCannotBypassCsrf() throws Exception {mvc.perform(post("/api/admin/billing/products").session(admin()).header("X-Nova-Site",GLOWS).contentType("application/json").content("{}")).andExpect(status().isForbidden());}
  @Test void queryCannotReadAnotherWorkspace(){scoped(GLOWS,()->assertThrows(ResponseStatusException.class,()->plans.products(NOVA)));}
  @Test void sharedOperatorLoginAndRevocationWorkOnBothSites(){
-  final long[] id={0};scoped(NOVA,()->{operators.save(null,new HashMap<String,Object>(){{put("username","ws"+token);put("name","fixture");put("password","FixturePassword123");put("enabled",true);}});id[0]=jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,"ws"+token);jdbc.update("INSERT INTO nova_operator_permission(operator_id,permissions,updated_at) VALUES (?, '[]',UTC_TIMESTAMP())",id[0]);});
+  final long[] id={0};scoped(NOVA,()->{operators.save(null,new HashMap<String,Object>(){{put("username","ws"+token);put("name","fixture");put("password","FixturePassword123");put("enabled",true);put("permissions",Collections.emptyList());}});id[0]=jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,"ws"+token);});
   MockHttpSession session=new MockHttpSession();scoped(GLOWS,()->{assertTrue(operators.login("ws"+token,"FixturePassword123",session));assertNotNull(operators.current(session));assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_operator_permission WHERE operator_id=?",Integer.class,id[0]));});
   scoped(NOVA,()->jdbc.update("UPDATE nova_ad_operator SET enabled=FALSE,session_version=session_version+1 WHERE id=?",id[0]));
   scoped(GLOWS,()->assertNull(operators.current(session)));

@@ -29,7 +29,15 @@ class OperatorAccessIntegrationTest {
     LocalDate day=LocalDate.now(ZoneOffset.UTC);MockHttpSession owner;
     String uuid(){return UUID.randomUUID().toString().replace("-","");}
     Map<String,Object> value(String username,String name){Map<String,Object> m=new HashMap<>();m.put("username",username);m.put("name",name);m.put("password",password);m.put("enabled",true);return m;}
-    long create(String suffix){String name=marker+suffix;operators.save(null,value(name,name));return jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,name);}
+    long create(String suffix){
+        String name=marker+suffix;
+        Map<String,Object> v=value(name,name);
+        v.put("permissions",Arrays.asList("my-traffic.view","my-traffic.groups","my-traffic.details","my-traffic.export",
+            "marketing.view","marketing.entry","marketing.returns","marketing.export","watch.view","watch.details","watch.export",
+            "traffic.view","traffic.links.manage","traffic.products.manage","traffic.pixels.manage","library.view","library.preview"));
+        operators.save(null,v);
+        return jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,name);
+    }
     long link(String name){jdbc.update("INSERT INTO nova_ad_link(traffic_id,name,platform,account,operator_name,product_id,drama_id,created_at) VALUES (?,?,'facebook',?,'same-name',?,1,?)","t"+uuid(),name,name,product,day.atStartOfDay());return jdbc.queryForObject("SELECT id FROM nova_ad_link WHERE name=?",Long.class,name);}
     void facts(long link){String visit=uuid(),event=uuid(),order=uuid();
         jdbc.update("INSERT INTO nova_ad_visit(id,visitor_id,link_id,params,source_url,ip,ua,created_at) VALUES (?,?,?,'{}','private-url','private-ip','private-ua',?)",visit,uuid(),link,day.atTime(1,0));
@@ -357,11 +365,30 @@ class OperatorAccessIntegrationTest {
         assertFalse(operators.login(username,password,new MockHttpSession()));
         operators.save(a,value(username,"Reset"));assertTrue(operators.login(username,password,new MockHttpSession()));
     }
+    @Test void staleAssignmentCannotOverwriteNewOwnerAndPausedLinksRemainCounted() throws Exception {
+        MockHttpSession admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);
+        jdbc.update("UPDATE nova_ad_link SET enabled=FALSE WHERE id=?",la);
+        String path="/api/admin/operators/links/"+la;
+        String assignment="{\"operatorId\":"+b+",\"expectedOperatorId\":"+a+"}";
+        mvc.perform(put(path).session(admin).with(csrf()).contentType("application/json").content(assignment)).andExpect(status().isOk());
+        mvc.perform(get("/api/admin/operators").session(admin).param("q",marker+"b")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.items[0].linkCount").value(2)).andExpect(jsonPath("$.data.items[0].activeLinkCount").value(1));
+        mvc.perform(get("/api/admin/operators").session(admin).param("q",marker+"a"))
+            .andExpect(jsonPath("$.data.items[0].linkCount").value(0));
+        mvc.perform(put(path).session(admin).with(csrf()).contentType("application/json")
+            .content("{\"operatorId\":null,\"expectedOperatorId\":"+a+"}")).andExpect(status().isConflict());
+        assertEquals(b,jdbc.queryForObject("SELECT operator_id FROM nova_ad_link WHERE id=?",Long.class,la));
+        mvc.perform(put(path).session(admin).with(csrf()).contentType("application/json")
+            .content("{\"operatorId\":"+a+"}")).andExpect(status().isBadRequest());
+        mvc.perform(put(path).session(admin).with(csrf()).contentType("application/json")
+            .content("{\"operatorId\":"+a+",\"expectedOperatorId\":"+b+"}")).andExpect(status().isOk());
+        assertEquals(a,jdbc.queryForObject("SELECT operator_id FROM nova_ad_link WHERE id=?",Long.class,la));
+    }
     @Test void administratorCanAssignAndRevokeWithoutNameBasedAccess() throws Exception {
         MockHttpSession admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);
         mvc.perform(get("/api/admin/operators").session(admin).param("q",marker).param("size","1").param("page","2")).andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(2)).andExpect(jsonPath("$.data.items.length()").value(1));
         mvc.perform(put("/api/admin/operators/links/"+unassigned).session(admin).contentType("application/json").content("{\"operatorId\":"+a+"}")).andExpect(status().isForbidden());
-        mvc.perform(put("/api/admin/operators/links/"+unassigned).session(admin).with(csrf()).contentType("application/json").content("{\"operatorId\":"+a+"}")).andExpect(status().isOk());
+        mvc.perform(put("/api/admin/operators/links/"+unassigned).session(admin).with(csrf()).contentType("application/json").content("{\"operatorId\":"+a+",\"expectedOperatorId\":null}")).andExpect(status().isOk());
         mvc.perform(get("/api/admin/operator/analytics/report").session(owner)).andExpect(jsonPath("$.data.summary.visits").value(2));
         operators.assign(la,b);mvc.perform(get("/api/admin/operator/links").session(owner)).andExpect(jsonPath("$.data.items[0].id").value(unassigned));
         operators.assign(unassigned,null);mvc.perform(get("/api/admin/operator/analytics/report").session(owner)).andExpect(jsonPath("$.data.summary.visits").value(0));

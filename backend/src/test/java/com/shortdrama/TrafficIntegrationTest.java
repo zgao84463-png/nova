@@ -157,6 +157,86 @@ class TrafficIntegrationTest {
     private Map<String,Object> link(long product){String name="link-"+UUID.randomUUID();int drama=jdbc.queryForObject("SELECT drama_id FROM nova_episode ORDER BY drama_id,number LIMIT 1",Integer.class);int episode=jdbc.queryForObject("SELECT MIN(number) FROM nova_episode WHERE drama_id=?",Integer.class,drama);traffic.saveLink(null,map("name",name,"platform","facebook","productId",product,"dramaId",drama,"episode",episode,"enabled",true));return jdbc.queryForMap("SELECT * FROM nova_ad_link WHERE name=?",name);}
     private String visit(Map<String,Object> link){traffic.visit(req,res,map("consent",true,"trafficId",link.get("traffic_id"),"params",map("campaign_id","campaign-1","ad_id","ad-2","fbclid","click-test")));return jdbc.queryForObject("SELECT last_visit FROM nova_ad_visitor WHERE id=?",String.class,traffic.visitor(req));}
     private String subject(){return "traffic-test-"+UUID.randomUUID();}
+    @Test void createReturnsReadyLinkAndRepeatedRequestCannotOverwriteOrReviveIt() throws Exception {
+        long product=product();
+        Map<String,Object> sample=link(product);
+        String name="retry-"+UUID.randomUUID();
+        Map<String,Object> input=map("name",name,"platform","facebook","productId",product,
+            "dramaId",sample.get("drama_id"),"episode",sample.get("episode"),"enabled",true,
+            "requestKey",UUID.randomUUID().toString(),"account","sample-account");
+        MockHttpSession admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);
+        mvc.perform(post("/api/admin/traffic/links").session(admin).with(csrf()).contentType("application/json")
+            .content(json.writeValueAsString(input))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.traffic_id").isString()).andExpect(jsonPath("$.data.landingUrl").isString())
+            .andExpect(jsonPath("$.data.urlParameters").isString()).andExpect(jsonPath("$.data.account").value("sample-account"));
+        Map<String,Object> retry=traffic.saveLink(null,input);
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_link WHERE name=?",Integer.class,name));
+        assertEquals(traffic.landing(retry),retry.get("landingUrl"));
+        assertEquals(traffic.macros("facebook"),retry.get("urlParameters"));
+        input.put("account","other-account");
+        assertEquals(409,assertThrows(ResponseStatusException.class,()->traffic.saveLink(null,input)).getStatus().value());
+        assertEquals("sample-account",jdbc.queryForObject("SELECT account FROM nova_ad_link WHERE id=?",String.class,retry.get("id")));
+        input.put("account","sample-account");
+        traffic.deleteLink(((Number)retry.get("id")).longValue());
+        assertEquals(409,assertThrows(ResponseStatusException.class,()->traffic.saveLink(null,input)).getStatus().value());
+        input.put("requestKey",UUID.randomUUID().toString());
+        assertNotEquals(retry.get("traffic_id"),traffic.saveLink(null,input).get("traffic_id"));
+    }
+
+    @Test void legacyAdminEditCannotReverseAnAssignmentOrUnassignment() throws Exception {
+        long product=product();
+        Map<String,Object> original=link(product);
+        long id=((Number)original.get("id")).longValue();
+        String username="transfer-"+UUID.randomUUID();
+        jdbc.update("INSERT INTO nova_ad_operator(username,name,password_hash,enabled,created_at) VALUES (?,?,'fixture-only',FALSE,UTC_TIMESTAMP(3))",username,username);
+        long owner=jdbc.queryForObject("SELECT id FROM nova_ad_operator WHERE username=?",Long.class,username);
+        MockHttpSession admin=new MockHttpSession();
+        admin.setAttribute("NOVA_ADMIN_AUTH",true);
+        String endpoint="/api/admin/traffic/links/"+id;
+        Map<String,Object> oldForm=map("name",original.get("name"),"platform","facebook","productId",product,
+            "dramaId",original.get("drama_id"),"episode",original.get("episode"),"operatorId",0,"enabled",false);
+        Map<String,Object> confirmed=new LinkedHashMap<>(oldForm);
+        confirmed.put("expectedOperatorId",0);
+        confirmed.put("operatorId",owner);
+        confirmed.put("enabled",true);
+        traffic.saveLink(id,confirmed);
+        mvc.perform(put(endpoint).session(admin).with(csrf()).contentType("application/json").content(json.writeValueAsString(oldForm)))
+            .andExpect(status().isConflict());
+        assertEquals(owner,jdbc.queryForObject("SELECT operator_id FROM nova_ad_link WHERE id=?",Long.class,id));
+        assertTrue(jdbc.queryForObject("SELECT enabled FROM nova_ad_link WHERE id=?",Boolean.class,id));
+
+        // Legacy saves which leave the current owner unchanged still work.
+        oldForm.put("operatorId",owner);
+        traffic.saveLink(id,oldForm);
+        assertFalse(jdbc.queryForObject("SELECT enabled FROM nova_ad_link WHERE id=?",Boolean.class,id));
+        confirmed.put("expectedOperatorId",owner);
+        confirmed.put("operatorId",0);
+        traffic.saveLink(id,confirmed);
+        mvc.perform(put(endpoint).session(admin).with(csrf()).contentType("application/json").content(json.writeValueAsString(oldForm)))
+            .andExpect(status().isConflict());
+        assertNull(jdbc.queryForObject("SELECT operator_id FROM nova_ad_link WHERE id=?",Long.class,id));
+        assertTrue(jdbc.queryForObject("SELECT enabled FROM nova_ad_link WHERE id=?",Boolean.class,id));
+    }
+
+    @Test void oldUrlsKeepTheirOriginalTargetAndStaleOwnerCannotBeReassigned() {
+        long product=product();
+        Map<String,Object> original=link(product);
+        long id=((Number)original.get("id")).longValue();
+        Map<String,Object> input=map("name",original.get("name"),"platform","facebook","productId",product,
+            "dramaId",original.get("drama_id"),"episode",original.get("episode"),"enabled",true,"remark","updated");
+        traffic.saveLink(id,input);
+        assertEquals("updated",jdbc.queryForObject("SELECT remark FROM nova_ad_link WHERE id=?",String.class,id));
+        input.put("expectedOperatorId",123);
+        assertEquals(409,assertThrows(ResponseStatusException.class,()->traffic.saveLink(id,input)).getStatus().value());
+        input.put("expectedOperatorId",0);
+        input.put("platform","google");
+        assertEquals(409,assertThrows(ResponseStatusException.class,()->traffic.saveLink(id,input)).getStatus().value());
+        Map<String,Object> copy=traffic.saveLink(null,input);
+        assertNotEquals(original.get("traffic_id"),copy.get("traffic_id"));
+        assertTrue(copy.get("landingUrl").toString().endsWith("utm_source=google"));
+        assertEquals(traffic.landing(original),traffic.landing(jdbc.queryForMap("SELECT * FROM nova_ad_link WHERE id=?",id)));
+    }
+
     @Test void visitPersistsServerIpAndCountryWithoutAcceptingClientCountry(){
         req.setRemoteAddr("8.8.8.8");
         Map<String,Object> l=link(product());String id=visit(l);
