@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { Users, CirclePlay, Clock3, Timer, CircleCheck, LogOut, ChartLine, ChartBar, MonitorPlay, Info } from '@lucide/vue'
@@ -25,18 +26,22 @@ const busy = ref(false), groupBusy = ref(false), sessionBusy = ref(false), error
 const summary = computed(() => report.value?.summary || {})
 const number = value => Number(value || 0).toLocaleString('zh-CN')
 const dramas = computed(() => [{ value: '', label: '全部短剧' }, ...props.dramas.map(d => ({ value: String(d.id), label: d.title, keywords: `${d.id} ${d.en || ''}` }))])
-const watchIcons = [Users, CirclePlay, Clock3, Timer, CircleCheck, LogOut]
 const watchPeriods = [['今天',1,0],['昨天',1,1],['近 7 天',7,0],['近 30 天',30,0]]
 function isApplied(days, ago) {
   const range = adminRange(days,ago)
   return applied.value.from === range.from && applied.value.to === range.to
 }
-const kpis = computed(() => [
-  ['观看人数', number(summary.value.viewers), '按账户去重，含游客'], ['播放会话', number(summary.value.sessions), '实际开始播放后计入'],
-  ['总观看时长', watchTime(summary.value.watchedSeconds), '前台实际播放时间'], ['平均观看时长', watchTime(summary.value.averageSeconds), '每个播放会话平均'],
-  ['播放结束率', watchPercent(summary.value.completed, summary.value.sessions), `${number(summary.value.completed)} 次播到结尾`],
-  ['离开 / 切后台', number(summary.value.exits), '不含正常结束及切集'],
-])
+const kpis = computed(() => {
+  const s = summary.value
+  return [
+    {name:'观看人数', icon:Users, value:number(s.viewers), hint:'按账户去重，含游客', tone:metricTone('volume',s.viewers)},
+    {name:'播放会话', icon:CirclePlay, value:number(s.sessions), hint:'实际开始播放后计入', tone:metricTone('volume',s.sessions)},
+    {name:'总观看时长', icon:Clock3, value:watchTime(s.watchedSeconds), hint:'前台实际播放时间', tone:metricTone('rate',s.watchedSeconds)},
+    {name:'平均观看时长', icon:Timer, value:watchTime(s.averageSeconds), hint:'每个播放会话平均', tone:metricTone('rate',s.averageSeconds)},
+    {name:'播放结束率', icon:CircleCheck, value:watchPercent(s.completed,s.sessions), hint:number(s.completed)+' 次播到结尾', tone:metricTone('income',s.sessions ? s.completed : null)},
+    {name:'离开 / 切后台', icon:LogOut, value:number(s.exits), hint:'不含正常结束及切集', tone:'muted'},
+  ]
+})
 const trend = computed(() => {
   const data = new Map((report.value?.trend || []).map(row => [String(row.day).slice(0, 10), row])), rows = []
   for (let time = Date.parse(applied.value.from + 'T00:00:00Z'), end = Date.parse(applied.value.to + 'T00:00:00Z'); time <= end && rows.length < 366; time += 86400000) {
@@ -105,9 +110,9 @@ onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
       <details class="watch-definition"><summary><Info :size="15" />观看统计口径</summary><p class="admin-hint">新功能上线后开始采集，历史播放进度不计入本报表。退出信号可能因断网或浏览器被强制关闭而丢失。超过 2 分钟未上报的会话标记为“未收到退出信号”，最后上报时间不等于退出时间。切到后台单独标记。<span v-if="report?.collectedSince">首次采集：{{ watchDate(report.collectedSince) }} UTC−7。</span></p></details>
     </form>
     <p v-if="drillScope && error" class="admin-error" role="alert">{{ error }}</p>
-    <section class="watch-kpis admin-card" aria-label="剧集用户观看分析" :aria-busy="busy">
-      <article v-for="([name, value, hint],index) in kpis" :key="name">
-        <span><component :is="watchIcons[index]" :size="16" aria-hidden="true" />{{ name }}</span>
+    <section class="watch-kpis metric-tiles" aria-label="剧集用户观看分析" :aria-busy="busy">
+      <article v-for="{name,value,hint,tone,icon} in kpis" :key="name" :data-metric="busy ? 'muted' : tone">
+        <span><component :is="icon" :size="16" aria-hidden="true" />{{ name }}</span>
         <strong>{{ busy ? '…' : value }}</strong><small>{{ hint }}</small>
       </article>
     </section>
@@ -139,7 +144,7 @@ onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
     </div>
     <section v-if="!drillScope || innerTab==='episodes'" class="admin-card"><div class="section-head"><div><h2><MonitorPlay :size="18" />剧集 / 分集表现</h2><p class="admin-hint">“查看”可深入该短剧或分集。观看人数按账户去重；同一人重复播放会产生多个会话。</p></div><div class="watch-actions"><select v-if="!drillScope" v-model="dimension" aria-label="观看分组" @change="loadGroups()"><option value="drama">按短剧</option><option value="episode">按分集</option></select><select v-model="groupSort" aria-label="分组排序" @change="loadGroups()"><option value="sessions">播放会话从高到低</option><option value="viewers">观看人数从高到低</option><option value="watched">观看时长从高到低</option><option value="exits">离开次数从高到低</option><option value="completion">播放结束率从高到低</option></select></div></div>
       <StudioTableFocus adaptive title="观看分组" :page="groups.page" :total="groups.total" :error="error">
-      <div class="table-wrap" :aria-busy="groupBusy"><table><thead><tr><th>短剧 / 分集</th><th>观看人数</th><th>播放会话</th><th>观看时长</th><th>平均时长</th><th>播放结束率</th><th>到达 95% 位置</th><th>离开次数</th><th>平均离开位置</th><th>操作</th></tr></thead><tbody><tr v-for="row in groups.items" :key="row.dramaId + ':' + (row.episode || '')"><td class="watch-title">{{ watchDramaTitle(row) }}<small v-if="row.episode">EP.{{ row.episode }}</small></td><td>{{ number(row.viewers) }}</td><td>{{ number(row.sessions) }}</td><td>{{ watchTime(row.watchedSeconds) }}</td><td>{{ watchTime(row.averageSeconds) }}</td><td>{{ watchPercent(row.completed, row.sessions) }}</td><td>{{ watchPercent(row.reached95, row.sessions) }}</td><td>{{ number(row.exits) }}</td><td>{{ row.averageExitPercent == null ? '—' : Number(row.averageExitPercent).toFixed(1) + '%' }}</td><td><button class="admin-secondary" aria-haspopup="dialog" @click="drill(row)">查看</button></td></tr><tr v-if="!groups.items.length"><td colspan="10" class="admin-hint">{{ groupBusy ? '正在查询…' : '此范围暂无观看数据' }}</td></tr></tbody></table></div><AdminPagination :page="groups.page" :size="groups.size" :total="groups.total" :busy="groupBusy || busy" @update:page="loadGroups($event)" @update:size="loadGroups(1, $event)" />
+      <div class="table-wrap" :aria-busy="groupBusy"><table><thead><tr><th>短剧 / 分集</th><th>观看人数</th><th>播放会话</th><th>观看时长</th><th>平均时长</th><th>播放结束率</th><th>到达 95% 位置</th><th>离开次数</th><th>平均离开位置</th><th>操作</th></tr></thead><tbody><tr v-for="row in groups.items" :key="row.dramaId + ':' + (row.episode || '')"><td class="watch-title">{{ watchDramaTitle(row) }}<small v-if="row.episode">EP.{{ row.episode }}</small></td><td :data-metric="metricTone('volume',row.viewers)">{{ number(row.viewers) }}</td><td>{{ number(row.sessions) }}</td><td>{{ watchTime(row.watchedSeconds) }}</td><td>{{ watchTime(row.averageSeconds) }}</td><td :data-metric="metricTone('income',row.sessions ? row.completed : null)">{{ watchPercent(row.completed, row.sessions) }}</td><td>{{ watchPercent(row.reached95, row.sessions) }}</td><td>{{ number(row.exits) }}</td><td>{{ row.averageExitPercent == null ? '—' : Number(row.averageExitPercent).toFixed(1) + '%' }}</td><td><button class="admin-secondary" aria-haspopup="dialog" @click="drill(row)">查看</button></td></tr><tr v-if="!groups.items.length"><td colspan="10" class="admin-hint">{{ groupBusy ? '正在查询…' : '此范围暂无观看数据' }}</td></tr></tbody></table></div><AdminPagination :page="groups.page" :size="groups.size" :total="groups.total" :busy="groupBusy || busy" @update:page="loadGroups($event)" @update:size="loadGroups(1, $event)" />
       </StudioTableFocus>
     </section>
     <section v-if="can('watch.details') && (!drillScope || innerTab==='sessions')" class="admin-card"><div class="section-head"><div><h2><Users :size="18" />用户观看明细</h2><p class="admin-hint">位置是视频内时间点，观看时长是该会话实际播放时间，两者可因拖动进度而不同。所有时间均为 UTC−7。</p></div><div class="watch-actions"><select v-model="sessionSort" aria-label="观看明细排序" @change="loadSessions()"><option value="started">最近开始</option><option value="exit">最近退出 / 上报</option><option value="watched">观看时长从高到低</option></select><button v-if="can('watch.export')" class="admin-secondary" :disabled="sessionBusy || !sessions.items.length" @click="exportPage">导出当前页</button></div></div>
@@ -173,9 +178,8 @@ onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
 .watch-definition{margin-top:13px;font-size:13px}
 .watch-definition summary{cursor:pointer;width:fit-content}
 .watch-definition p{margin:8px 0 0}
-.watch-analytics .watch-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding:20px 0;row-gap:20px}
-.watch-analytics .watch-kpis article{min-width:0;display:grid;align-content:start;gap:7px;padding:0 clamp(12px,1.5cqi,32px);border:0;border-left:1px solid var(--ui-line);border-radius:0;box-shadow:none;overflow-wrap:anywhere}
-.watch-kpis article:first-child{border-left:0}
+.watch-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+.watch-kpis article{display:grid;align-content:start;gap:7px;overflow-wrap:anywhere}
 .watch-kpis span,.watch-kpis small,.watch-trend,.watch-single,.watch-title small{color:var(--ui-muted);font-size:13px;line-height:1.5}
 .watch-kpis span{gap:5px;font-size:14px}
 .watch-kpis strong,.watch-single strong{font-size:clamp(21px,1.85cqi,29px);letter-spacing:-.025em;line-height:1.2;color:var(--ui-ink)}
@@ -198,7 +202,6 @@ onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
 .watch-title small{display:block;margin-top:4px}
 @container watch (max-width:1040px){
  .watch-filters,.watch-analytics .watch-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
- .watch-analytics .watch-kpis article:nth-child(3n+1){border-left:0}
  .watch-filters .watch-actions{flex-wrap:nowrap}
 }
 @container watch (max-width:760px){
@@ -210,8 +213,6 @@ onBeforeUnmount(() => { generation++; groupVersion++; sessionVersion++ })
  .watch-periods,.watch-toolbar :deep(.admin-date-range){width:100%}
  .watch-periods button{font-size:13px;padding-inline:6px}
  .watch-analytics .watch-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
- .watch-analytics .watch-kpis article:nth-child(odd){border-left:0}
- .watch-analytics .watch-kpis article:nth-child(even){border-left:1px solid var(--ui-line)}
  .watch-filters>label:first-child,.watch-filters label:nth-child(4),.watch-filters label:nth-child(5),.watch-filters .watch-actions{grid-column:1/-1}
  .watch-filters .watch-actions button{flex:1}
  .watch-kpis span{font-size:13px}

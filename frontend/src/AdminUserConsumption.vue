@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone } from './admin-metrics.js'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { adminDate } from './admin-time.js'
 import AdminPagination from './AdminPagination.vue'
@@ -34,7 +35,7 @@ onBeforeUnmount(() => { generation++ })
     <div class="table-wrap"><table><thead><tr><th>类型 / 套餐</th><th>金额</th><th>支付状态</th><th>订单 / 账单</th><th>订阅情况</th><th>时间（UTC−7）</th><th>失败信息</th></tr></thead>
       <tbody><tr v-for="item in items" :key="item.record_id">
         <td><strong>{{ item.charge_type === 'RENEWAL' ? '续订订单' : '消费订单' }}</strong><div>{{ item.title }}</div><small v-if="item.mode === 'mock' || item.mode === 'stripe_test'" class="test-label">{{ item.mode === 'mock' ? '模拟支付' : '沙盒测试' }}</small></td>
-        <td class="amount">{{ money(item) }}</td>
+        <td class="amount" :data-metric="item.status==='PAID' ? metricTone('income',item.amount_minor) : undefined">{{ money(item) }}</td>
         <td><span class="payment-state" :class="{ paid: item.status === 'PAID', failed: item.status === 'FAILED' || item.status === 'REQUIRES_ACTION' }">{{ statuses[item.status] || item.status }}</span></td>
         <td class="references"><div>{{ item.failed_at && item.charge_type === 'RENEWAL' ? '原订单：' : '订单：' }}{{ item.order_id }}</div><div v-if="item.invoice_id">账单：{{ item.invoice_id }}</div></td>
         <td class="references"><template v-if="item.subscription_id"><div>{{ item.subscription_id }}</div><div>{{ subscriptions[item.subscription_status] || item.subscription_status || '状态未同步' }}{{ item.cancel_at_period_end ? ' · 到期取消' : '' }}</div><div v-if="item.period_end">当前账期结束：{{ adminDate(item.period_end) }}</div></template><template v-else>—</template></td>

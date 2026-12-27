@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone, roiTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import { Download, ChartColumn } from '@lucide/vue' 
 import { onUnmounted, ref, watch } from 'vue'
@@ -63,10 +64,10 @@ onUnmounted(() => { version++ })
       <table>
         <thead><tr><th class="roi-date">统计日期</th><th>账户消耗</th><th>新增客户</th><th v-for="n in data.days" :key="n" :title="'当日实际到账充值（不含自动续订）/ 当日账户消耗'">{{ label(n) }}<small>{{ '不含续订' }}</small></th><th v-if="can('marketing.entry')">修改消耗</th></tr></thead>
         <tbody>
-          <tr v-for="row in data.items" :key="row.day"><th class="roi-date" scope="row">{{ row.day }}</th><td class="roi-spend">{{ row.spendRecorded===false?'—':money(row.spendMinor) }}</td><td>{{ row.customers.toLocaleString() }}</td><td v-for="cell in row.windows" :key="cell.dayIndex"><div class="roi-cell" :class="{ pending: !cell.mature }"><strong class="roi-rate">{{ percent(cell.roi) }}</strong><span class="roi-revenue">{{ money(cell.revenueMinor) }}</span><small v-if="!cell.mature">统计中</small><small v-else-if="cell.roi == null">无消耗</small></div></td><td v-if="can('marketing.entry')"><button :disabled="entryDisabled || readOnly || !!error || row.day >= adminDay()" @click="emit('edit', {day:row.day})">{{ row.spendRecorded===false?'补录消耗':'修改消耗' }}</button></td></tr>
+          <tr v-for="row in data.items" :key="row.day"><th class="roi-date" scope="row">{{ row.day }}</th><td class="roi-spend" :data-metric="metricTone('spend',row.spendRecorded === false ? null : row.spendMinor)">{{ row.spendRecorded===false?'—':money(row.spendMinor) }}</td><td>{{ row.customers.toLocaleString() }}</td><td v-for="cell in row.windows" :key="cell.dayIndex"><div class="roi-cell" :class="{ pending: !cell.mature }"><strong class="roi-rate" :data-metric="cell.mature === false ? 'muted' : roiTone(cell.roi)">{{ percent(cell.roi) }}</strong><span class="roi-revenue" :data-metric="metricTone('income',cell.revenueMinor)">{{ money(cell.revenueMinor) }}</span><small v-if="!cell.mature">统计中</small><small v-else-if="cell.roi == null">无消耗</small></div></td><td v-if="can('marketing.entry')"><button :disabled="entryDisabled || readOnly || !!error || row.day >= adminDay()" @click="emit('edit', {day:row.day})">{{ row.spendRecorded===false?'补录消耗':'修改消耗' }}</button></td></tr>
           <tr v-if="!data.items.length"><td :colspan="data.days.length + (can('marketing.entry') ? 4 : 3)" class="roi-empty">暂无批次数据，录入消耗后即可查看汇总。</td></tr>
         </tbody>
-        <tfoot v-if="data.total"><tr><th class="roi-date" scope="row">筛选合计<small>各列已满周期</small></th><td class="roi-spend">{{ money(data.summary.spendMinor) }}</td><td>{{ data.summary.customers.toLocaleString() }}</td><td v-for="cell in data.summary.windows" :key="cell.dayIndex"><div class="roi-cell" :title="`计算消耗 ${money(cell.spendMinor)} ${data.currency}；已满周期 ${cell.matureBatches} 个日期；统计中 ${cell.pendingBatches} 个日期`"><strong class="roi-rate">{{ percent(cell.roi) }}</strong><span class="roi-revenue">{{ money(cell.revenueMinor) }}</span><small>{{ cell.matureBatches }} 个日期已满</small></div></td><td v-if="can('marketing.entry')">—</td></tr></tfoot>
+        <tfoot v-if="data.total"><tr><th class="roi-date" scope="row">筛选合计<small>各列已满周期</small></th><td class="roi-spend" :data-metric="metricTone('spend',data.summary.spendMinor)">{{ money(data.summary.spendMinor) }}</td><td>{{ data.summary.customers.toLocaleString() }}</td><td v-for="cell in data.summary.windows" :key="cell.dayIndex"><div class="roi-cell" :title="`计算消耗 ${money(cell.spendMinor)} ${data.currency}；已满周期 ${cell.matureBatches} 个日期；统计中 ${cell.pendingBatches} 个日期`"><strong class="roi-rate" :data-metric="cell.mature === false ? 'muted' : roiTone(cell.roi)">{{ percent(cell.roi) }}</strong><span class="roi-revenue" :data-metric="metricTone('income',cell.revenueMinor)">{{ money(cell.revenueMinor) }}</span><small>{{ cell.matureBatches }} 个日期已满</small></div></td><td v-if="can('marketing.entry')">—</td></tr></tfoot>
       </table>
     </div>
     <p v-else-if="loading" class="roi-empty" role="status">正在加载 ROI 汇总…</p>
@@ -96,8 +97,8 @@ onUnmounted(() => { version++ })
 .roi-summary thead .roi-date{z-index:3;background:var(--mk-wash)}
 .roi-spend{font-weight:600}
 .roi-cell{display:grid;gap:3px;min-width:90px;justify-items:end}
-.roi-rate{color:var(--mk-accent);font-weight:650;font-size:16px}
-.roi-revenue{color:var(--mk-teal);font-weight:550}
+.roi-rate{color:var(--metric-ink);font-weight:650;font-size:16px}
+.roi-revenue{color:var(--metric-ink);font-weight:550}
 .roi-cell small{font-size:12px;color:var(--mk-muted)}
 .roi-cell.pending small{color:var(--night-warning,#91540b)}
 .roi-summary tfoot th,.roi-summary tfoot td{background:var(--mk-wash);border-bottom:0}

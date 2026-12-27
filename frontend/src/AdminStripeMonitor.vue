@@ -1,4 +1,5 @@
 <script setup>
+import { amountTone, metricTone } from './admin-metrics.js'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { Activity, ArrowUpRight, Banknote, BellRing, CalendarClock, ChevronRight, CircleAlert, CircleCheck, CreditCard, Landmark, RefreshCw, RotateCcw, ShieldAlert, Wallet, Webhook } from '@lucide/vue'
 import AdminDateRange from './AdminDateRange.vue'
@@ -29,19 +30,19 @@ const cards = computed(() => {
     const {balance, charges, refunds} = snapshot.value
     const {succeeded, returned} = account.value
     return [
-      [Wallet, '可用余额', displayAmount(balance, balance.available), 'Stripe 账户当前可用金额'],
-      [CalendarClock, '待结算余额', displayAmount(balance, balance.pending), '尚未转为可用'],
-      [Banknote, '成功实扣额', displayAmount(charges, succeeded, 'captured'), succeeded ? '近 24 小时 · 成功 ' + succeeded.length + ' 笔' : '扣款数据不可用'],
-      [RotateCcw, '成功退款额', displayAmount(refunds, returned), returned ? '近 24 小时 · 成功 ' + returned.length + ' 笔' : '退款数据不可用']
+      [Wallet, '可用余额', displayAmount(balance, balance.available), 'Stripe 账户当前可用金额', amountTone('income',balance,balance.available)],
+      [CalendarClock, '待结算余额', displayAmount(balance, balance.pending), '尚未转为可用', amountTone('warning',balance,balance.pending)],
+      [Banknote, '成功实扣额', displayAmount(charges, succeeded, 'captured'), succeeded ? '近 24 小时 · 成功 ' + succeeded.length + ' 笔' : '扣款数据不可用', amountTone('income',charges,succeeded,'captured')],
+      [RotateCcw, '成功退款额', displayAmount(refunds, returned), returned ? '近 24 小时 · 成功 ' + returned.length + ' 笔' : '退款数据不可用', amountTone('spend',refunds,returned)]
     ]
   }
   if (!total.value) return []
   const t = total.value
   return [
-    [Wallet, '本站收款额', money(t.grossMinor, currency.value), '按付款时间 · 未扣除退款及手续费'],
-    [CreditCard, '已付订单', t.paid + ' 笔', '含自动续费 ' + t.renewals + ' 笔'],
-    [RotateCcw, '自动续费额', money(t.renewalMinor, currency.value), '已计入本站收款额'],
-    [Activity, '主动支付成功率', rate(t.converted, t.submitted), '已付 ' + t.converted + ' / 已提交 ' + t.submitted + ' 笔']
+    [Wallet, '本站收款额', money(t.grossMinor, currency.value), '按付款时间 · 未扣除退款及手续费', metricTone('income',t.grossMinor)],
+    [CreditCard, '已付订单', t.paid + ' 笔', '含自动续费 ' + t.renewals + ' 笔', metricTone('volume',t.paid)],
+    [RotateCcw, '自动续费额', money(t.renewalMinor, currency.value), '已计入本站收款额', metricTone('income',t.renewalMinor)],
+    [Activity, '主动支付成功率', rate(t.converted, t.submitted), '已付 ' + t.converted + ' / 已提交 ' + t.submitted + ' 笔', metricTone('rate',t.submitted ? t.converted : null)]
   ]
 })
 const accountErrors = computed(() => account.value?.errors.join('，'))
@@ -152,8 +153,8 @@ onBeforeUnmount(() => {
       <p v-if="account?.alerts.length" class="sm-notice bad" role="alert"><BellRing :size="17"/>{{ account.alerts.join('，') }}</p>
       <p v-if="accountErrors" class="sm-notice warn" role="status"><CircleAlert :size="17"/>{{ accountErrors }}</p>
       <p v-if="clipped" class="sm-notice warn" role="status">{{ clipped }}，相关图表和汇总仅覆盖这些记录。</p>
-      <div class="sm-metrics">
-        <article v-for="[icon,label,value,note] in cards" :key="label" class="sm-panel sm-metric">
+      <div class="sm-metrics metric-tiles">
+        <article v-for="[icon,label,value,note,tone] in cards" :key="label" class="sm-panel sm-metric" :data-metric="tone">
           <h3><component :is="icon" :size="17"/>{{ label }}</h3>
           <strong>{{ value }}</strong>
           <small>{{ note }}</small>
@@ -167,7 +168,7 @@ onBeforeUnmount(() => {
             <p class="sm-foot">扣款按创建时间统计，成功率只计算成功和失败的尝试。退款按退款创建时间单独统计。</p>
           </article>
           <article class="sm-panel">
-            <h3><ShieldAlert :size="17"/>争议待回复 <b>{{ account.pending?.length ?? '—' }}</b></h3>
+            <h3><ShieldAlert :size="17"/>争议待回复 <b :data-metric="metricTone('warning', account.pending?.length)">{{ account.pending?.length ?? '—' }}</b></h3>
             <p class="sm-foot">按举证截止时间排序 · 已查看最近 {{ snapshot.disputes.rows?.length ?? '—' }} 笔争议</p>
             <p v-if="snapshot.disputes.error" class="sm-empty">{{ problem(snapshot.disputes.error) }}</p>
             <p v-else-if="!account.pending.length" class="sm-empty">已查看的争议中没有待回复项</p>
@@ -180,7 +181,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="sm-thirds">
           <article class="sm-panel">
-            <h3><Webhook :size="17"/>Webhook 投递异常 <b>{{ count(snapshot.events) }}</b></h3>
+            <h3><Webhook :size="17"/>Webhook 投递异常 <b :data-metric="metricTone('danger', snapshot.events.rows?.length)">{{ count(snapshot.events) }}</b></h3>
             <p class="sm-foot">近 24 小时至少一个端点待投递或已失败的事件。具体端点需在 Stripe 核对。</p>
             <p v-if="snapshot.events.error || !snapshot.events.rows.length" class="sm-empty">{{ snapshot.events.error ? problem(snapshot.events.error) : '未发现待投递或失败事件' }}</p>
             <div v-for="(event,i) in snapshot.events.rows?.slice(0,5)" :key="i" class="sm-row">
@@ -197,7 +198,7 @@ onBeforeUnmount(() => {
             </div>
           </article>
           <article class="sm-panel">
-            <h3><CircleAlert :size="17"/>扣款失败 <b>{{ account.failed?.length ?? '—' }}</b></h3>
+            <h3><CircleAlert :size="17"/>扣款失败 <b :data-metric="metricTone('danger', account.failed?.length)">{{ account.failed?.length ?? '—' }}</b></h3>
             <p class="sm-foot">近 24 小时 · 最近 5 笔失败记录</p>
             <p v-if="snapshot.charges.error || !failedCharges.length" class="sm-empty">{{ snapshot.charges.error ? problem(snapshot.charges.error) : '没有失败记录' }}</p>
             <div v-for="(f,i) in failedCharges" :key="i" class="sm-row"><span>{{ f.failure || '未提供失败码' }}</span><span>{{ stamp(f.created) }}</span></div>
@@ -232,8 +233,8 @@ onBeforeUnmount(() => {
                 <tbody>
                   <tr v-for="row in [...report.rows].reverse()" :key="row.day">
                     <td>{{ row.day.slice(5) }}</td>
-                    <td>{{ money(row.grossMinor,currency).split(' ')[0] }}<small>{{ currency }}</small></td>
-                    <td>{{ row.paid }}</td><td>{{ row.renewals }}</td><td>{{ rate(row.converted,row.submitted) }}<small>{{ row.converted }} / {{ row.submitted }}</small></td>
+                    <td :data-metric="metricTone('income',row.grossMinor)">{{ money(row.grossMinor,currency).split(' ')[0] }}<small>{{ currency }}</small></td>
+                    <td>{{ row.paid }}</td><td>{{ row.renewals }}</td><td :data-metric="metricTone('rate',row.submitted ? row.converted : null)">{{ rate(row.converted,row.submitted) }}<small>{{ row.converted }} / {{ row.submitted }}</small></td>
                   </tr>
                 </tbody>
               </table>
@@ -263,6 +264,7 @@ onBeforeUnmount(() => {
 .sm-panel h3 svg{color:var(--ui-accent)}
 .sm-panel h3 b,.sm-pill{font-size:13px;font-weight:600;border-radius:7px;background:var(--ui-tint);color:var(--ui-accent);padding:3px 8px}
 .sm-panel h3 b{margin-left:auto}
+.sm-panel h3 b[data-metric]{color:var(--metric-ink);background:var(--metric-soft)}
 .sm-tabs{gap:3px;background:var(--ui-track);border-radius:11px;padding:4px}
 .sm-tabs button,.sm-refresh,.sm-link{font:inherit;cursor:pointer;font-weight:600;border:none;gap:7px;min-height:36px;background:transparent;border-radius:8px;padding:7px 14px;color:var(--ui-muted)}
 .sm-tabs [aria-pressed=true]{color:var(--ui-accent);background:var(--ui-paper);box-shadow:0 1px 4px #253d6d17}
@@ -287,7 +289,8 @@ onBeforeUnmount(() => {
 .sm-empty{display:grid;gap:12px;justify-items:center;align-content:center;text-align:center;color:var(--ui-muted);min-height:100px;margin:0}
 .sm-metrics,.sm-grid,.sm-thirds{display:grid;gap:14px;grid-template-columns:repeat(4,minmax(0,1fr));min-width:0}
 .sm-metric{display:flex;flex-direction:column;gap:10px}
-.sm-metric h3{font-size:14px;color:var(--ui-muted);font-weight:550}
+.sm-metric h3{font-size:14px;color:var(--ui-ink);font-weight:550}
+.sm-metric h3 svg,.sm-metric[data-metric] strong{color:var(--metric-ink)}
 .sm-metric strong{font-size:clamp(18px,1.6vw,26px);line-height:1.3;color:var(--ui-ink);letter-spacing:-.02em}
 .sm-metric small{margin-top:auto}
 .sm-grid{grid-template-columns:minmax(0,1.65fr) minmax(310px,1fr)}

@@ -47,6 +47,14 @@ def respond(p, q, domain, role):
         common.update(
             {"from": "2026-12-01", "to": "2026-12-25"},
             dimension="OPERATOR",
+            overview=dict(
+                totalSpendMinor=42000, monthSpendMinor=20000,
+                totalRecoveryMinor=82000, monthRecoveryMinor=28000, monthRoi=1.4,
+            ),
+            summary=dict(
+                spendMinor=9600, customers=16, firstRevenueMinor=4800,
+                firstRoi=0.5, health="LOSS", totalRoi=1.25,
+            ),
             thresholds=dict(
                 profitRoi=1.2, watchBand=0.1, zeroRevenueMinor=900, highSpendMinor=1500
             ),
@@ -60,6 +68,9 @@ def respond(p, q, domain, role):
                     label="示例",
                     firstRoi=0.5,
                     spendMinor=600,
+                    spendRecorded=True,
+                    firstRevenueMinor=300,
+                    health="LOSS",
                     customers=1,
                 )
                 for i in range(1, 17)
@@ -204,6 +215,38 @@ def test(browser, role="admin"):
 
     def click(t):
         pg.get_by_role("button", name=t, exact=True).first.click()
+
+    # A scoped table style used to cover the numeric colour even though the
+    # correct semantic attribute was present. Test the rendered foreground.
+    pg.locator(".marketing-overview article").first.wait_for()
+    pg.locator("#marketing-batches tbody td[data-metric]").first.wait_for()
+    def verify_metrics():
+        stats = pg.evaluate("""() => {
+            const pick = (root, field) => document.querySelector(root + ' [data-metric="' + field + '"]')
+            const header = '.marketing-overview', table = '#marketing-batches tbody'
+            const fields = ['spend','income','rate']
+            return {
+                header: fields.map(key => getComputedStyle(pick(header,key).querySelector('strong')).color),
+                surface: fields.map(key => getComputedStyle(pick(header,key)).backgroundColor),
+                columns: ['spend','income'].map(key => getComputedStyle(pick(table,key)).color),
+                overflow: document.documentElement.scrollWidth - innerWidth,
+            }
+        }""")
+        assert len(set(stats['header'])) == len(set(stats['surface'])) == 3
+        assert stats['columns'] == stats['header'][:2]
+        assert stats['overflow'] <= 1
+        assert pg.locator('.marketing-kpis [data-metric="danger"] .metric-tag').inner_text()=="亏损"
+        assert pg.locator('.marketing-kpis > article').count()==(6 if role=="op" else 8)
+        return stats
+
+    light = verify_metrics()
+    pg.locator(".studio-theme-toggle").click()
+    pg.set_viewport_size(dict(width=390,height=844))
+    night = verify_metrics()
+    assert light['header'] != night['header']
+    assert pg.locator('.marketing-overview').bounding_box()['y'] < pg.locator('.marketing-filter').bounding_box()['y']
+    pg.locator(".studio-theme-toggle").click()
+    pg.set_viewport_size(dict(width=1650,height=827))
 
     click("365 天批次热力表")
     tbl = pg.locator(".heatmap-scroll")

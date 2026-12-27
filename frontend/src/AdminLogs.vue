@@ -1,4 +1,5 @@
 <script setup>
+import { metricTone } from './admin-metrics.js'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Activity, Archive, ChevronDown, Download, Filter, Info, RefreshCw, Search, ShieldCheck, X } from '@lucide/vue'
 import StudioTableFocus from './StudioTableFocus.vue'
@@ -24,6 +25,7 @@ const showStatus = ref(false)
 const maintaining = ref(false)
 const maintenanceError = ref(''), message = ref('')
 const defaults = { level: '', category: '', module: '', path: '', trace_id: '', q: '', http: '', min_ms: '' }
+const levelTones = { ERROR:'danger', WARN:'warning', INFO:'volume' }
 const levels = [['', '全部'], ['ERROR', '错误'], ['WARN', '警告'], ['INFO', '信息']]
 const exact = [['module', '模块'], ['path', '接口路径'], ['trace_id', '追踪编号'], ['http', '状态'], ['min_ms', '最低耗时']]
 const filterLabel = key => key === 'min_ms' ? filters[key] + ' ms' : filters[key]
@@ -245,7 +247,8 @@ onUnmounted(() => {
               <button v-for="[level, label] in levels" :key="level" type="button" :aria-pressed="filters.level === level"
                 :title="level || '全部级别'" @click="filterLevel(level)">
                 <i v-if="level" :class="'mark-' + level"></i>{{ label }}
-                <b v-if="logs.applied && (logs.data.levelCounts || !logs.applied.level || logs.applied.level === level)">{{ systemCount(level ? loadedLevels[level] : (logs.data.levelCounts ? allLevels : logs.data.total)) }}</b>
+                <b v-if="logs.applied && (logs.data.levelCounts || !logs.applied.level || logs.applied.level === level)"
+                   :data-metric="metricTone(levelTones[level],loadedLevels[level])">{{ systemCount(level ? loadedLevels[level] : (logs.data.levelCounts ? allLevels : logs.data.total)) }}</b>
               </button>
             </div>
             <div class="sys-actions">
@@ -389,7 +392,7 @@ onUnmounted(() => {
 .logs-counts .mark-ERROR{background:var(--ui-danger)}
 .logs-counts .mark-WARN{background:var(--amber-10,#d58b0c)}
 .logs-counts .mark-INFO{background:var(--indigo-9)}
-.logs-counts b{font-weight:600;font-size:14px;color:inherit}
+.logs-counts b{font-weight:600;font-size:14px;color:var(--metric-ink,inherit)}
 .logs-counts button{padding-inline:9px}
 .log-retention p,.log-rules{line-height:1.7;font-size:13px;color:var(--ui-muted);overflow-wrap:anywhere}
 .log-rules summary,.archive-fields .sys-caption{display:flex;align-items:center;gap:6px}
