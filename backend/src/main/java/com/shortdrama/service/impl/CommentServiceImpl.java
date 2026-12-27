@@ -189,7 +189,7 @@ public class CommentServiceImpl implements CommentService {
     public Map<String,Object> search(Map<String,String> filters) {
         int page = integer(filters.get("page"), 1), size = integer(filters.get("size"), 20);
         checkPage(page, size);
-        StringBuilder where = new StringBuilder(" FROM nova_comment c JOIN nova_drama d ON d.id=c.drama_id JOIN nova_user u ON u.subject=c.subject LEFT JOIN nova_comment target ON target.id=c.reply_to_id LEFT JOIN nova_user target_user ON target_user.subject=target.subject WHERE 1=1");
+        StringBuilder where = new StringBuilder(" FROM nova_comment c JOIN nova_drama d ON d.id=c.drama_id JOIN nova_user u ON u.subject=c.subject LEFT JOIN nova_comment root_comment ON root_comment.id=c.parent_id LEFT JOIN nova_comment target ON target.id=c.reply_to_id LEFT JOIN nova_user target_user ON target_user.subject=target.subject WHERE 1=1");
         List<Object> args = new ArrayList<>();
         String status = value(filters, "status"), drama = value(filters, "dramaId"), q = value(filters, "q");
         String type=value(filters,"type");
@@ -210,7 +210,7 @@ public class CommentServiceImpl implements CommentService {
         long total = jdbc.queryForObject("SELECT COUNT(*)" + where, Long.class, args.toArray());
         page = lastPage(page, size, total);
         List<Object> listArgs = new ArrayList<>(args); listArgs.add(size); listArgs.add((page - 1) * size);
-        List<Map<String,Object>> items = jdbc.queryForList("SELECT c.id,c.parent_id AS parentId,c.reply_to_id AS replyToId,target.content AS replyToContent,target_user.display_name AS replyToAuthor,(SELECT COUNT(*) FROM nova_comment_like l WHERE l.comment_id=c.id) AS likeCount,c.drama_id AS dramaId,d.title AS dramaTitle,c.subject,u.display_name AS author,u.email,c.episode_number AS episode,c.content,c.status,c.created_at AS createdAt,c.reviewed_at AS reviewedAt,c.reviewed_by AS reviewedBy,c.review_reason AS reviewReason" + where + " ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?", listArgs.toArray());
+        List<Map<String,Object>> items = jdbc.queryForList("SELECT c.id,c.parent_id AS parentId,c.reply_to_id AS replyToId,root_comment.status AS parentStatus,root_comment.content AS parentContent,target.content AS replyToContent,target_user.display_name AS replyToAuthor,(SELECT COUNT(*) FROM nova_comment_like l WHERE l.comment_id=c.id) AS likeCount,c.drama_id AS dramaId,d.title AS dramaTitle,c.subject,u.display_name AS author,u.email,c.episode_number AS episode,c.content,c.status,c.created_at AS createdAt,c.reviewed_at AS reviewedAt,c.reviewed_by AS reviewedBy,c.review_reason AS reviewReason" + where + " ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?", listArgs.toArray());
         for(Map<String,Object> item:items)if(TOPIC_SUBJECT.equals(item.get("subject"))){
             item.put("author",author(item.get("author"),item.get("subject"),item.get("id")));item.put("source","OFFICIAL_TOPIC");item.put("content",topicBody(item.get("content")));
         }
@@ -225,7 +225,7 @@ public class CommentServiceImpl implements CommentService {
         if ("PENDING".equals(status)) throw bad("已审核的评论不能改为待审核");
         String note = reason == null ? "" : reason.trim();
         if (note.length() > 500) throw bad("审核备注不能超过500字");
-        List<Map<String,Object>> rows = jdbc.queryForList("SELECT status FROM nova_comment WHERE id=? FOR UPDATE", id);
+        List<Map<String,Object>> rows = jdbc.queryForList("SELECT status,parent_id FROM nova_comment WHERE id=? FOR UPDATE", id);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
         String previous = rows.get(0).get("status").toString();
         if (!previous.equals(expectedStatus)) throw new ResponseStatusException(HttpStatus.CONFLICT, "评论状态已更新，请刷新后重试");
@@ -233,7 +233,14 @@ public class CommentServiceImpl implements CommentService {
             jdbc.update("UPDATE nova_comment SET status=?,review_reason=?,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?", status, note, reviewer, id);
             jdbc.update("INSERT INTO nova_comment_review(comment_id,from_status,to_status,reason,reviewer) VALUES (?,?,?,?,?)", id, previous, status, note, reviewer);
         }
-        Map<String,Object> result = new LinkedHashMap<>(); result.put("id", id); result.put("status", status); return result;
+        Object parent=rows.get(0).get("parent_id");
+        List<String> parentStates=parent==null ? Collections.emptyList() :
+            jdbc.queryForList("SELECT status FROM nova_comment WHERE id=? FOR UPDATE",String.class,parent);
+        String parentStatus=parentStates.isEmpty()?null:parentStates.get(0);
+        Map<String,Object> result = new LinkedHashMap<>();
+        result.put("id",id);result.put("status",status);result.put("parentStatus",parentStatus);
+        result.put("publiclyVisible","APPROVED".equals(status) && (parent==null || "APPROVED".equals(parentStatus)));
+        return result;
     }
 
     private void requireDrama(int id) { if (jdbc.queryForObject("SELECT COUNT(*) FROM nova_drama WHERE id=?", Integer.class, id) == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Drama not found."); }

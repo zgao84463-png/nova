@@ -6,7 +6,7 @@ import java.util.*;
 public interface AdminUserService {
     Map<String, Object> list(String query, String status, int page, int size);
 
-    void update(String subject, String displayName, String status);
+    void update(String subject,String displayName,String expectedDisplayName,String status,String expectedStatus);
 
     void delete(String subject);
 

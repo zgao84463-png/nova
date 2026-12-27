@@ -139,11 +139,18 @@ class AdminIntegrationTest {
         mvc.perform(get("/api/admin/users").session(session).param("q",subject)).andExpect(jsonPath("$.data.total").value(1))
             .andExpect(jsonPath("$.data.items[0].subject").value(subject));
         mvc.perform(put("/api/admin/users/" + subject).session(session).with(csrf()).contentType("application/json")
-            .content("{\"displayName\":\"后台新昵称\",\"status\":\"ACTIVE\"}")).andExpect(status().isOk());
+            .content("{\"displayName\":\"后台新昵称\",\"expectedDisplayName\":\"原始昵称\"}")).andExpect(status().isOk());
         mvc.perform(get("/api/auth/me").with(oidcLogin().idToken(t -> t.subject(subject))))
             .andExpect(jsonPath("$.data.user.name").value("后台新昵称"));
         mvc.perform(put("/api/admin/users/" + subject).session(session).with(csrf()).contentType("application/json")
-            .content("{\"displayName\":\"后台新昵称\",\"status\":\"DISABLED\"}")).andExpect(status().isOk());
+            .content("{\"expectedStatus\":\"ACTIVE\",\"status\":\"DISABLED\"}")).andExpect(status().isOk());
+        mvc.perform(put("/api/admin/users/"+subject).session(session).with(csrf()).contentType("application/json")
+            .content("{\"displayName\":\"只改昵称\",\"expectedDisplayName\":\"后台新昵称\"}")).andExpect(status().isOk());
+        mvc.perform(put("/api/admin/users/"+subject).session(session).with(csrf()).contentType("application/json")
+            .content("{\"displayName\":\"过期昵称\",\"expectedDisplayName\":\"后台新昵称\"}")).andExpect(status().isConflict());
+        mvc.perform(put("/api/admin/users/"+subject).session(session).with(csrf()).contentType("application/json")
+            .content("{\"displayName\":\"旧表单\",\"status\":\"ACTIVE\"}")).andExpect(status().isConflict());
+        assertEquals("只改昵称",jdbc.queryForObject("SELECT display_name FROM nova_user WHERE subject=?",String.class,subject));
         mvc.perform(get("/api/admin/users").session(session).param("q",subject).param("status","ACTIVE"))
             .andExpect(jsonPath("$.data.total").value(0));
         mvc.perform(get("/api/me/favorites").with(oidcLogin().idToken(t -> t.subject(subject)))).andExpect(status().isForbidden());

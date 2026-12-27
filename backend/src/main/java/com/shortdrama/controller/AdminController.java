@@ -132,7 +132,7 @@ public class AdminController {
     /** 用户列表与关键词搜索。 */
     @GetMapping("/users") public R users(@AuthenticationPrincipal OidcUser user, HttpSession session, @RequestParam(defaultValue = "") String q, @RequestParam(defaultValue = "") String status, @RequestParam(defaultValue = "1") int page,@RequestParam(defaultValue = "20") int size) { access.requireAdmin(session); return R.data(users.list(q, status, page,size)); }
     /** 修改用户展示名或启用状态。 */
-    @PutMapping("/users/{subject}") public R updateUser(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable String subject, @RequestBody UserRequest request) { access.requireAdmin(session); users.update(subject, request.displayName, request.status); return R.ok(); }
+    @PutMapping("/users/{subject}") public R updateUser(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable String subject, @RequestBody UserRequest request) { access.requireAdmin(session); users.update(subject,request.displayName,request.expectedDisplayName,request.status,request.expectedStatus); return R.ok(); }
     /** 管理员可查看游客及注册用户最近的本站行为，仍使用独立后台认证。 */
     @GetMapping("/users/{subject}/activity") public R userActivity(HttpSession session,@PathVariable String subject){access.requireAdmin(session);return R.data(users.activity(subject));}
     /** 管理员分页读取完整行为历史。 */
@@ -180,7 +180,7 @@ public class AdminController {
     /** 剧集元数据请求体。 */
     public static class EpisodeRequest { public Integer episodeId; public String title, videoUrl; public Boolean sample = false; }
     /** 用户资料请求体。 */
-    public static class UserRequest { public String displayName, status; }
+    public static class UserRequest { public String displayName, expectedDisplayName, status, expectedStatus; }
     /** 返回任务确认及同步目标，前端可提示原片已经归入对应短剧文件夹。 */
     private Map<String, Object> jobView(TranscodeJobEntity job) {
         Map<String, Object> m = new LinkedHashMap<>(); m.put("id", job.getId()); m.put("status", job.getStatus()); m.put("progress", job.getProgress());

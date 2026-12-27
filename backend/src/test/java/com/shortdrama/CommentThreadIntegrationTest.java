@@ -137,4 +137,15 @@ class CommentThreadIntegrationTest {
             assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_comment_like WHERE comment_id=?",Integer.class,root));
         }finally{pool.shutdownNow();pool.awaitTermination(20,TimeUnit.SECONDS);catalog.delete(drama);jdbc.update("DELETE FROM nova_user WHERE subject IN ('thread-a','thread-b')");}
     }
+
+    @Test void approvingReplyBelowHiddenRootIsNotPublic() {
+        String root=approve("thread-a","主评",null);
+        String reply=submit("thread-b","回复",root);
+        comments.review(root,"APPROVED","HIDDEN","","test");
+        Map<String,Object> outcome=comments.review(reply,"PENDING","APPROVED","","test");
+        assertEquals(false,outcome.get("publiclyVisible"));
+        assertEquals("HIDDEN",outcome.get("parentStatus"));
+        comments.review(root,"HIDDEN","APPROVED","","test");
+        assertEquals(true,comments.review(reply,"APPROVED","APPROVED","","test").get("publiclyVisible"));
+    }
 }

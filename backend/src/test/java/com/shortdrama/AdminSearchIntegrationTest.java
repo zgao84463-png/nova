@@ -63,4 +63,19 @@ class AdminSearchIntegrationTest {
         MockHttpSession s=new MockHttpSession();s.setAttribute("NOVA_ADMIN_AUTH",true);mvc.perform(get("/api/admin/search/users").session(s).param("accountKind","invalid")).andExpect(status().isBadRequest());
         mvc.perform(get("/api/admin/search/users").session(s).param("q",prefix)).andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
     }
+
+    @Test void liveFilterAndOrderSearchExcludeSandboxMockAndUnpaid() {
+        String first=UUID.randomUUID().toString().replace("-","");
+        String[] modes={"stripe","mock","stripe_test","stripe"};
+        for(int i=0;i<4;i++){
+            user(String.valueOf(i),"EMAIL","ACTIVE","2025-01-01");
+            jdbc.update("INSERT INTO nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,currency,coins,duration_hours,mode,status,created_at,expires_at) VALUES (?,?,?,'fixture','测试','COINS',499,'USD',500,0,?,?,NOW(),NOW())",
+                i==0?first:UUID.randomUUID().toString().replace("-",""),prefix+i,prefix+i,modes[i],i==3?"PENDING":"PAID");
+        }
+        Map<String,String> f=filter();f.put("paid","yes");
+        Map<String,Object> all=search.users(f);assertEquals(3,count(all));
+        assertTrue(all.toString().contains("沙盒"));assertTrue(all.toString().contains("模拟"));
+        f.put("paid","live");assertEquals(1,count(search.users(f)));
+        f.clear();f.put("q",first);assertEquals(1,count(search.users(f)));
+    }
 }

@@ -47,13 +47,26 @@ public class AdminUserServiceImpl implements AdminUserService {
         return data;
     }
 
-    /** 修改展示名和启用状态；Google subject 作为身份标识不允许人工修改。 */
+    /** 每次只更新明确提交的字段，比较旧值后再写，避免跨页面撤销禁用。 */
     @Override
-    public void update(String subject, String displayName, String status) {
-        checkStatus(status);
-        String name = AdminCatalogValidation.text(displayName, 255, "显示名称", true);
-        requireUser(subject);
-        jdbc.update("UPDATE nova_user SET display_name = ?, status = ? WHERE subject = ?", name, status, subject);
+    @Transactional
+    public void update(String subject,String displayName,String expectedDisplayName,String status,String expectedStatus) {
+        if((displayName==null)==(status==null))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"请刷新页面，分别修改昵称和账号状态");
+        List<Map<String,Object>> rows=jdbc.queryForList("SELECT display_name,status FROM nova_user WHERE subject=? FOR UPDATE",subject);
+        if(rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"用户不存在");
+        Map<String,Object> before=rows.get(0);
+        if(displayName!=null) {
+            String name=AdminCatalogValidation.text(displayName,255,"显示名称",true);
+            if(!Objects.toString(before.get("display_name"),"").equals(expectedDisplayName))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"昵称已被其他人修改，请重新读取后再保存");
+            jdbc.update("UPDATE nova_user SET display_name=? WHERE subject=?",name,subject);
+        } else {
+            checkStatus(status);
+            if(!status.equals(expectedStatus) && Objects.equals(expectedStatus,before.get("status")))
+                jdbc.update("UPDATE nova_user SET status=? WHERE subject=?",status,subject);
+            else throw new ResponseStatusException(HttpStatus.CONFLICT,"账号状态已变化，请刷新后再操作");
+        }
     }
 
     /** 先清理用户收藏和观看进度，再删除用户；有效 Google 身份下次登录可重新注册。 */
@@ -126,7 +139,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM ("+sql+") history"+where+" ORDER BY created_at DESC,record_id DESC LIMIT ? OFFSET ?",args.toArray());
         for(Map<String,Object> row:rows){Object cancel=row.get("cancel_at_period_end");row.put("cancel_at_period_end",Boolean.TRUE.equals(cancel)||(cancel instanceof Number&&((Number)cancel).intValue()!=0));}
         Map<String,Object> out=new LinkedHashMap<>();out.put("total",total);out.put("page",page);out.put("size",size);
-        out.put("items",AdminTime.utcRows(rows,"created_at","paid_at","failed_at","next_retry_at","period_end"));return out;
+        out.put("items",AdminTime.utcRows(rows,"created_at","order_created_at","paid_at","failed_at","next_retry_at","period_end"));return out;
     }
 
     private String consumptionSelect() {
@@ -135,7 +148,7 @@ public class AdminUserServiceImpl implements AdminUserService {
             "CASE WHEN o.status='PENDING' AND o.expires_at<=UTC_TIMESTAMP() THEN 'EXPIRED' WHEN o.status='PENDING' AND f.id IS NOT NULL THEN 'FAILED' ELSE o.status END AS status,"+
             "COALESCE(i.id,'') AS invoice_id,COALESCE(i.subscription_id,c.subscription_id,'') AS subscription_id,"+
             "s.status AS subscription_status,s.cancel_at_period_end,s.period_end,o.created_at,o.paid_at,"+
-            "f.happened_at AS failed_at,f.next_retry_at,f.code,f.decline_code,f.reason AS failure_reason "+
+            "f.happened_at AS failed_at,f.next_retry_at,f.code,f.decline_code,f.reason AS failure_reason,o.created_at AS order_created_at,o.currency AS order_currency "+
             "FROM nova_payment_order o LEFT JOIN nova_stripe_invoice i ON i.order_id=o.id "+
             "LEFT JOIN nova_stripe_checkout c ON c.order_id=o.id "+
             "LEFT JOIN nova_payment_failure f ON f.id=(SELECT last_failure.id FROM nova_payment_failure last_failure WHERE last_failure.order_id=o.id AND last_failure.stage<>'RENEWAL' AND last_failure.source='STRIPE' AND (last_failure.subject IS NULL OR last_failure.subject=o.subject) ORDER BY last_failure.happened_at DESC,last_failure.id DESC LIMIT 1) AND o.status<>'PAID' "+
@@ -146,7 +159,7 @@ public class AdminUserServiceImpl implements AdminUserService {
             "CASE WHEN f.event_type='invoice.payment_action_required' THEN 'REQUIRES_ACTION' ELSE 'FAILED' END,"+
             "f.invoice_id,f.subscription_id,s.status,s.cancel_at_period_end,s.period_end,"+
             "(SELECT MIN(first_failure.happened_at) FROM nova_payment_failure first_failure WHERE first_failure.order_id=f.order_id AND first_failure.invoice_id=f.invoice_id AND first_failure.environment=f.environment AND first_failure.source='STRIPE' AND first_failure.stage='RENEWAL'),"+
-            "NULL,f.happened_at,f.next_retry_at,f.code,f.decline_code,f.reason "+
+            "NULL,f.happened_at,f.next_retry_at,f.code,f.decline_code,f.reason,o.created_at,o.currency "+
             "FROM nova_payment_failure f JOIN nova_payment_order o ON o.id=f.order_id "+
             "LEFT JOIN nova_stripe_subscription s ON s.id=f.subscription_id AND s.subject=o.subject AND s.environment=f.environment "+
             "WHERE o.subject=? AND (f.subject IS NULL OR f.subject=o.subject) AND f.source='STRIPE' AND f.stage='RENEWAL' "+
