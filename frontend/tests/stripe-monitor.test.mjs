@@ -1,7 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accountFailures, accountReport, amounts, dailyReport, money, rate, siteFailures } from '../src/stripe-monitor.js'
+import { accountFailures, accountReport, amounts, dailyReport, money, problem, rate, siteFailures } from '../src/stripe-monitor.js'
 import { adminReadTimeout } from '../src/admin-read.js'
+
+test('a dedicated-key error does not prompt a change to the checkout account', () => {
+  assert.match(problem('monitor_credential'), /独立监控密钥配置不可用/)
+  assert.match(problem('monitor_identity'), /无法确认监控密钥与收款账户一致/)
+  assert.match(problem('mismatch'), /所选账户不匹配/)
+})
 
 test('Stripe uses integer minor units and currency buckets', () => {
   assert.equal(money(-29, 'usd'), '-0.29 USD')

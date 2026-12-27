@@ -1,6 +1,7 @@
 package com.shortdrama.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.shortdrama.config.StripeMonitorKey;
 import com.shortdrama.service.StripeAccountService.Credentials;
 import com.stripe.StripeClient;
 import com.stripe.model.Charge;
@@ -12,11 +13,17 @@ import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class StripeMonitorReaderTest {
     private HttpServer server;
     private StripeMonitorReader reader;
     private final Queue<String> requests = new ConcurrentLinkedQueue<>();
+    private final Queue<String> originalPaths = new ConcurrentLinkedQueue<>();
+    private final StripeMonitorKey keys = mock(StripeMonitorKey.class);
+    private final Credentials original = new Credentials("a","legacy-config","rk_live_"+UUID.randomUUID().toString().replace("-",""),"","");
+    private final Credentials monitor = new Credentials("a","acct_monitor","rk_live_"+UUID.randomUUID().toString().replace("-",""),"","");
+    private volatile String otherAccountFor="";
     private final String demoKey = "rk_test_" + UUID.randomUUID().toString().replace("-", "");
     private final Credentials demo = new Credentials("primary","acct_monitor",demoKey,"","");
     private final ObjectMapper json = new ObjectMapper();
@@ -25,6 +32,8 @@ class StripeMonitorReaderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
+            String bearer = exchange.getRequestHeaders().getFirst("Authorization");
+            if (("Bearer " + original.secret).equals(bearer)) originalPaths.add(path);
             requests.add(exchange.getRequestMethod()+" "+URLDecoder.decode(exchange.getRequestURI().toString(),"UTF-8"));
             int status = 200;
             String body;
@@ -41,6 +50,8 @@ class StripeMonitorReaderTest {
             if (path.equals("/v1/charges") && exchange.getRequestURI().getQuery().contains("starting_after="))
                 body=list(path,"{\"id\":\"ch_previous\",\"object\":\"charge\",\"status\":\"failed\",\"failure_code\":\"card_declined\",\"payment_intent\":\"pi_private\",\"created\":101}")
                     .replace("\"has_more\":true","\"has_more\":false");
+            if (path.equals("/v1/account") && ("Bearer " + otherAccountFor).equals(bearer))
+                body=body.replace("acct_monitor","acct_other");
             byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type","application/json");
             exchange.sendResponseHeaders(status, bytes.length);
@@ -48,7 +59,7 @@ class StripeMonitorReaderTest {
             exchange.close();
         });
         server.start();
-        reader = new StripeMonitorReader() {
+        reader = new StripeMonitorReader(keys) {
             @Override StripeClient client(String key) {
                 return StripeClient.builder().setApiKey(key).setApiBase("http://127.0.0.1:"+server.getAddress().getPort())
                     .setMaxNetworkRetries(0).setConnectTimeout(1000).setReadTimeout(2000).build();
@@ -59,6 +70,41 @@ class StripeMonitorReaderTest {
         return "{\"object\":\"list\",\"url\":\""+url+"\",\"data\":["+data+"],\"has_more\":true}";
     }
     @AfterEach void stop(){ reader.shutdown();server.stop(0); }
+
+    @Test void financialRequestsUseOnlyDedicatedClientAfterBothIdentitiesMatch() throws Exception {
+        when(keys.load(original,"live")).thenReturn(monitor);
+        Map<String,Object> result=reader.read(original,"live");
+        assertEquals(true,result.get("dedicated"));
+        assertEquals(Collections.singletonList("/v1/account"),new ArrayList<>(originalPaths));
+        assertEquals(9,requests.size());
+        assertTrue(requests.stream().allMatch(path -> path.startsWith("GET /v1/")));
+        String response=json.writeValueAsString(result);
+        assertFalse(response.contains(original.secret) || response.contains(monitor.secret) || response.contains("acct_"));
+        assertSame(result, reader.read(original,"live"));
+        Credentials rotated = new Credentials("a","acct_monitor",monitor.secret+"rotated","","");
+        when(keys.load(original,"live")).thenReturn(rotated);
+        assertNotSame(result,reader.read(original,"live"));
+        assertEquals(2,originalPaths.size());
+        assertEquals(18,requests.size());
+    }
+    @Test void wrongDedicatedOrLegacyIdentityStopsBeforeReadingAnyFinancialData() {
+        when(keys.load(original,"live")).thenReturn(monitor);
+        otherAccountFor=monitor.secret;
+        assertEquals(Collections.singletonMap("error","mismatch"),reader.read(original,"live"));
+        assertEquals(2,requests.size());
+        // Rotating the original credential invalidates the previous 60-second error snapshot.
+        Credentials changed = new Credentials("a","legacy-config",original.secret+"rotated","","");
+        when(keys.load(changed,"live")).thenReturn(monitor);
+        otherAccountFor=changed.secret;
+        assertEquals(Collections.singletonMap("error","mismatch"),reader.read(changed,"live"));
+        assertEquals(4,requests.size());
+        assertTrue(requests.stream().allMatch("GET /v1/account"::equals));
+    }
+    @Test void corruptMonitoringConfigDoesNotFallBackToThePaymentKey() {
+        when(keys.load(original,"live")).thenThrow(new IllegalStateException("private failure"));
+        assertEquals(Collections.singletonMap("error","monitor_credential"),reader.read(original,"live"));
+        assertTrue(requests.isEmpty());
+    }
 
     @Test void sdkOnlyReadsAndWhitelistsFieldsEvenOnPartialDenials() throws Exception {
         Map<String,Object> result=reader.read(demo,"test");

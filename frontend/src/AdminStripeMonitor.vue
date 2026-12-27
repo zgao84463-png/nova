@@ -134,6 +134,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
       <div class="sm-inline">
+        <span v-if="snapshot?.dedicated" class="sm-pill" title="仅用于查看所选账户的数据，不改变收款配置">独立监控密钥</span>
         <span v-if="data" class="sm-pill" :class="{warn:data.environment==='test'}">{{ data.environment==='live' ? '正式环境' : '测试环境' }}</span>
         <span v-if="updated" class="sm-caption" :class="{warn:stale}">{{ stale ? '旧数据' : '更新于' }} {{ adminDate(updated).slice(5) }} UTC−7</span>
       </div>
@@ -142,7 +143,7 @@ onBeforeUnmount(() => {
     <p v-if="busy && !data" class="sm-panel sm-empty" role="status">正在读取{{ view==='account' ? ' Stripe 账户状态和交易' : '本站订单与订阅' }}…</p>
     <div v-if="snapshot?.error" class="sm-panel sm-empty" role="alert">
       <CircleAlert :size="22"/>{{ problem(snapshot.error) }}
-      <button class="sm-link" @click="$emit('navigate','billing')">查看收款配置 <ArrowUpRight :size="15"/></button>
+      <button v-if="snapshot.error==='unconfigured'" class="sm-link" @click="$emit('navigate','billing')">查看收款配置 <ArrowUpRight :size="15"/></button>
     </div>
 
     <template v-if="account || report">

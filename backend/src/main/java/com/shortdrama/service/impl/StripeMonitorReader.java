@@ -2,6 +2,7 @@ package com.shortdrama.service.impl;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.shortdrama.config.StripeMonitorKey;
 import com.shortdrama.service.StripeAccountService.Credentials;
 import com.shortdrama.service.PaymentFailureCodes;
 import com.shortdrama.service.StripeFailureReasons;
@@ -22,6 +23,9 @@ import org.springframework.stereotype.Component;
 /** SDK reads only. No payment client, write transaction, global key, raw SDK object or error body in the cache. */
 @Component
 public class StripeMonitorReader {
+    private final StripeMonitorKey monitorKey;
+    private final Cache<String,Boolean> verifiedAccounts = Caffeine.newBuilder()
+        .maximumSize(8).expireAfterWrite(10, TimeUnit.MINUTES).build();
     private final Cache<String,Map<String,Object>> snapshots = Caffeine.newBuilder()
         .maximumSize(32).expireAfterWrite(60, TimeUnit.SECONDS).build();
     private final ExecutorService workers = new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,
@@ -31,14 +35,53 @@ public class StripeMonitorReader {
             return thread;
         });
 
+    public StripeMonitorReader(StripeMonitorKey monitorKey) { this.monitorKey = monitorKey; }
+
     @PreDestroy public void shutdown() { workers.shutdownNow(); }
 
     Map<String,Object> read(Credentials credentials, String env) {
         if (credentials.secret == null || !credentials.secret.matches("[sr]k_" + env + "_[a-zA-Z0-9]{20,}"))
             return fields("error", "unconfigured");
-        // A credential edit or environment switch must invalidate even an unexpired snapshot.
+        Credentials dedicated;
+        try {
+            dedicated = monitorKey.load(credentials, env);
+        } catch (IllegalStateException unavailable) {
+            return fields("error", "monitor_credential");
+        }
+        // Both key rotations and account switches invalidate cached identity and financial data.
         String key = env + "/" + credentials.profile + "/" + credentials.account + "/" + fingerprint(credentials.secret);
-        return snapshots.get(key, ignored -> snapshot(client(credentials.secret), credentials.account));
+        if (dedicated == null)
+            return snapshots.get(key, ignored -> snapshot(client(credentials.secret), credentials.account, null));
+        String binding = key + "/" + dedicated.account + "/" + fingerprint(dedicated.secret);
+        return snapshots.get(binding, ignored -> dedicatedSnapshot(binding, credentials, dedicated));
+    }
+
+    private Map<String,Object> dedicatedSnapshot(String binding, Credentials original, Credentials dedicated) {
+        // The legacy profile stores a placeholder, not a Stripe account ID. Check /v1/account
+        // with both clients before requesting any financial resources. Never merge two snapshots.
+        StripeClient monitor = client(dedicated.secret);
+        Account verified = null;
+        if (verifiedAccounts.getIfPresent(binding) == null) {
+            List<Callable<Account>> checks = Arrays.asList(
+                () -> client(original.secret).v1().accounts().retrieveCurrent(),
+                () -> monitor.v1().accounts().retrieveCurrent());
+            try {
+                List<Future<Account>> results = workers.invokeAll(checks, 5, TimeUnit.SECONDS);
+                Account current = results.get(0).get();
+                verified = results.get(1).get();
+                if (!dedicated.account.equals(current.getId()) || !dedicated.account.equals(verified.getId()))
+                    return fields("error", "mismatch");
+                verifiedAccounts.put(binding, true);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return fields("error", "interrupted");
+            } catch (ExecutionException | CancellationException | RejectedExecutionException ex) {
+                return fields("error", "monitor_identity");
+            }
+        }
+        Map<String,Object> result = snapshot(monitor, dedicated.account, verified);
+        if (!result.containsKey("error")) result.put("dedicated", true);
+        return result;
     }
 
     StripeClient client(String key) {
@@ -55,11 +98,11 @@ public class StripeMonitorReader {
         }
     }
 
-    private Map<String,Object> snapshot(StripeClient client, String accountId) {
+    private Map<String,Object> snapshot(StripeClient client, String accountId, Account verified) {
         Instant now = Instant.now();
         long since = now.getEpochSecond() - 86400L;
         Map<String,Callable<Map<String,Object>>> calls = new LinkedHashMap<>();
-        calls.put("access", () -> access(client.v1().accounts().retrieveCurrent(), accountId));
+        calls.put("access", () -> access(verified == null ? client.v1().accounts().retrieveCurrent() : verified, accountId));
         calls.put("balance", () -> balance(client.v1().balance().retrieve()));
         calls.put("charges", () -> charges(client, since, now.getEpochSecond()));
         calls.put("refunds", () -> recent(client.v1().refunds().list(RefundListParams.builder().setLimit(100L)

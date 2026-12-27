@@ -16,6 +16,14 @@ import org.springframework.core.env.*;
 public final class R2SecretEnvelope {
     private R2SecretEnvelope() { }
     public static Map<String,String> decrypt(Path envelopePath,Path keyPath)throws Exception{
+        Map<String,String> config = openEnvelope(envelopePath,keyPath);
+        for(String name:Arrays.asList("access_key","secret_key","bucket","endpoint","public_domain"))if(config.get(name)==null||config.get(name).trim().isEmpty())throw new IllegalArgumentException("加密 R2 配置字段不完整");
+        if(!config.get("endpoint").matches("https://[a-f0-9]{32}\\.r2\\.cloudflarestorage\\.com")||!config.get("public_domain").startsWith("https://"))throw new IllegalArgumentException("加密 R2 配置端点无效");
+        return config;
+    }
+
+    // Same server envelope, separate purpose-specific validation and consumers.
+    static Map<String,String> openEnvelope(Path envelopePath,Path keyPath)throws Exception{
         ObjectMapper json=new ObjectMapper();Map<String,String> envelope=json.readValue(envelopePath.toFile(),new TypeReference<Map<String,String>>(){});
         String pem=new String(Files.readAllBytes(keyPath),StandardCharsets.US_ASCII);
         boolean pkcs1=pem.contains("BEGIN RSA PRIVATE KEY");
@@ -31,10 +39,7 @@ public final class R2SecretEnvelope {
         try{
             Cipher aes=Cipher.getInstance("AES/GCM/NoPadding");aes.init(Cipher.DECRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,Base64.getDecoder().decode(envelope.get("iv"))));
             plain=aes.doFinal(Base64.getDecoder().decode(envelope.get("ciphertext")));
-            Map<String,String> config=json.readValue(plain,new TypeReference<Map<String,String>>(){});
-            for(String name:Arrays.asList("access_key","secret_key","bucket","endpoint","public_domain"))if(config.get(name)==null||config.get(name).trim().isEmpty())throw new IllegalArgumentException("加密 R2 配置字段不完整");
-            if(!config.get("endpoint").matches("https://[a-f0-9]{32}\\.r2\\.cloudflarestorage\\.com")||!config.get("public_domain").startsWith("https://"))throw new IllegalArgumentException("加密 R2 配置端点无效");
-            return config;
+            return json.readValue(plain,new TypeReference<Map<String,String>>(){});
         }finally{Arrays.fill(key,(byte)0);Arrays.fill(encoded,(byte)0);if(plain!=null)Arrays.fill(plain,(byte)0);}
     }
     private static byte[] der(int tag,byte[] data)throws Exception{

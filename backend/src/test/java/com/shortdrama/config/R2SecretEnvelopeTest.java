@@ -1,6 +1,7 @@
 package com.shortdrama.config;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.shortdrama.service.StripeAccountService.Credentials;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -24,6 +25,9 @@ class R2SecretEnvelopeTest {
         KeyPairGenerator generator=KeyPairGenerator.getInstance("RSA");generator.initialize(2048);pair=generator.generateKeyPair();key=directory.resolve("key.pem");sealed=directory.resolve("r2.json");
         Files.write(key,("-----BEGIN PRIVATE KEY-----\n"+Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded())+"\n-----END PRIVATE KEY-----\n").getBytes(StandardCharsets.US_ASCII));
         Map<String,String> config=new HashMap<>();config.put("access_key","fixture-access");config.put("secret_key","fixture-secret");config.put("bucket","fixture");config.put("endpoint","https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com");config.put("public_domain","https://fixture.example.com");
+        seal(config,sealed);
+    }
+    private void seal(Map<String,String> config, Path sealed)throws Exception{
         byte[] aesKey=new byte[32],iv=new byte[12];new SecureRandom().nextBytes(aesKey);new SecureRandom().nextBytes(iv);
         Cipher aes=Cipher.getInstance("AES/GCM/NoPadding");aes.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(aesKey,"AES"),new GCMParameterSpec(128,iv));
         Cipher rsa=Cipher.getInstance("RSA/ECB/OAEPPadding");rsa.init(Cipher.ENCRYPT_MODE,pair.getPublic(),new OAEPParameterSpec("SHA-256","MGF1",MGF1ParameterSpec.SHA256,PSource.PSpecified.DEFAULT));
@@ -31,6 +35,53 @@ class R2SecretEnvelopeTest {
     }
     private StandardEnvironment configured(){
         StandardEnvironment env=new StandardEnvironment();Map<String,Object> p=new HashMap<>();p.put("app.r2.sealed-config",sealed.toString());p.put("app.r2.sealing-key",key.toString());p.put("app.r2.access-key-id","previous");env.getPropertySources().addFirst(new MapPropertySource("fixture",p));return env;
+    }
+    @Test void monitoringEnvelopeIsPurposeBoundAndNeverBecomesAPaymentProperty() throws Exception {
+        StandardEnvironment env=configured();
+        StripeMonitorKey keys=new StripeMonitorKey(env);
+        Credentials legacy=new Credentials("original","legacy-config","original","","");
+        assertNull(keys.load(legacy,"live"));
+        Path sidecar=directory.resolve("stripe-monitor.sealed.json");
+        String example="rk_live_"+UUID.randomUUID().toString().replace("-","");
+        Map<String,String> fields=new HashMap<>();
+        fields.put("account","acct_example");
+        fields.put("purpose","stripe-monitor-live-v1");
+        fields.put("secret",example);
+        seal(fields,sidecar);
+        assertTrue(example.equals(keys.load(legacy,"live").secret));
+        assertEquals("acct_example",keys.load(new Credentials("base","","original","",""),"live").account);
+        assertNull(keys.load(legacy,"test"));
+        assertNull(keys.load(new Credentials("other","acct_different","other","",""),"live"));
+        assertEquals("original",legacy.secret);
+        R2SecretEnvelope.enhance(env);
+        assertEquals("fixture-secret",env.getProperty("app.r2.secret-access-key"));
+        assertNull(env.getProperty("app.stripe.secret-key"));
+        assertThrows(IllegalArgumentException.class,()->R2SecretEnvelope.decrypt(sidecar,key));
+        assertFalse(new String(Files.readAllBytes(sidecar),StandardCharsets.US_ASCII).contains(example));
+    }
+    @Test void invalidConfigurationFailsClosedAndDoesNotDiscloseAValue() throws Exception {
+        StandardEnvironment env=configured();
+        StripeMonitorKey keys=new StripeMonitorKey(env);
+        Credentials legacy=new Credentials("original","legacy-config","original","","");
+        Path sidecar=directory.resolve("stripe-monitor.sealed.json");
+        Files.copy(sealed,sidecar);
+        assertThrows(IllegalStateException.class,()->keys.load(legacy,"live"));
+        for (String prefix : Arrays.asList("sk_live_","rk_test_")) {
+            Map<String,String> fields=new HashMap<>();
+            fields.put("purpose","stripe-monitor-live-v1");
+            fields.put("account","acct_example");
+            fields.put("secret",prefix+UUID.randomUUID().toString().replace("-",""));
+            seal(fields,sidecar);
+            assertThrows(IllegalStateException.class,()->keys.load(legacy,"live"));
+        }
+        Files.write(sidecar,"invalid-private-input".getBytes(StandardCharsets.UTF_8));
+        IllegalStateException failure=assertThrows(IllegalStateException.class,()->keys.load(legacy,"live"));
+        assertNull(failure.getCause());
+        assertFalse(failure.getMessage().contains("private-input"));
+        assertNull(keys.load(new Credentials("another","acct_other","other","",""),"live"));
+        Files.delete(sidecar);
+        env.getPropertySources().addFirst(new MapPropertySource("explicit",Collections.singletonMap("app.stripe.monitor-sealed-config",sidecar.toString())));
+        assertThrows(IllegalStateException.class,()->keys.load(legacy,"live"));
     }
     @Test void validCiphertextLoadsOnlyMemoryProperties()throws Exception{
         StandardEnvironment env=configured();R2SecretEnvelope.enhance(env);assertEquals("fixture-access",env.getProperty("app.r2.access-key-id"));assertEquals("fixture-secret",env.getProperty("app.r2.secret-access-key"));
