@@ -31,7 +31,7 @@ public class StripeMonitorReader {
         .maximumSize(32).expireAfterWrite(60, TimeUnit.SECONDS).build();
     private final Cache<String,Map<String,Object>> recent = Caffeine.newBuilder()
         .maximumSize(32).expireAfterWrite(5, TimeUnit.MINUTES).build();
-    private final Cache<String,Map<String,Object>> orderReports = Caffeine.newBuilder()
+    private final Cache<String,FutureTask<Map<String,Object>>> orderReports = Caffeine.newBuilder()
         .maximumSize(128).expireAfterWrite(60, TimeUnit.SECONDS).build();
     // Only IDs returned in a verified, short-lived snapshot may be opened. A client
     // can never choose an arbitrary Stripe path, charge or dispute to retrieve.
@@ -82,7 +82,8 @@ public class StripeMonitorReader {
         String binding = scope(credentials, env, dedicated);
         try {
             Load load = snapshots.get(binding, ignored -> start(binding, credentials, dedicated));
-            if (load.complete.isDone() || !preview) return load.complete.get(18, TimeUnit.SECONDS);
+            if (load.complete.isDone() || !preview)
+                return delivered(binding, load, load.complete.get(18, TimeUnit.SECONDS));
             Map<String,Object> previous = recent.getIfPresent(binding);
             if (previous != null && (dedicated == null || verifiedAccounts.getIfPresent(binding) != null)) {
                 Map<String,Object> cached = new LinkedHashMap<>(previous);
@@ -90,7 +91,7 @@ public class StripeMonitorReader {
                 return cached;
             }
             Map<String,Object> early = load.preview.get(18, TimeUnit.SECONDS);
-            return load.complete.getNow(early);
+            return delivered(binding, load, load.complete.getNow(early));
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             return fields("error", "interrupted");
@@ -99,6 +100,26 @@ public class StripeMonitorReader {
         } catch (ExecutionException | RejectedExecutionException ex) {
             return fields("error", "busy");
         }
+    }
+
+    private static boolean retryable(Object code) {
+        return "unavailable".equals(code) || "timeout".equals(code)
+            || "interrupted".equals(code) || "busy".equals(code);
+    }
+
+    private Map<String,Object> delivered(String binding, Load load, Map<String,Object> result) {
+        // A preview and the subsequent full request must share the same in-flight work.
+        // Evict only after delivering the complete error, and never evict a newer load.
+        if (Boolean.TRUE.equals(result.get("partial"))) return result;
+        boolean retry = retryable(result.get("error"));
+        for (Object section : result.values()) {
+            if (!(section instanceof Map)) continue;
+            Object error = ((Map<?,?>)section).get("error");
+            if ("limited".equals(error)) return result; // respect provider backoff across the snapshot
+            retry |= retryable(error);
+        }
+        if (retry) snapshots.asMap().remove(binding, load);
+        return result;
     }
 
     private Load start(String binding, Credentials original, Credentials dedicated) {
@@ -152,7 +173,10 @@ public class StripeMonitorReader {
         String object = reference == null ? references.getIfPresent(binding + "/" + handle) : null;
         if (reference == null && object == null) return fields("error", "expired_record");
         String cacheKey = reference == null ? "record:" + object : "order:" + reference.scope();
-        return orderReports.get(binding + "/" + fingerprint(cacheKey), ignored ->
+        String key = binding + "/" + fingerprint(cacheKey);
+        // Share the provider read even during an outage. Run outside Caffeine's atomic
+        // mapping function so a slow network call never holds the cache's write lock.
+        FutureTask<Map<String,Object>> task = orderReports.get(key, ignored -> new FutureTask<>(() ->
             authorized(binding, original, dedicated, (client, verified) -> {
                 try {
                     if (dedicated == null && original.account != null && original.account.startsWith("acct_")
@@ -166,7 +190,22 @@ public class StripeMonitorReader {
                 } catch (RuntimeException ex) {
                     return fields("error", "unavailable");
                 }
-            }));
+            })));
+        task.run();
+        try {
+            Map<String,Object> result = task.get(18, TimeUnit.SECONDS);
+            if (retryable(result.get("error")) || retryable(result.get("invoiceError"))
+                || retryable(result.get("disputeError"))) orderReports.asMap().remove(key, task);
+            return result;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return fields("error", "interrupted");
+        } catch (TimeoutException ex) {
+            return fields("error", "timeout");
+        } catch (ExecutionException | CancellationException ex) {
+            orderReports.asMap().remove(key, task);
+            return fields("error", "unavailable");
+        }
     }
 
     private Map<String,Object> authorized(String binding, Credentials original, Credentials dedicated,
@@ -190,8 +229,16 @@ public class StripeMonitorReader {
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 return fields("error", "interrupted");
-            } catch (ExecutionException | CancellationException | RejectedExecutionException ex) {
-                return fields("error", "monitor_identity");
+            } catch (ExecutionException ex) {
+                String error = problem(ex.getCause());
+                // Keep a failed identity check closed. A transient endpoint failure
+                // can be retried, while rejected credentials still require attention.
+                return fields("error", "permission".equals(error) || "authentication".equals(error)
+                    ? "monitor_identity" : error);
+            } catch (CancellationException ex) {
+                return fields("error", "timeout");
+            } catch (RejectedExecutionException ex) {
+                return fields("error", "busy");
             }
         }
         return request.apply(monitor, verified);

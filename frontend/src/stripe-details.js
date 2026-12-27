@@ -17,6 +17,9 @@ const labels={
   FORM_LOAD:'表单加载', FORM_TIMEOUT:'表单超时'
 }
 export const detailLabel=key=>labels[key] || key || '未提供'
+// Only retry transient reads. A stale reference needs a new list, and a rate
+// limit or identity mismatch cannot be fixed by repeating the same request.
+export const canRetryRead=code=>['unavailable','timeout','busy','interrupted'].includes(code)
 export function evidenceStatus(d) {
   if (d?.submissions>0) return '已提交 '+d.submissions+' 次'
   if (d?.hasEvidence===true) return d.submissions===0 ? '已备材料，未提交' : '已有材料，提交状态未知'

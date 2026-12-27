@@ -29,6 +29,8 @@ class StripeMonitorReaderTest {
     private final CountDownLatch chargeReady = new CountDownLatch(3), releaseCharges = new CountDownLatch(1);
     private boolean holdCharges, failOlder, clean;
     private volatile boolean wrongInvoiceCustomer;
+    private volatile String failingPath="";
+    private volatile int failureStatus=503;
     private final String demoKey = "rk_test_" + UUID.randomUUID().toString().replace("-", "");
     private final Credentials demo = new Credentials("primary","acct_monitor",demoKey,"","");
     private final ObjectMapper json = new ObjectMapper();
@@ -96,6 +98,10 @@ class StripeMonitorReaderTest {
                     .replace("\"has_more\":true","\"has_more\":false");
             if (path.equals("/v1/account") && ("Bearer " + otherAccountFor).equals(bearer))
                 body=body.replace("acct_monitor","acct_other");
+            if (path.equals(failingPath)) {
+                status=failureStatus;
+                body="{\"error\":{\"type\":\"api_error\",\"message\":\"temporary fault\"}}";
+            }
             byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type","application/json");
             exchange.sendResponseHeaders(status, bytes.length);
@@ -264,6 +270,105 @@ class StripeMonitorReaderTest {
         Map<String,Object> result=reader.read(demo,"test");
         assertEquals(Collections.singletonMap("error","permission"), result.get("charges"));
         assertTrue(result.containsKey("balance"));
+    }
+
+    @Test void aFailedPreviewAndFullReadShareOneAttemptThenTheNextRefreshCanRecover() throws Exception {
+        clean=true;
+        holdCharges=true;
+        failingPath="/v1/balance";
+        Map<String,Object> preview=reader.read(demo,"test",true);
+        assertEquals(true,preview.get("partial"));
+        assertEquals("unavailable",json.valueToTree(preview).at("/balance/error").asText());
+        failingPath="";
+        releaseCharges.countDown();
+        Map<String,Object> first=reader.read(demo,"test");
+        assertEquals("unavailable",json.valueToTree(first).at("/balance/error").asText());
+        assertEquals(1,requests.stream().filter(r -> r.equals("GET /v1/balance")).count());
+        Map<String,Object> recovered=reader.read(demo,"test");
+        assertTrue(json.valueToTree(recovered).at("/balance/available").isArray());
+        assertSame(recovered,reader.read(demo,"test",true));
+        assertEquals(2,requests.stream().filter(r -> r.equals("GET /v1/balance")).count());
+    }
+
+    @Test void accountRefreshRecoversAfterChargeFailureButHonorsRateLimits() {
+        clean=true;
+        failingPath="/v1/charges";
+        Map<String,Object> first=reader.read(demo,"test");
+        assertEquals("unavailable",json.valueToTree(first).at("/charges/error").asText());
+        failingPath="";
+        assertTrue(json.valueToTree(reader.read(demo,"test")).at("/charges/rows").isArray());
+
+        Credentials limited=new Credentials("other","acct_monitor",demo.secret,"","");
+        failureStatus=429;
+        failingPath="/v1/charges";
+        Map<String,Object> denied=reader.read(limited,"test");
+        assertEquals("limited",json.valueToTree(denied).at("/charges/error").asText());
+        failingPath="";
+        int count=requests.size();
+        assertSame(denied,reader.read(limited,"test"));
+        assertEquals(count,requests.size());
+    }
+
+    @Test void temporaryIdentityFailureNeverReleasesFinancialDataAndCanBeRetried() throws Exception {
+        clean=true;
+        when(keys.load(original,"live")).thenReturn(monitor);
+        failingPath="/v1/account";
+        assertEquals(Collections.singletonMap("error","unavailable"),reader.read(original,"live"));
+        assertTrue(requests.stream().allMatch(r -> r.equals("GET /v1/account")));
+        failingPath="";
+        assertTrue(reader.read(original,"live").containsKey("charges"));
+        assertEquals(4,requests.stream().filter(r -> r.equals("GET /v1/account")).count());
+    }
+
+    @Test void retriesTransientDisputeAndInvoiceErrorsWithoutLosingTheReference() {
+        String ref=json.valueToTree(reader.read(demo,"test")).at("/disputes/rows/0/detailRef").asText();
+        failingPath="/v1/disputes/du_case";
+        assertEquals("unavailable",reader.record(demo,"test",ref).get("error"));
+        failingPath="/v1/invoice_payments";
+        Map<String,Object> partial=reader.record(demo,"test",ref);
+        assertTrue(partial.containsKey("charge") && partial.containsKey("dispute"));
+        assertEquals("unavailable",partial.get("invoiceError"));
+        failingPath="";
+        Map<String,Object> complete=reader.record(demo,"test",ref);
+        assertTrue(complete.containsKey("invoice"));
+        int calls=requests.size();
+        assertSame(complete,reader.record(demo,"test",ref));
+        assertEquals(calls,requests.size());
+        assertEquals(3,requests.stream().filter(r -> r.startsWith("GET /v1/disputes/du_case")).count());
+    }
+
+    @Test void orderAndItsNestedDisputeCanRecoverOnTheNextRead() {
+        StripeOrderEvidence order=new StripeOrderEvidence("site","order","cus_correct","","in_correct","",false);
+        failingPath="/v1/invoice_payments";
+        assertEquals("unavailable",reader.order(demo,"test",order).get("error"));
+        failingPath="/v1/disputes";
+        Map<String,Object> partial=reader.order(demo,"test",order);
+        assertEquals("unavailable",partial.get("disputeError"));
+        assertTrue(partial.containsKey("history"));
+        failingPath="";
+        Map<String,Object> complete=reader.order(demo,"test",order);
+        assertFalse(complete.containsKey("disputeError"));
+        assertEquals("duplicate",json.valueToTree(complete).at("/disputes/0/reason").asText());
+        assertSame(complete,reader.order(demo,"test",order));
+    }
+
+    @Test void repeatReadsRespectPermissionAndRateLimitErrors() {
+        com.fasterxml.jackson.databind.JsonNode snapshot=json.valueToTree(reader.read(demo,"test"));
+        String ref=snapshot.at("/disputes/rows/0/detailRef").asText();
+        failingPath="/v1/disputes/du_case";
+        failureStatus=403;
+        Map<String,Object> denied=reader.record(demo,"test",ref);
+        assertEquals("permission",denied.get("error"));
+        StripeOrderEvidence order=new StripeOrderEvidence("site","order","cus_correct","","in_correct","",false);
+        failingPath="/v1/invoice_payments";
+        failureStatus=429;
+        Map<String,Object> limited=reader.order(demo,"test",order);
+        assertEquals("limited",limited.get("error"));
+        failingPath="";
+        int requestsBefore=requests.size();
+        assertSame(denied,reader.record(demo,"test",ref));
+        assertSame(limited,reader.order(demo,"test",order));
+        assertEquals(requestsBefore,requests.size());
     }
 
     @Test void cacheRefreshReturnsThePreviousVerifiedResultOnlyForTheSameCredential() throws Exception {

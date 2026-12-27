@@ -5,7 +5,7 @@ import { isDemoAdmin } from './admin-routing.js'
 import { adminDate } from './admin-time.js'
 import { label } from './dispute-review.js'
 import { disputeReason, stripeLink, failureLabel, money, problem } from './stripe-monitor.js'
-import { evidenceStatus, orderTimeline } from './stripe-details.js'
+import { canRetryRead, evidenceStatus, orderTimeline } from './stripe-details.js'
 
 const props = defineProps({ api:Function, orderId:String, failureId:[Number,String], mode:String })
 const visible = computed(() => !!props.api && !isDemoAdmin() && /^[a-f0-9]{32}$/.test(props.orderId || '') &&
@@ -44,7 +44,7 @@ watch([visible,()=>props.orderId,()=>props.failureId,()=>props.mode,refresh],asy
     <p v-if="result?.renewal">本期续费 · {{ result.order?.status==='PAID'?'本站已确认到账':'本站未匹配到本期入账订单' }}</p>
     <p v-if="loading" role="status">正在向 Stripe 核对本笔交易…</p>
     <p v-else-if="error || provider?.error" role="alert">{{ error || problem(provider.error) }}
-      <button type="button" class="admin-secondary" @click="refresh++">重试读取</button></p>
+      <button v-if="error || canRetryRead(provider?.error)" type="button" class="admin-secondary" @click="refresh++">重试读取</button></p>
     <p v-else-if="provider?.unlinked">没有可精确关联的 Stripe 支付记录，无法确认发卡行拒绝原因。</p>
     <template v-else-if="provider">
       <div v-for="(d,i) in provider.disputes" :key="d.dispute || i" class="proof-entry">
@@ -54,7 +54,9 @@ watch([visible,()=>props.orderId,()=>props.failureId,()=>props.mode,refresh],asy
         <p v-if="d.due">举证截止 {{ adminDate(d.due*1000) }} UTC−7</p>
         <a v-if="link('disputes',d.dispute)" :href="link('disputes',d.dispute)" target="_blank" rel="noopener noreferrer">Stripe 争议详情 <ArrowUpRight :size="14"/></a>
       </div>
-      <p v-if="provider.disputeError">争议详情暂不可用 · {{ problem(provider.disputeError) }}</p>
+      <p v-if="provider.disputeError" role="alert">争议详情 · {{ problem(provider.disputeError) }}
+        <button v-if="canRetryRead(provider.disputeError)" type="button" class="admin-secondary" @click="refresh++">重试读取</button>
+      </p>
       <div v-for="(f,i) in provider.failed" :key="i" class="proof-entry">
         <strong>{{ types[f.type] || '扣款失败' }} · {{ failureLabel(f.code,f.label) }}</strong>
         <p>{{ f.code || '未提供原因码' }}<template v-if="f.decline && f.decline!==f.code"> · 拒绝码 {{ f.decline }}</template>

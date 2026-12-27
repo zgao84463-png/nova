@@ -2,7 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { accountFailures, accountReport, amounts, dailyReport, disputeReason, money, problem, rate, siteFailures, stripeLink } from '../src/stripe-monitor.js'
 import { adminReadTimeout } from '../src/admin-read.js'
-import { evidenceStatus, orderTimeline } from '../src/stripe-details.js'
+import { canRetryRead, evidenceStatus, orderTimeline } from '../src/stripe-details.js'
+
+test('only temporary Stripe read failures offer an immediate retry',()=>{
+  for(const code of ['timeout','busy','unavailable','interrupted']) assert.equal(canRetryRead(code),true)
+  for(const code of ['limited','authentication','permission','order_mismatch','mismatch','expired_record',
+    'ambiguous_invoice','unconfigured','monitor_credential',undefined,'']) assert.equal(canRetryRead(code),false)
+})
 
 test('evidence on file is distinct from evidence actually submitted',()=>{
   assert.equal(evidenceStatus({hasEvidence:true,submissions:0}),'已备材料，未提交')

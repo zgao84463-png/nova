@@ -4,10 +4,10 @@ import { ArrowUpRight, ReceiptText, ShieldCheck } from '@lucide/vue'
 import AdminCopy from './AdminCopy.vue'
 import { adminDate } from './admin-time.js'
 import { guidance, label } from './dispute-review.js'
-import { detailLabel, evidenceStatus } from './stripe-details.js'
+import { canRetryRead, detailLabel, evidenceStatus } from './stripe-details.js'
 import { disputeReason, failureLabel, money, problem, stripeLink } from './stripe-monitor.js'
 const props=defineProps({ api:Function, profile:String, handle:String, test:Boolean })
-const item=ref(null), loading=ref(false), error=ref(''), attempt=ref(0)
+const item=ref(null), loading=ref(false), error=ref(''), retry=ref(false), attempt=ref(0)
 const charge=computed(()=>item.value?.charge), bill=computed(()=>item.value?.invoice)
 const dispute=computed(()=>item.value?.dispute), order=computed(()=>item.value?.siteOrder)
 const time=t=>t ? adminDate(t*1000) : '未提供'
@@ -16,15 +16,23 @@ watch([()=>props.profile,()=>props.handle,attempt],async ([profile,handle],_,onC
   const controller=new AbortController()
   onCleanup(()=>controller.abort())
   error.value=''
+  retry.value=false
   item.value=null
   loading.value=true
   try {
     const report=await props.api('/api/admin/stripe-monitor/records/'+encodeURIComponent(handle)+'?'+
       new URLSearchParams({profile}),{signal:controller.signal})
     if (controller.signal.aborted) return
-    if (report.error) error.value=problem(report.error)
-    else item.value=report
-  } catch(e) { if (!controller.signal.aborted) error.value=e.message || '详情加载失败' }
+    if (report.error) {
+      error.value=problem(report.error)
+      retry.value=canRetryRead(report.error)
+    } else item.value=report
+  } catch(e) {
+    if (!controller.signal.aborted) {
+      error.value=e.message || '详情加载失败'
+      retry.value=true
+    }
+  }
   finally { if (!controller.signal.aborted) loading.value=false }
 },{immediate:true})
 </script>
@@ -32,7 +40,7 @@ watch([()=>props.profile,()=>props.handle,attempt],async ([profile,handle],_,onC
 <template>
   <section class="stripe-record" :aria-busy="loading">
     <div v-if="loading" role="status">正在核对原付款与账单…</div>
-    <div v-else-if="error" role="alert">{{ error }} <button type="button" class="admin-secondary" @click="attempt++">重试读取</button></div>
+    <div v-else-if="error" role="alert">{{ error }} <button v-if="retry" type="button" class="admin-secondary" @click="attempt++">重试读取</button></div>
     <template v-else-if="item">
       <section v-if="dispute" class="record-evidence">
         <h4><ShieldCheck :size="16"/>举证进度 · {{ label(dispute.status,true) }}</h4>
@@ -69,7 +77,10 @@ watch([()=>props.profile,()=>props.handle,attempt],async ([profile,handle],_,onC
             </dl>
             <a v-if="link('invoices',bill.id)" :href="link('invoices',bill.id)" target="_blank" rel="noopener noreferrer">查看 Stripe 账单 <ArrowUpRight :size="13"/></a>
           </template>
-          <p v-else>{{ item.invoiceError ? problem(item.invoiceError) : '未找到唯一关联账单' }}</p>
+          <p v-else-if="item.invoiceError" role="alert">Stripe 账单 · {{ problem(item.invoiceError) }}
+            <button v-if="canRetryRead(item.invoiceError)" type="button" class="admin-secondary" @click="attempt++">重试读取</button>
+          </p>
+          <p v-else>未找到唯一关联账单</p>
           <dl v-if="order" class="record-order">
             <dt>本站订单</dt><dd>{{ order.id }} <AdminCopy :value="order.id" label="订单编号"/></dd>
             <dt>套餐</dt><dd>{{ order.title }}</dd>
