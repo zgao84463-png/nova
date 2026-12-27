@@ -10,14 +10,17 @@ import AdminPagination from './AdminPagination.vue'
 import { usePagination } from './use-pagination.js'
 import SearchableSelect from './SearchableSelect.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { runUploadPool, sendVideoFile } from './upload-pool.js'
+import { runUploadPool, sendVideoFile, appendFiles, renumberFiles, uploadConflictNote } from './upload-pool.js'
 import AdminIcon from './AdminIcon.vue'
 import HlsPlayer from './HlsPlayer.vue'
 
-const props = defineProps({ api: Function, mode: String, dramas: Array, jobs: Array })
+const props = defineProps({ api: Function, mode: String, dramas: Array, jobs: Array, initialDramaId: Number, site: String })
 const emit = defineEmits(['refresh'])
 const config = ref({ enabled: false, bucket: '', publicDomain: '' })
-const dramaId = ref(props.dramas[0]?.id || '')
+const dramaId = ref(props.dramas.some(d => d.id === props.initialDramaId) ? props.initialDramaId : '')
+const batch = ref(null)
+const pickMode = ref('append')
+const locked = computed(() => !!batch.value)
 const startNumber = ref(1)
 const replace = ref(false)
 const files = ref([])
@@ -53,26 +56,59 @@ const queuedObjects = computed(() => {
 const partlySubmitted = computed(() => files.value.some(f => f.status === 'done'))
 const hasConflict = number => selectedDrama.value?.episodeNumbers?.includes(number) ?? selectedDrama.value?.episodes?.some(e => e.number === number)
 
+watch([dramaId,selection,bindingSort],()=>{ replace.value=false },{deep:true,flush:'sync'})
+const manualNumbers = computed(() => files.value.some(item=>item.manualNumber))
 function arrange() {
-  if (working.value || partlySubmitted.value) return
+  if (working.value || locked.value || partlySubmitted.value) return
   files.value.sort((a, b) => sorting.value === 'modified' ? a.file.lastModified - b.file.lastModified || collator.compare(a.file.name, b.file.name) : collator.compare(a.file.name, b.file.name))
-  files.value.forEach((item, i) => { item.number = Number(startNumber.value) + i; item.title = `第 ${item.number} 集` })
+  if (!manualNumbers.value) renumberFiles(files.value,startNumber.value)
+  replace.value = false
 }
-function chooseFiles(event) {
+async function requestNumbering() {
+  if (working.value || locked.value || partlySubmitted.value) return
+  if (!Number.isInteger(startNumber.value) || startNumber.value<1 || startNumber.value+files.value.length-1>100000) {
+    error.value='请检查起始集数及最后一集，允许范围为 1 至 100000'; return
+  }
+  const changes = files.value.map((item,i)=>({item,next:startNumber.value+i})).filter(x=>x.item.number!==x.next)
+  if (manualNumbers.value && changes.length) {
+    const preview = changes.slice(0,6).map(({item,next})=>item.file.name+'（'+item.number+' → '+next+'）').join('、')
+    if (!await askAdmin('将重排 ' + changes.length + ' 个文件的集号，手工标题保留。' + preview + (changes.length>6?'等。':''),'确认重排集号')) return
+  }
+  replace.value=false
+  renumberFiles(files.value,startNumber.value)
+}
+async function chooseFiles(event) {
   if (working.value) return
   error.value = ''; message.value = ''
   const values = Array.from(event.target.files || [])
+  event.target.value = ''
+  if (!values.length) return
   const invalid = values.find(f => !supported(f.name) || f.size === 0 || f.size > maxFile)
-  if (invalid) { error.value = `${invalid.name}：请上传不超过 2GB 的有效视频`; event.target.value = ''; return }
-  if (values.length > 500) { error.value = '每次最多选择 500 集'; return }
-  files.value = values.map(file => ({ file, number: 0, title: '', progress: 0, status: 'ready', failure: '' }))
-  arrange()
+  if (invalid) { error.value = invalid.name+'：请上传不超过 2GB 的有效视频'; return }
+  const append = files.value.length && pickMode.value==='append'
+  if (values.length + (append ? files.value.length : 0) > 500) { error.value = '每批最多选择 500 集'; return }
+  if (!append && files.value.length && !await askAdmin('将移除当前列表中的 '+files.value.length+' 个文件及手工编辑，已提交的任务不受影响。是否替换整批？','替换整批',true)) return
+  if (!append) batch.value=null
+  replace.value = false
+  files.value = appendFiles(append ? files.value : [],values,startNumber.value)
+  if (!append) { arrange();filePager.page.value=1 }
+  else filePager.page.value=Math.ceil(files.value.length/filePager.size.value)
+  pickMode.value='append'
 }
-function move(index, offset) {
-  const next = index + offset
-  if (working.value || next < 0 || next >= files.value.length) return
-  ;[files.value[index], files.value[next]] = [files.value[next], files.value[index]]
-  files.value.forEach((item, i) => { item.number = Number(startNumber.value) + i; item.title = `第 ${item.number} 集` })
+function move(index,offset) {
+  const next=index+offset
+  if (working.value || locked.value || partlySubmitted.value || next<0 || next>=files.value.length) return
+  ;[files.value[index],files.value[next]]=[files.value[next],files.value[index]]
+  if (!manualNumbers.value) renumberFiles(files.value,startNumber.value)
+  replace.value=false
+}
+async function separateBatch() {
+  if (!locked.value || working.value) return
+  const pending = pendingFiles.value
+  if (pending.length && !await askAdmin('把尚未完成的 '+pending.length+' 个文件转入新批次？已完成的文件不再提交。新批次需要重新选择短剧。','另开批次',true)) return
+  files.value=pending.map(item=>({...item,status:'ready',failure:'',progress:0}))
+  batch.value=null; dramaId.value=''; replace.value=false; message.value=''; error.value=''
+  filePager.page.value=1
 }
 async function loadObjects(append = false) {
   loading.value = true; error.value = ''
@@ -85,36 +121,41 @@ async function loadObjects(append = false) {
   } catch (e) { error.value = e.message } finally { loading.value = false }
 }
 async function uploadFiles() {
-  if (working.value || !files.value.length) return
+  if (working.value || !pendingFiles.value.length) return
   error.value = ''; message.value = ''
   if (props.mode === 'upload') {
-    if (!dramaId.value) { error.value = '请选择短剧'; return }
+    if (!selectedDrama.value) { error.value = '请选择短剧'; return }
+    if (batch.value && (batch.value.site!==props.site || batch.value.dramaId!==dramaId.value)) { error.value = '请回到本批次的原站点和短剧重试'; return }
     const numbers = pendingFiles.value.map(f => f.number)
-    if (new Set(numbers).size !== numbers.length || numbers.some(n => !Number.isInteger(n) || n < 1 || n > 100000)) { error.value = '集数必须为不重复的正整数'; return }
+    if (new Set(files.value.map(f=>f.number)).size !== files.value.length || numbers.some(n => !Number.isInteger(n) || n < 1 || n > 100000)) { error.value = '集数必须为不重复的正整数'; return }
     if (pendingFiles.value.some(f => !f.title.trim())) { error.value = '每集都需要标题'; return }
     if (!replace.value && numbers.some(hasConflict)) { error.value = '部分集数已存在，请调整起始集数或选择替换'; return }
-    if (replace.value && numbers.some(hasConflict) && !(await askAdmin('确定替换已有剧集？只有新 HLS 全部处理成功后才切换片源。', '替换剧集', true))) return
+    const conflicts=pendingFiles.value.filter(f=>hasConflict(f.number))
+    if (replace.value && !(await askAdmin(uploadConflictNote(selectedDrama.value,conflicts.length?conflicts:pendingFiles.value), '替换剧集', true))) { replace.value=false;return }
+    if (!batch.value) batch.value = { site:props.site, dramaId:dramaId.value, title:selectedDrama.value.title }
+
   }
   working.value = true
   let success = 0, failed = 0, synced = 0
   try {
     const csrf = await props.api('/api/auth/csrf')
-    const batch = pendingFiles.value.slice()
+    const pending = pendingFiles.value.slice()
     let stopped = false
-    await runUploadPool(batch, uploadConcurrency.value, async item => {
+    await runUploadPool(pending, uploadConcurrency.value, async item => {
       item.failure = ''; item.status = 'uploading'; item.progress = 0
       try {
         const form = new FormData(); form.append('file', item.file)
         if (props.mode === 'upload') {
-          form.append('dramaId', dramaId.value); form.append('episodeNumber', item.number)
+          form.append('dramaId', batch.value.dramaId); form.append('episodeNumber', item.number)
           form.append('title', item.title.trim()); form.append('replace', replace.value)
         }
-        const result = await sendVideoFile(props.mode === 'storage' ? '/api/admin/storage/objects' : '/api/admin/videos', form, item, csrf.token, activeRequests)
+        const result = await sendVideoFile(props.mode === 'storage' ? '/api/admin/storage/objects' : '/api/admin/videos', form, item, csrf.token, activeRequests, batch.value?.site)
         if (result?.seriesId) synced++
         item.progress = 100; item.status = 'done'; success++
       } catch (e) { item.status = 'failed'; item.failure = e.message; failed++; if (e.status === 401 || e.status === 403) stopped = true }
     }, () => disposed || stopped)
     if (disposed) return
+    replace.value=false
     emit('refresh')
     message.value = `${success} 个视频${props.mode === 'upload' ? '已提交 HLS 处理' : '已保存到 R2'}${synced ? `，${synced} 集已同步到对应短剧文件夹` : ''}${failed ? `，${failed} 个失败，可重新提交失败项` : ''}`
     if (props.mode === 'storage') await loadObjects()
@@ -132,7 +173,9 @@ async function removeObject(object) {
 async function bindObjects() {
   if (!dramaId.value || !queuedObjects.value.length || !Number.isInteger(startNumber.value) || startNumber.value < 1) { error.value = '请选择短剧、原片与有效起始集数'; return }
   if (!replace.value && queuedObjects.value.some((o, i) => hasConflict(startNumber.value + i))) { error.value = '集数已存在，请调整起始集数或选择替换'; return }
-  if (replace.value && !(await askAdmin('确定提交并替换对应集数？新 HLS 完成前保留旧片源。', '替换片源', true))) return
+  if (!selectedDrama.value) { error.value = '请重新选择短剧'; return }
+  const targets=queuedObjects.value.map((o,i)=>({file:{name:basename(o.key)},number:startNumber.value+i}))
+  if (replace.value && !(await askAdmin(uploadConflictNote(selectedDrama.value, targets), '替换片源', true))) { replace.value=false;return }
   working.value = true; error.value = ''
   try {
     const entries = queuedObjects.value.map((o, i) => ({ key: o.key, number: startNumber.value + i, title: `第 ${startNumber.value + i} 集` }))
@@ -183,14 +226,21 @@ onUnmounted(() => { disposed = true; activeRequests.forEach(xhr => xhr.abort()) 
     <section class="admin-card">
       <div class="section-head"><div><h2 class="studio-panel-title"><CloudUpload :size="18" aria-hidden="true" />{{ mode === 'storage' ? '上传视频素材' : '整剧 / 单集上传' }}</h2></div><span class="count-pill">{{ files.length }} 个视频</span></div>
       <div class="media-controls" v-if="mode === 'upload'">
-        <label>所属短剧<SearchableSelect drama v-model="dramaId" :disabled="working" :options="(dramas || []).map(d => ({ value: d.id, label: d.title, keywords: d.en }))" placeholder="选择短剧" search-placeholder="搜索短剧名称或编号…" aria-label="所属短剧" /></label>
-        <label>起始集数<input v-model.number="startNumber" :disabled="working || partlySubmitted" type="number" min="1" max="100000" @change="arrange" /></label>
-        <label>文件排序<select v-model="sorting" :disabled="working || partlySubmitted" @change="arrange"><option value="name">文件名数字顺序（1、2、10）</option><option value="modified">修改时间：从早到晚</option></select></label>
+        <label>所属短剧<SearchableSelect drama v-model="dramaId" :disabled="working || locked" :options="(dramas || []).map(d => ({ value: d.id, label: d.title, keywords: d.en }))" placeholder="选择短剧" search-placeholder="搜索短剧名称或编号…" aria-label="所属短剧" /></label>
+        <label>起始集数<input v-model.number="startNumber" :disabled="working || locked" type="number" min="1" max="100000" @change="requestNumbering" /></label>
+        <label>文件排序<select v-model="sorting" :disabled="working || locked" @change="arrange"><option value="name">文件名数字顺序（1、2、10）</option><option value="modified">修改时间：从早到晚</option></select></label>
+      </div>
+      <div v-if="locked" class="admin-hint" role="status">本批次已锁定《{{batch.title}}》#{{batch.dramaId}} · {{batch.site}}。重试只提交未完成项。
+        <button type="button" class="admin-secondary" :disabled="working" @click="separateBatch">{{pendingFiles.length?'将未完成项另开批次':'开始新批次'}}</button>
+      </div>
+      <div v-if="files.length" class="media-controls">
+        <label>再次选文件<select v-model="pickMode" :disabled="working"><option value="append">追加到末尾</option><option value="replace">替换整批</option></select></label>
+        <button v-if="mode==='upload' && manualNumbers && !locked" type="button" class="admin-secondary" :disabled="working" @click="requestNumbering">按当前顺序重排集号</button>
       </div>
       <label class="file-picker media-dropzone"><span class="upload-symbol"><AdminIcon name="upload" :size="28" /></span><strong>选择一集，或一次选择整部剧</strong><small>MP4 / MOV / MKV / WebM / AVI / M4V · 每个文件最大 2GB · 最多 500 集</small><input ref="uploadInput" type="file" accept=".mp4,.mov,.mkv,.webm,.avi,.m4v" multiple :disabled="working" @change="chooseFiles" /></label>
       <p class="admin-hint">{{ mode === 'storage' ? '素材保存在 R2，可从下方文件列表选择原片并绑定到一部短剧。' : '先确认集数和排序。已绑定短剧文件夹的作品会自动同步原片和转码状态；HLS 全部保存成功后才发布新片源。' }}</p>
       <div v-if="files.length" class="table-wrap upload-preview"><table><thead><tr><th>顺序 / 文件</th><th v-if="mode === 'upload'">集数</th><th v-if="mode === 'upload'">剧集标题</th><th>上传状态</th><th>调整</th></tr></thead><tbody>
-        <tr v-for="(item, pageIndex) in filePager.items.value" :key="item.file.name + '-' + item.file.lastModified"><td><b>{{ item.file.name }}</b><small class="media-subtext">{{ formatSize(item.file.size) }} · {{ adminDate(item.file.lastModified) }}</small></td><td v-if="mode === 'upload'"><input v-model.number="item.number" type="number" min="1" :disabled="working || item.status === 'done'" class="episode-number-input" /><small v-if="hasConflict(item.number)" class="media-subtext">已有此集</small></td><td v-if="mode === 'upload'"><input v-model="item.title" maxlength="160" :disabled="working || item.status === 'done'" /></td><td><span :class="['upload-state', item.status]">{{ ({ ready: '待上传', uploading: `${item.progress}%`, saving: '保存到 R2…', done: mode === 'storage' ? '已入库' : '已提交转码', failed: '失败' })[item.status] }}</span><small v-if="item.failure" class="admin-error media-subtext">{{ item.failure }}</small></td><td><button :disabled="working || ((filePager.page.value-1)*filePager.size.value+pageIndex) === 0 || files.some(f => f.status === 'done')" @click="move(((filePager.page.value-1)*filePager.size.value+pageIndex), -1)">↑</button><button :disabled="working || ((filePager.page.value-1)*filePager.size.value+pageIndex) === files.length - 1 || files.some(f => f.status === 'done')" @click="move(((filePager.page.value-1)*filePager.size.value+pageIndex), 1)">↓</button></td></tr>
+        <tr v-for="(item, pageIndex) in filePager.items.value" :key="item.file"><td><b>{{ item.file.name }}</b><small class="media-subtext">{{ formatSize(item.file.size) }} · {{ adminDate(item.file.lastModified) }}</small></td><td v-if="mode === 'upload'"><input v-model.number="item.number" type="number" min="1" :disabled="working || locked || item.status === 'done'" @input="item.manualNumber=true;replace=false" class="episode-number-input" /><small v-if="hasConflict(item.number)" class="media-subtext">已有此集</small></td><td v-if="mode === 'upload'"><input v-model="item.title" @input="item.manualTitle=true" maxlength="160" :disabled="working || item.status === 'done'" /></td><td><span :class="['upload-state', item.status]">{{ ({ ready: '待上传', uploading: `${item.progress}%`, saving: '保存到 R2…', done: mode === 'storage' ? '已入库' : '已提交转码', failed: '失败' })[item.status] }}</span><small v-if="item.failure" class="admin-error media-subtext">{{ item.failure }}</small></td><td><button :disabled="working || ((filePager.page.value-1)*filePager.size.value+pageIndex) === 0 || partlySubmitted || locked" @click="move(((filePager.page.value-1)*filePager.size.value+pageIndex), -1)">↑</button><button :disabled="working || ((filePager.page.value-1)*filePager.size.value+pageIndex) === files.length - 1 || partlySubmitted || locked" @click="move(((filePager.page.value-1)*filePager.size.value+pageIndex), 1)">↓</button></td></tr>
       </tbody></table></div>
       <AdminPagination v-if="files.length" v-model:page="filePager.page.value" v-model:size="filePager.size.value" :total="files.length" />
       <div class="media-upload-footer"><label class="upload-parallel-label">同时上传<select v-model.number="uploadConcurrency" aria-label="同时上传" :disabled="working"><option :value="1">1 集</option><option :value="2">2 集</option><option :value="3">3 集 · 推荐</option><option :value="4">4 集</option></select></label><label v-if="mode === 'upload'" class="check-label"><input v-model="replace" type="checkbox" :disabled="working" /> 替换同集数的已有视频</label><button class="admin-primary" :disabled="working || !pendingFiles.length || !config.enabled" @click="uploadFiles"><AdminIcon name="upload" :size="17" />{{ working ? '正在处理，请稍候…' : mode === 'storage' ? '上传到 R2' : '上传并生成 HLS' }}</button></div>

@@ -58,7 +58,36 @@ public class SharedCatalogServiceImpl implements SharedCatalogService {
     @Override @Transactional public void episode(int id,int number,EpisodeEntity e){
         jdbc.update("INSERT INTO "+t("episode")+"(drama_id,number,title,video_url,sample) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE title=VALUES(title),video_url=VALUES(video_url),sample=VALUES(sample)",canonical(id),number,e.getTitle(),media(e.getVideoUrl()),Boolean.TRUE.equals(e.getSample()));
     }
-    @Override @Transactional public void deleteEpisode(int id,int number){jdbc.update("DELETE FROM "+t("episode")+" WHERE drama_id=? AND number=?",canonical(id),number);}
+    /** Manual edits target the original primary key. Only the transcode path may publish a replacement. */
+    @Override @Transactional public void saveEpisode(int id,int number,EpisodeEntity e) {
+        int drama=canonical(id);
+        if(e.getId()==null) {
+            jdbc.update("INSERT INTO "+t("episode")+"(drama_id,number,title,video_url,sample) VALUES (?,?,?,?,?)",
+                drama,number,e.getTitle(),media(e.getVideoUrl()),Boolean.TRUE.equals(e.getSample()));
+            return;
+        }
+        if(jdbc.queryForList("SELECT id FROM "+t("episode")+" WHERE id=? AND drama_id=? AND number=? FOR UPDATE", e.getId(),drama,number).isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"剧集已删除或重建，请刷新后再编辑");
+        jdbc.update("UPDATE "+t("episode")+" SET title=?,video_url=?,sample=? WHERE id=?",e.getTitle(),media(e.getVideoUrl()),Boolean.TRUE.equals(e.getSample()),e.getId());
+    }
+
+    @Override @Transactional public void deleteEpisode(int id,int number,int episodeId) {
+        int shared=canonical(id);
+        // Never reuse a local drama ID across sites. Any busy site aborts the entire transaction.
+        for(String schema:SharedCatalogContext.databases().values()) {
+            String prefix="`"+schema+"`.";
+            int local=jdbc.queryForObject("SELECT id FROM "+prefix+"nova_catalog_local WHERE shared_id=? FOR UPDATE",Integer.class,shared);
+            if(!jdbc.queryForList("SELECT id FROM "+prefix+"nova_transcode_job WHERE drama_id=? AND episode_number=? "+
+                    "AND status IN ('UPLOADING','QUEUED','PROCESSING','DELETING','DELETE_FAILED') LIMIT 1 FOR UPDATE",local,number).isEmpty())
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"共享站点仍有上传、转码或删除任务，请先处理");
+            int archived=jdbc.update("INSERT INTO "+prefix+"nova_episode_progress_archive(episode_id,subject,drama_id,episode_number,seconds,updated_at) "+
+                "SELECT ?,subject,drama_id,episode_number,seconds,updated_at FROM "+prefix+"nova_progress WHERE drama_id=? AND episode_number=? FOR UPDATE",episodeId,local,number);
+            int removed=jdbc.update("DELETE FROM "+prefix+"nova_progress WHERE drama_id=? AND episode_number=?",local,number);
+            if(archived!=removed)throw new ResponseStatusException(HttpStatus.CONFLICT,"观看进度正在变化，请稍后再试");
+        }
+        if(jdbc.update("DELETE FROM "+t("episode")+" WHERE drama_id=? AND number=? AND id=?",shared,number,episodeId)!=1)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"剧集已变更，请刷新后重试");
+    }
     @Override @Transactional public void published(int id,boolean enabled){canonical(id);jdbc.update("UPDATE nova_catalog_local SET published=? WHERE id=?",enabled,id);}
     @Override public boolean published(int id){return jdbc.queryForObject("SELECT COUNT(*) FROM nova_catalog_local WHERE id=? AND published=TRUE",Integer.class,id)>0;}
     @Override public Map<Integer,Boolean> publication(){Map<Integer,Boolean> out=new HashMap<>();for(Map<String,Object> r:jdbc.queryForList("SELECT id,published FROM nova_catalog_local"))out.put(((Number)r.get("id")).intValue(),Boolean.TRUE.equals(r.get("published"))||"1".equals(r.get("published").toString()));return out;}

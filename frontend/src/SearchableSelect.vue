@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { normalizeSearch, searchWords, matchesCatalog } from './catalog-search.js'
 import AdminIcon from './AdminIcon.vue'
 import { dramaOption, useDramaTitle } from './catalog-titles.js'
 const displayDramaTitle = useDramaTitle(true)
@@ -20,12 +21,11 @@ const opened = ref(false), query = ref(''), activeIndex = ref(-1), invalid = ref
 const sameValue = (a, b) => String(a ?? '') === String(b ?? '')
 const choices = computed(() => props.drama ? props.options.map(option => dramaOption(option, displayDramaTitle)) : props.options)
 const selected = computed(() => choices.value.find(option => sameValue(option.value, props.modelValue)))
-const normalize = value => String(value ?? '').normalize('NFKC').toLocaleLowerCase()
 const filtered = computed(() => {
-  const words = normalize(query.value).trim().split(/\s+/).filter(Boolean)
+  const words = searchWords(query.value)
   return choices.value.filter(option => {
-    const text = normalize(`${option.label} ${option.value} ${option.keywords || ''}`)
-    return words.every(word => text.includes(word))
+    const text = normalizeSearch([option.label, option.value, option.keywords].join(' '))
+    return matchesCatalog(text, words, props.drama ? option.value : null)
   })
 })
 const activeId = computed(() => activeIndex.value < 0 ? undefined : `${id}-option-${activeIndex.value}`)

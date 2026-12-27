@@ -137,7 +137,18 @@ public class OperatorServiceImpl implements OperatorService {
         out.put("pixels",pixels);
         out.put("deliveryEnabled",traffic.deliveryEnabled());
         // 只提供推广选项，不返回片源、私有配置或观众数据。
-        out.put("dramas",jdbc.queryForList("SELECT d.id,d.title,d.en FROM nova_drama d WHERE EXISTS (SELECT 1 FROM nova_episode e WHERE e.drama_id=d.id AND e.video_url<>'') ORDER BY d.id DESC"));
+        boolean shared=com.shortdrama.config.SharedCatalogContext.enabled();
+        List<Map<String,Object>> dramas=jdbc.queryForList("SELECT d.id,d.title,d.en,"+
+            (shared?"l.published FROM nova_drama d JOIN nova_catalog_local l ON l.id=d.id":"TRUE AS published FROM nova_drama d")+
+            " WHERE EXISTS (SELECT 1 FROM nova_episode e WHERE e.drama_id=d.id AND e.video_url<>'') ORDER BY d.id DESC");
+        Map<Integer,List<Integer>> numbers=new HashMap<>();
+        jdbc.query("SELECT drama_id,number FROM nova_episode WHERE video_url<>'' ORDER BY drama_id,number",
+            (org.springframework.jdbc.core.RowCallbackHandler) rs -> numbers.computeIfAbsent(rs.getInt(1),k->new ArrayList<>()).add(rs.getInt(2)));
+        for(Map<String,Object> drama:dramas) {
+            drama.put("published",flag(drama.get("published")));
+            drama.put("episodeNumbers",numbers.getOrDefault(((Number)drama.get("id")).intValue(),Collections.emptyList()));
+        }
+        out.put("dramas",dramas);
         return out;
     }
     @Override public Map<String,Object> trafficLinks(long operatorId,Map<String,String> filters){

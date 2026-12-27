@@ -22,8 +22,11 @@ export function uploadProgress(items) {
   return Math.min(items.every(item => item.status === 'done') ? 100 : 99, percent)
 }
 
-export function sendVideoFile(endpoint, form, item, token, activeRequests) {
-  if (isDemoAdmin()) return Promise.reject(new Error('?????????'))
+export function sendVideoFile(endpoint, form, item, token, activeRequests, expectedSite = '') {
+  const headers = adminSiteHeaders()
+  if (expectedSite && headers['X-Nova-Site'] !== expectedSite)
+    return Promise.reject(new Error('站点已变化，已阻止上传。请回到原站点核对本批次。'))
+  if (isDemoAdmin()) return Promise.reject(new Error('演示后台不支持上传视频'))
   const apiBase = (import.meta.env?.VITE_API_BASE || '').replace(/\/$/, '')
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest(); activeRequests.add(xhr)
@@ -31,7 +34,7 @@ export function sendVideoFile(endpoint, form, item, token, activeRequests) {
     xhr.open('POST', apiBase + adminApiPath(endpoint))
     xhr.withCredentials = true; xhr.timeout = 30 * 60 * 1000
     xhr.setRequestHeader('X-XSRF-TOKEN', token)
-    for (const [name, value] of Object.entries(adminSiteHeaders())) xhr.setRequestHeader(name, value)
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value)
     xhr.upload.onprogress = event => {
       if (!event.lengthComputable) return
       item.progress = Math.min(95, Math.floor(event.loaded / event.total * 95))
@@ -48,4 +51,23 @@ export function sendVideoFile(endpoint, form, item, token, activeRequests) {
     xhr.onloadend = () => activeRequests.delete(xhr)
     try { xhr.send(form) } catch (e) { activeRequests.delete(xhr); reject(e) }
   })
+}
+
+export function renumberFiles(items, start) {
+  items.forEach((item, i) => {
+    item.number = Number(start) + i
+    item.manualNumber = false
+    if (!item.manualTitle) item.title = '第 ' + item.number + ' 集'
+  })
+}
+export function appendFiles(current, incoming, start) {
+  const next = current.reduce((n,item) => Math.max(n, Number(item.number) + 1 || n), Number(start) || 1)
+  const added = incoming.map(file => ({ file, progress:0, status:'ready', failure:'', manualTitle:false }))
+  renumberFiles(added, next)
+  return current.concat(added)
+}
+export function uploadConflictNote(drama, files) {
+  return '确认替换《' + drama.title + '》(#' + drama.id + ') 的以下片源？' +
+    files.map(item => '第 ' + item.number + ' 集（' + item.file.name + '）').join('、') +
+    '。新 HLS 全部处理成功后才切换片源。'
 }

@@ -1,4 +1,5 @@
 <script setup>
+import { matchesCatalog, matchesEpisode, normalizeSearch, searchWords } from './catalog-search.js'
 import { metricTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
@@ -121,10 +122,12 @@ function openEditor(kind, draft = {}) {
   error.value=''
   editor.value={kind,draft:{...draft}}
 }
-let originalDrama
+let originalDrama, originalEpisode
 async function dismissEditor(){
   if (busy.value || imageBusy.value) return
-  if (editor.value?.kind === 'drama' && JSON.stringify(dramaPayload()) !== originalDrama &&
+  const dirty = editor.value?.kind === 'drama' ? JSON.stringify(dramaPayload()) !== originalDrama :
+    editor.value?.kind === 'episode' && JSON.stringify(episodeForm.value) !== originalEpisode
+  if (dirty &&
       !await askAdmin('尚有未保存的修改，确定放弃吗？', '放弃修改', true)) return
   editor.value=null
   error.value=''
@@ -141,7 +144,8 @@ function editDrama(create=false) {
 function openEpisode(ep) {
   if (ep) editEpisode(ep)
   else newEpisode()
-  openEditor('episode')
+  originalEpisode = JSON.stringify(episodeForm.value)
+  openEditor('episode', { dramaId:editingDramaId.value, episodeId:ep?.id })
 }
 const dramaQuery = ref('')
 const episodeQuery=ref(''),episodeSource=ref(''),episodeSample=ref(''),taxonomyQuery=ref(''),taxonomyUsage=ref('')
@@ -243,6 +247,13 @@ watch([activePanel,user,panels], () => {
     if (delta < 0 || delta + current.offsetHeight > nav.clientHeight) nav.scrollTop += delta - 30
   }
 }, { flush:'post' })
+const uploadDramaId = ref(null)
+function uploadForDrama() {
+  if (!currentDrama.value) return
+  const id = currentDrama.value.id
+  selectPanel('upload')
+  uploadDramaId.value = id
+}
 function selectPanel(id) {
   if(!panels.value.some(p=>p.id===id))return
   if (activePanel.value === 'my-traffic' && id === 'watch' && trafficReview.last?.scope === preferenceScope.value) {
@@ -250,6 +261,7 @@ function selectPanel(id) {
     trafficReview.watch = { from, to, dramaId }
   } else if (id !== 'watch') trafficReview.watch = null
   if (id !== 'orders') sourceOrder.value = null
+  if (id !== 'upload' || activePanel.value !== id) uploadDramaId.value = null
   if (activePanel.value !== id) window.scrollTo({top:0,behavior:'instant'})
   if (activePanel.value !== id) { editor.value=null; activityUser.value=null; assignmentUser.value=null }
   activePanel.value = id; message.value = ''; error.value = ''
@@ -355,6 +367,8 @@ async function loadCatalog(hydrate = false, initial = false) {
   ])
   if (!owner || owner !== user.value) return
   if (initial) jobs.value = initialJobs
+  if (dramaTag.value && !dictionary.some(t=>t.kind==='TAG' && t.id===dramaTag.value)) dramaTag.value=''
+  if (dramaGenre.value && !dictionary.some(t=>t.kind==='GENRE' && t.id===dramaGenre.value)) dramaGenre.value=''
   optionsError.value = ''
   // Refresh an open episode list before replacing its compact parent row. An
   // intermediate empty list would reset the paginator and remove the opener.
@@ -392,6 +406,7 @@ async function ensureCatalog() {
 watch([user,needsCatalog], ([current]) => {
   if (current) { ensureCatalog(); return }
   trafficReview.last = trafficReview.watch = null
+  uploadDramaId.value = null
   sourceOrder.value = null
   permissionCheck = null
   permissions.value = []
@@ -557,17 +572,33 @@ async function saveDrama() {
     await loadCatalog(true)
   }, id ? '短剧资料已更新' : '短剧已创建')
 }
-async function changePublication(published) {
-  const id = editingDramaId.value
-  if (!id) return
+const publicationUnknown = ref(null)
+async function changePublication(published, checkbox) {
+  const row = currentDrama.value
+  if (checkbox) checkbox.checked = row?.published !== false
+  if (!row || busy.value || publicationUnknown.value === row.id) return
+  const verb = published ? '上架' : '下架'
+  if (!await askAdmin('确定在 ' + workspace.value.name + ' ' + verb + '《' + row.title + '》(#' + row.id + ') 吗？其他站点和共享片源不变。', '本站' + verb, !published)) return
+  if (row.id !== currentDrama.value?.id) return
   await action(async () => {
-    await api('/api/admin/dramas/' + id + '/publication', jsonRequest('PUT', { published }))
+    try {
+      await api('/api/admin/dramas/' + row.id + '/publication', jsonRequest('PUT', { published }))
+      row.published = published
+    } catch (e) {
+      try { await loadCatalog(false) } catch {
+        publicationUnknown.value = row.id
+        throw new Error('上架状态尚未确认，请重新读取后再操作。')
+      }
+      const actual = dramas.value.find(d=>d.id===row.id)
+      throw new Error(e.message + '。已重读本站状态，' + (!actual ? '剧目不存在' : actual.published === false ? '当前已下架' : '当前已上架'))
+    }
     await loadCatalog(false)
-  }, published ? '已在当前网站上架' : '已在当前网站下架')
+  }, '已在当前网站' + verb)
 }
 async function removeDrama(drama) {
-  if (busy.value || !drama || !(await askAdmin(overview.value.sharedCatalog ? '确定将《' + drama.title + '》在当前网站下架吗？共用片源与其他网站保留。' : '确定删除《' + drama.title + '》及其剧集、收藏和观看进度吗？', overview.value.sharedCatalog ? '下架短剧' : '删除短剧', true))) return
-  await action(async () => { await api('/api/admin/dramas/' + drama.id, { method: 'DELETE' }); startNewDrama(); await loadCatalog(true) }, overview.value.sharedCatalog ? '已在当前网站下架' : '短剧已删除')
+  if (overview.value.sharedCatalog) return changePublication(false)
+  if (busy.value || !drama || !(await askAdmin('确定删除《' + drama.title + '》及其剧集、收藏和观看进度吗？', '删除短剧', true))) return
+  await action(async () => { await api('/api/admin/dramas/' + drama.id, { method: 'DELETE' }); startNewDrama(); await loadCatalog(true) }, '短剧已删除')
 }
 function newEpisode() {
   editingEpisodeNumber.value = null
@@ -575,17 +606,27 @@ function newEpisode() {
 }
 function editEpisode(ep) {
   editingEpisodeNumber.value = ep.number
-  episodeForm.value = { number: ep.number, title: ep.title || '', videoUrl: ep.videoUrl || '', sample: !!ep.sample }
+  episodeForm.value = { episodeId: ep.id, number: ep.number, title: ep.title || '', videoUrl: ep.videoUrl || '', sample: !!ep.sample }
 }
 async function saveEpisode() {
-  const id = editingDramaId.value
+  const id = editor.value?.draft?.dramaId
+  if (currentDrama.value?.id !== id || (editingEpisodeNumber.value !== null && !episodeForm.value.episodeId)) {
+    error.value = '当前剧集已变化，请重新选择'; return
+  }
   if (!id || !Number.isInteger(episodeForm.value.number) || episodeForm.value.number < 1 || !episodeForm.value.title.trim() || !episodeForm.value.videoUrl.trim()) { error.value = '请填写正整数集数、剧集标题和视频地址'; return }
   if (editingEpisodeNumber.value === null && currentDrama.value.episodes.some(e => e.number === episodeForm.value.number)) { error.value = '该集数已经存在，请点击对应剧集的编辑按钮'; return }
   await action(async () => { await api('/api/admin/dramas/' + id + '/episodes/' + episodeForm.value.number, jsonRequest('PUT', episodeForm.value)); editor.value=null; await loadCatalog(); newEpisode() }, '剧集资料已保存')
 }
 async function removeEpisode(ep) {
-  if (busy.value || !(await askAdmin('确定删除第 ' + ep.number + ' 集及对应观看进度吗？', '删除剧集', true))) return
-  await action(async () => { await api('/api/admin/dramas/' + editingDramaId.value + '/episodes/' + ep.number, { method: 'DELETE' }); await loadCatalog(); newEpisode() }, '剧集已删除')
+  const row = currentDrama.value
+  if (busy.value || !row || !ep.id) return
+  const shared = !!overview.value.sharedCatalog
+  const scope = shared ? (siteOptions.value.length > 1 ? siteOptions.value.map(s=>s.name).join('、') : 'NOVA、GLOWS') : workspace.value.name
+  const note = shared ? '两站旧进度按原分集编号归档，重建同集从头播放。评论、观看会话、已购权益及原始媒体保留。仅想在本站隐藏时请改用本站下架。' : '本集观看进度及已结束的任务会一并移除，原始媒体保留。'
+  if (!(await askAdmin('确定从 ' + scope + ' 删除《' + row.title + '》(#' + row.id + ') 第 ' + ep.number + ' 集「' + ep.title + '」吗？' + note, shared ? '删除共享剧集' : '删除剧集', true))) return
+  if (currentDrama.value?.id !== row.id) return
+  const query = new URLSearchParams({ episodeId:ep.id, shared })
+  await action(async () => { await api('/api/admin/dramas/' + row.id + '/episodes/' + ep.number + '?' + query, { method: 'DELETE' }); await loadCatalog(); newEpisode() }, '剧集已删除')
 }
 async function addTaxonomy(kind) {
   await action(async () => { await api('/api/admin/taxonomy', jsonRequest('POST', { kind, name: taxonomyNames.value[kind] })); taxonomyNames.value[kind] = ''; await loadCatalog() }, '已添加')
@@ -636,7 +677,7 @@ async function logout() {
   await action(async () => { await api('/api/admin/logout', { method: 'POST' }); user.value = null; allowed.value = false; csrfToken = null }, '已退出登录')
 }
 const activeJobs = computed(() => jobs.value.filter(j => ['UPLOADING', 'QUEUED', 'PROCESSING', 'DELETING'].includes(j.status)))
-const currentDrama = computed(() => dramas.value.find(d => d.id === editingDramaId.value))
+const currentDrama = computed(() => filteredDramas.value.find(d => d.id === editingDramaId.value))
 const numbersFor = drama => drama?.episodeNumbers ?? drama?.episodes?.map(ep => ep.number) ?? []
 const episodeLoadError = ref('')
 let episodeRequest = 0
@@ -650,28 +691,30 @@ async function loadSelectedEpisodes() {
     if (version !== episodeRequest || currentDrama.value !== drama) return
     drama.episodes = episodes
     drama.episodeNumbers = episodes.map(ep => ep.number)
-    if (editingEpisodeNumber.value === null) newEpisode()
+    if (editingEpisodeNumber.value === null && editor.value?.kind!=='episode') newEpisode()
   } catch (e) {
     if (version === episodeRequest) episodeLoadError.value = e.message || '分集加载失败'
   }
 }
-watch([currentDrama, activePanel], loadSelectedEpisodes)
 
 const dramaIndex = computed(() => dramas.value.map(drama => {
   const tags = parseTags(drama.tags)
-  const search = [drama.id,drama.title,drama.chineseTitle,drama.en,drama.genre,...tags].join(' ').toLowerCase()
+  const search = normalizeSearch([drama.id,drama.title,drama.chineseTitle,drama.en,drama.genre,...tags].join(' '))
   return { drama, tags, search }
 }))
 const filteredDramas = computed(() => {
-  const q = dramaQuery.value.trim().toLowerCase()
+  const words = searchWords(dramaQuery.value)
+  const genre = taxonomyItems.value.find(t=>t.kind==='GENRE' && t.id===dramaGenre.value)?.name
+  const tag = taxonomyItems.value.find(t=>t.kind==='TAG' && t.id===dramaTag.value)?.name
   const rows = dramaIndex.value.filter(({drama:d,tags,search}) =>
-    (!q || search.includes(q)) && (!dramaGenre.value || d.genre===dramaGenre.value) &&
-    (!dramaTag.value || tags.includes(dramaTag.value)) && (!dramaStatus.value || d.status===dramaStatus.value) &&
+    matchesCatalog(search,words,d.id) && (!genre || d.genre===genre) &&
+    (!tag || tags.includes(tag)) && (!dramaStatus.value || d.status===dramaStatus.value) &&
     (!dramaEpisodes.value || !!numbersFor(d).length === (dramaEpisodes.value==='yes'))
   ).map(item=>item.drama)
   return dramaSort.value==='new'?rows.sort((a,b)=>b.id-a.id):dramaSort.value==='views'?rows.sort((a,b)=>(b.views||0)-(a.views||0)):dramaSort.value==='title'?rows.sort((a,b)=>a.title.localeCompare(b.title)):rows
 })
-const filteredEpisodes=computed(()=>(currentDrama.value?.episodes||[]).filter(e=>(!episodeQuery.value||[e.number,e.title].join(' ').toLowerCase().includes(episodeQuery.value.trim().toLowerCase()))&&(!episodeSource.value||Boolean(e.videoUrl)===(episodeSource.value==='yes'))&&(!episodeSample.value||Boolean(e.sample)===(episodeSample.value==='yes'))))
+watch([currentDrama, activePanel], loadSelectedEpisodes)
+const filteredEpisodes=computed(()=>(currentDrama.value?.episodes||[]).filter(e=>matchesEpisode(e,episodeQuery.value)&&(!episodeSource.value||Boolean(e.videoUrl)===(episodeSource.value==='yes'))&&(!episodeSample.value||Boolean(e.sample)===(episodeSample.value==='yes'))))
 const dramaPager=usePagination(filteredDramas),episodePager=usePagination(filteredEpisodes)
 const filteredTaxonomy=computed(()=>taxonomyItems.value.filter(t=>(!taxonomyQuery.value||t.name.toLowerCase().includes(taxonomyQuery.value.trim().toLowerCase()))&&(!taxonomyUsage.value||Boolean(t.usageCount)===(taxonomyUsage.value==='yes'))))
 watch([episodeQuery,episodeSource,episodeSample],()=>episodePager.page.value=1)
@@ -772,7 +815,7 @@ onUnmounted(() => {
       </div>
       <AdminPanelStatus v-if="waitingForCatalog" :error="catalogError" retryable message="正在加载片库…" @retry="ensureCatalog" />
       <OperatorManagerAnalytics :key="'OperatorManagerAnalytics-' + permissionRevision" v-else-if="isOperator&&activePanel==='manager-analysis'&&can('manager-analysis.view')" :api="api" /><MarketingAnalytics :key="'MarketingAnalytics-' + permissionRevision" v-else-if="activePanel==='marketing'" :api="api" :operator="isOperator" /><OperatorWatchAnalytics :key="'OperatorWatchAnalytics-' + permissionRevision" v-else-if="isOperator&&activePanel==='watch'" :api="api" /><OperatorLibrary :key="'OperatorLibrary-' + permissionRevision" v-else-if="isOperator&&activePanel==='library'" :api="api" /><OperatorTraffic :key="'OperatorTraffic-' + permissionRevision" v-else-if="isOperator&&activePanel==='traffic'" :api="api" /><OperatorDashboard :key="'OperatorDashboard-' + permissionRevision" v-else-if="isOperator&&activePanel==='my-traffic'&&can('my-traffic.view')" :api="api" /><p v-else-if="isOperator" class="admin-alert">暂无可用数据模块，请联系管理员分配权限。</p><AdminOperators :site="workspace.name" v-else-if="activePanel==='operators'" :api="api" :dramas="dramas" /><section v-else-if="activePanel==='library'" class="library-layout">
-        <aside class="admin-card drama-list"><div class="section-head"><h2 class="studio-panel-title"><Film :size="18" aria-hidden="true" />短剧目录</h2><button class="admin-secondary compact-button" aria-haspopup="dialog" :disabled="busy" @click="editDrama(true)"><AdminIcon name="plus" :size="16" />新建</button></div><div class="catalog-search"><AdminIcon name="search" :size="17" /><input v-model="dramaQuery" aria-label="搜索短剧" placeholder="搜索短剧、类型、标签" /></div><div class="admin-filter-grid compact-filters"><label>类型<SearchableSelect v-model="dramaGenre" :options="[{value:'',label:'全部类型'},...tags.genres.map(v=>({value:v,label:v}))]" /></label><label>标签<SearchableSelect v-model="dramaTag" :options="[{value:'',label:'全部标签'},...tags.tags.map(v=>({value:v,label:v}))]" /></label><label>剧集状态<SearchableSelect v-model="dramaStatus" :options="[{value:'',label:'全部状态'},...dramaStatuses.map(v=>({value:v,label:v}))]" /></label><label>片源<select v-model="dramaEpisodes"><option value="">全部片源</option><option value="yes">已有分集</option><option value="no">暂无分集</option></select></label><label>排序<select v-model="dramaSort"><option value="default">默认顺序</option><option value="new">最新添加</option><option value="views">播放量从高到低</option><option value="title">名称顺序</option></select></label><button class="admin-secondary" @click="resetDramas">重置</button></div><button v-for="drama in dramaPager.items.value" :key="drama.id" class="drama-item" :class="{selected:drama.id===editingDramaId}" @click="catalogPane?.reveal();chooseDrama(drama)"><span class="drama-thumbnail"><AdminIcon name="film" :size="19" /><img v-if="drama.image" :src="imageUrl(drama.image)" alt="" loading="lazy" referrerpolicy="no-referrer" @error="posterFailed" /></span><span class="drama-list-copy"><span>{{ drama.title }}<template v-if="drama.chineseTitle && drama.chineseTitle !== drama.title">（{{ drama.chineseTitle }}）</template></span><small>{{ drama.genre || '未分类' }} · {{ numbersFor(drama).length }} 集</small></span><span class="selection-dot" aria-hidden="true"></span></button><p v-if="!filteredDramas.length" class="admin-hint">没有匹配的短剧</p><AdminPagination v-model:page="dramaPager.page.value" v-model:size="dramaPager.size.value" :total="filteredDramas.length" /></aside>
+        <aside class="admin-card drama-list"><div class="section-head"><h2 class="studio-panel-title"><Film :size="18" aria-hidden="true" />短剧目录</h2><button class="admin-secondary compact-button" aria-haspopup="dialog" :disabled="busy" @click="editDrama(true)"><AdminIcon name="plus" :size="16" />新建</button></div><div class="catalog-search"><AdminIcon name="search" :size="17" /><input v-model="dramaQuery" aria-label="搜索短剧" placeholder="搜索短剧、类型、标签" /></div><div class="admin-filter-grid compact-filters"><label>类型<SearchableSelect v-model="dramaGenre" :options="[{value:'',label:'全部类型'},...taxonomyItems.filter(t=>t.kind==='GENRE').map(t=>({value:t.id,label:t.name}))]" /></label><label>标签<SearchableSelect v-model="dramaTag" :options="[{value:'',label:'全部标签'},...taxonomyItems.filter(t=>t.kind==='TAG').map(t=>({value:t.id,label:t.name}))]" /></label><label>剧集状态<SearchableSelect v-model="dramaStatus" :options="[{value:'',label:'全部状态'},...dramaStatuses.map(v=>({value:v,label:v}))]" /></label><label>片源<select v-model="dramaEpisodes"><option value="">全部片源</option><option value="yes">已有分集</option><option value="no">暂无分集</option></select></label><label>排序<select v-model="dramaSort"><option value="default">默认顺序</option><option value="new">最新添加</option><option value="views">播放量从高到低</option><option value="title">名称顺序</option></select></label><button class="admin-secondary" @click="resetDramas">重置</button></div><button v-for="drama in dramaPager.items.value" :key="drama.id" class="drama-item" :class="{selected:drama.id===editingDramaId}" @click="catalogPane?.reveal();chooseDrama(drama)"><span class="drama-thumbnail"><AdminIcon name="film" :size="19" /><img v-if="drama.image" :src="imageUrl(drama.image)" alt="" loading="lazy" referrerpolicy="no-referrer" @error="posterFailed" /></span><span class="drama-list-copy"><span>{{ drama.title }}<template v-if="drama.chineseTitle && drama.chineseTitle !== drama.title">（{{ drama.chineseTitle }}）</template></span><small>{{ drama.genre || '未分类' }} · {{ numbersFor(drama).length }} 集</small></span><span class="selection-dot" aria-hidden="true"></span></button><p v-if="!filteredDramas.length" class="admin-hint">没有匹配的短剧</p><AdminPagination v-model:page="dramaPager.page.value" v-model:size="dramaPager.size.value" :total="filteredDramas.length" /></aside>
         <StudioInspector ref="catalogPane" :title="currentDrama?.title || '短剧详情'">
         <div class="library-main">
           <section v-if="currentDrama" class="admin-card drama-summary">
@@ -780,10 +823,11 @@ onUnmounted(() => {
               <h2 class="studio-panel-title"><Clapperboard :size="18" aria-hidden="true" />短剧资料</h2>
               <div class="catalog-actions">
                 <button type="button" class="admin-secondary" :disabled="busy" aria-haspopup="dialog" @click="editDrama()"><AdminIcon name="edit" :size="15" />编辑短剧</button>
-                <button type="button" class="danger-link" :disabled="busy" @click="removeDrama(currentDrama)"><AdminIcon name="trash" :size="15" />{{ overview.sharedCatalog ? '本站下架' : '删除短剧' }}</button>
+                <button type="button" class="admin-secondary" :disabled="busy" @click="uploadForDrama">为本剧上传</button>
+                <button v-if="!overview.sharedCatalog || currentDrama.published !== false" type="button" class="danger-link" :disabled="busy || publicationUnknown===currentDrama.id" @click="removeDrama(currentDrama)"><AdminIcon name="trash" :size="15" />{{ overview.sharedCatalog ? '本站下架' : '删除短剧' }}</button>
               </div>
             </div>
-            <div v-if="overview.sharedCatalog" class="publication-scope"><span>两站共用剧目资料、视频和互动数量。播放量与上架状态按本站统计。</span><label v-if="editingDramaId">本站上架 <input type="checkbox" :checked="currentDrama?.published !== false" :disabled="busy" @change="changePublication($event.target.checked)" /></label></div>
+            <div v-if="overview.sharedCatalog" class="publication-scope"><span>两站共用剧目资料、视频和互动数量。播放量与上架状态按本站统计。</span><button v-if="publicationUnknown===currentDrama.id" class="admin-secondary" :disabled="busy" @click="action(async()=>{await loadCatalog(false);publicationUnknown=null},'已刷新上架状态')">状态待确认，重新读取</button><label v-else-if="editingDramaId">本站上架 <input type="checkbox" :checked="currentDrama?.published !== false" :disabled="busy" @change="changePublication($event.target.checked, $event.target)" /></label></div>
             <div class="drama-preview"><span class="preview-poster"><AdminIcon name="film" :size="28" /><img v-if="currentDrama.image" :key="currentDrama.image" :src="imageUrl(currentDrama.image)" alt="短剧海报预览" referrerpolicy="no-referrer" @error="posterFailed" /></span><div><span class="preview-label">作品资料</span><h3>{{ currentDrama.title || '你的下一部好故事' }}</h3><p>{{ currentDrama.en || '暂无英文标题' }}</p><span class="preview-badge">{{ currentDrama.genre || '未分类' }}</span><span class="preview-episodes">{{ numbersFor(currentDrama).length }} 集</span></div></div>
             <dl class="catalog-facts">
               <div v-for="[name,value] in [['短剧编号',currentDrama.id],['展示角标',currentDrama.status],['评分',currentDrama.rating],['播放量',currentDrama.views],['点赞展示基数',currentDrama.likeBase],['收藏展示基数',currentDrama.favoriteBase]]" :key="name">
@@ -793,6 +837,7 @@ onUnmounted(() => {
             <p class="admin-hint">{{ parseTags(currentDrama.tags).join(' · ') || '暂无标签' }}</p>
             <p class="catalog-description">{{ currentDrama.description || '暂无简介' }}</p>
           </section>
+          <section v-else-if="dramas.length" class="admin-card"><p class="admin-hint" role="status">{{filteredDramas.length ? '请从当前筛选结果重新选择短剧。' : '没有匹配的短剧，请调整筛选条件。'}}</p></section>
           <section v-else class="admin-card"><p class="admin-hint">暂无短剧资料</p><button class="admin-primary" @click="editDrama(true)">新增短剧</button></section>
           <StudioDialog v-if="editor?.kind==='drama'" :title="editor.draft.id ? '编辑短剧' : '新增短剧'"
             size="wide" stable :locked="busy || imageBusy" :error="error" @close="dismissEditor">
@@ -806,7 +851,7 @@ onUnmounted(() => {
           </section>
           <section v-else-if="editingDramaId && currentDrama" class="admin-card"><div class="section-head"><div><h2 class="studio-panel-title"><ListVideo :size="18" aria-hidden="true" />剧集管理 <span class="count-pill">{{ currentDrama.episodes.length }}</span></h2></div><button class="admin-secondary" aria-haspopup="dialog" :disabled="busy" @click="openEpisode()"><AdminIcon name="plus" :size="16" /> 新增剧集</button></div><div class="admin-filter-grid"><label>集数 / 标题<input v-model="episodeQuery" placeholder="搜索分集" /></label><label>片源<select v-model="episodeSource"><option value="">全部片源</option><option value="yes">已配置</option><option value="no">未配置</option></select></label><label>试看标记<select v-model="episodeSample"><option value="">全部分集</option><option value="yes">试看</option><option value="no">非试看</option></select></label><button class="admin-secondary" @click="episodeQuery='';episodeSource='';episodeSample=''">重置</button></div><p v-if="currentDrama.episodes.length&&!filteredEpisodes.length" class="admin-hint">没有符合条件的分集</p><p v-if="!currentDrama.episodes?.length" class="admin-hint">暂无剧集，上传视频或新增剧集即可开始。</p><div v-for="ep in episodePager.items.value" :key="ep.number" class="episode-row"><div class="episode-info"><span class="episode-index">{{ String(ep.number).padStart(2, '0') }}</span><div><b>第 {{ ep.number }} 集</b><span>{{ ep.title }}</span></div></div><div><button @click="libraryPreview?.open(currentDrama, ep.number)">后台观看</button><button :disabled="busy" aria-haspopup="dialog" @click="openEpisode(ep)"><AdminIcon name="edit" :size="15" />编辑</button><button class="danger-link" :disabled="busy" @click="removeEpisode(ep)"><AdminIcon name="trash" :size="15" />删除</button></div></div><AdminPagination v-model:page="episodePager.page.value" v-model:size="episodePager.size.value" :total="filteredEpisodes.length" />
             <StudioDialog v-if="editor?.kind==='episode'" :title="editingEpisodeNumber===null ? '新增剧集' : '编辑剧集'"
-              :subtitle="currentDrama.title" :locked="busy" :error="error" @close="dismissEditor">
+              :subtitle="currentDrama.title+' (#'+currentDrama.id+')'" :locked="busy" :error="error" @close="dismissEditor">
               <form class="studio-form episode-draft" @submit.prevent="saveEpisode">
                 <label>集数<input v-model.number="episodeForm.number" :disabled="editingEpisodeNumber!==null" type="number" min="1" step="1" required /></label>
                 <label>标题<input v-model="episodeForm.title" maxlength="160" required /></label>
@@ -826,7 +871,7 @@ onUnmounted(() => {
         <section v-for="kind in [{id:'GENRE',name:'类型 / 题材'},{id:'TAG',name:'标签'}]" :key="kind.id" class="admin-card"><div class="section-head"><div><h2 class="studio-panel-title"><component :is="kind.id==='GENRE' ? FolderOpen : Tags" :size="18" aria-hidden="true" />{{ kind.name }}</h2></div><span class="studio-count">{{ taxonomyPager(kind.id).total.value }} 项</span></div><form class="taxonomy-add" @submit.prevent="addTaxonomy(kind.id)"><input v-model="taxonomyNames[kind.id]" maxlength="40" placeholder="输入新名称" required /><button class="admin-secondary" :disabled="busy"><AdminIcon name="plus" :size="16" /> 添加</button></form><p class="admin-hint">重命名会同步更新短剧；删除会移除短剧中的对应类型或标签。</p><div v-for="item in taxonomyPager(kind.id).items.value" :key="item.id" class="taxonomy-row"><strong class="taxonomy-name">{{ item.name }}</strong><span class="usage-badge">{{ item.usageCount }} 部短剧</span><button class="admin-secondary" :disabled="busy" aria-haspopup="dialog" @click="openEditor('taxonomy',item)">编辑</button><button class="danger-link" :disabled="busy" @click="removeTaxonomy(item)"><AdminIcon name="trash" :size="15" />删除</button></div><p v-if="!taxonomyPager(kind.id).total.value" class="admin-hint">暂无内容</p><AdminPagination v-model:page="taxonomyPager(kind.id).page.value" v-model:size="taxonomyPager(kind.id).size.value" :total="taxonomyPager(kind.id).total.value" /></section>
       </section>
       <SeriesStorage v-else-if="activePanel === 'storage'" :api="api" :dramas="dramas" :tags="tags" @refresh="refreshStorage" />
-      <MediaWorkspace v-else-if="activePanel === 'upload'" :api="api" mode="upload" :dramas="dramas" :jobs="jobs" @refresh="refreshJobs" />
+      <MediaWorkspace v-else-if="activePanel === 'upload'" :api="api" mode="upload" :initial-drama-id="uploadDramaId" :site="selectedSite" :dramas="dramas" :jobs="jobs" @refresh="refreshJobs" />
       <AdminBilling v-else-if="activePanel === 'billing'" :api="api" :dramas="dramas" :workspace-site="siteWorkspacesEnabled ? selectedSite : ''" />
       <DisputeReview v-else-if="activePanel==='disputes' && !isDemoAdmin()" admin :api="api" />
       <AdminOrders v-else-if="activePanel === 'orders'" :api="api" :source-order="sourceOrder" />

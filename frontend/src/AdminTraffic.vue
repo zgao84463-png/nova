@@ -68,10 +68,30 @@ const request=(method,body)=>({method,headers:{'Content-Type':'application/json'
 const availablePixels=computed(()=>pixels.value.filter(p=>p.product_id===Number(form.value?.productId)&&p.platform===form.value?.platform))
 const delivery = l => deliveryStatus(l, products.value, pixels.value, deliveryEnabled.value)
 const formStatus = computed(() => delivery({ enabled:form.value?.enabled, platform:form.value?.platform, product_id:Number(form.value?.productId), pixel_id:Number(form.value?.pixelId) }))
-const dramaOptions = computed(() => dramas.value.map(d => ({
-  value: d.id, label: [...new Set([displayDramaTitle(d), d.en || d.title].filter(Boolean))].join(' · ') + ' · #' + d.id,
+const dramaOptions = computed(() => (refreshedDramas.value || dramas.value).map(d => ({
+  value: d.id, label: [...new Set([displayDramaTitle(d), d.en || d.title].filter(Boolean))].join(' · ') + ' · #' + d.id + (d.published===false?' · 本站已下架':''),
   keywords: [d.title, d.en, d.id].join(' ')
 })))
+const refreshedDramas=ref(null)
+const selectedDrama = computed(()=> (refreshedDramas.value || dramas.value).find(d=>Number(d.id)===Number(form.value?.dramaId)))
+const episodeInput=ref(null)
+const episodeError=computed(()=>{
+  if(kind.value!=='link'||!form.value) return ''
+  const drama=selectedDrama.value
+  if(!drama) return '请选择当前站点可用的短剧'
+  if(drama.published===false)return '本站已下架，无法建链。重新上架后请刷新剧集，已填内容将保留。'
+  const numbers=drama.episodeNumbers ?? drama.episodes?.map(ep=>ep.number)
+  if(numbers && !numbers.includes(Number(form.value.episode)))return '第 '+form.value.episode+' 集不可用，请按实际分集重新选择'
+  return ''
+})
+async function refreshEpisodes() {
+  await run(async()=>{
+    const updated = props.operator ? (await props.api(trafficBase+'options')).dramas : await props.api('/api/admin/dramas?compact=true')
+    if(!Array.isArray(updated))throw new Error('无法刷新剧集，请稍后重试')
+    if(props.operator) ownDramas.value=updated
+    else refreshedDramas.value=updated
+  })
+}
 const dramaName = id => dramaOptions.value.find(d => Number(d.value) === Number(id))?.label || '短剧 #' + id
 const format=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(value||0)/100)
 const date=adminDate
@@ -109,7 +129,7 @@ function edit(type,item){
     form.value=item ? linkValue(item) : {
       name:'', platform:'facebook', account:'', operator:'', operatorId:0,
       productId:products.value.find(p=>p.enabled)?.id||'', pixelId:'',
-      dramaId:dramas.value[0]?.id||'', episode:1, remark:'', enabled:true
+      dramaId:dramas.value.find(d=>d.published!==false)?.id||'', episode:1, remark:'', enabled:true
     }
     if (!form.value.pixelId) form.value.pixelId=''
   } else if (type==='product') {
@@ -128,6 +148,7 @@ async function save() {
   const fork = createInstead.value
   if (type === 'link') {
     if (!can('traffic.links.manage')) return
+    if (episodeError.value) { error.value=episodeError.value;episodeInput.value?.focus();return }
     if (!Number(f.pixelId)) { error.value = '请选择具体像素'; return }
     if (fork) {
       if (!await askAdmin('将保留原链接及其统计，另建投流 ID。请在广告平台替换网址和广告参数。', '保留原链并新建')) return
@@ -349,7 +370,7 @@ onMounted(refresh)
       <p v-if="kind==='link'" class="wide traffic-note">投放站点 {{ site }} · {{ dramaName(form.dramaId) }} · 第 {{ form.episode }} 集</p>
       <label class="wide">名称<input v-model="form.name" :maxlength="kind==='link'?100:80" required autofocus /></label>
       <template v-if="kind!=='product'"><label>广告平台<select v-model="form.platform" @change="form.pixelId=''"><option v-for="p in platforms" :key="p.id" :value="p.id">{{ p.name }}</option></select></label><label>应用产品<SearchableSelect v-model.number="form.productId" required @change="form.pixelId=''" :options="(kind==='pixel'?editableProducts:products).map(p => ({ value: p.id, label: p.name + ' · #' + p.id + (p.enabled?'':' · 已停用') }))" placeholder="请选择产品" search-placeholder="搜索产品名称或编号…" aria-label="应用产品" /></label></template>
-      <template v-if="kind==='link'"><label>广告账户 ID<input v-model.trim="form.account" maxlength="100" placeholder="选填" /><small v-if="!form.account">选填，留空也会计入投手的回款。</small></label><label v-if="!operator">归属投手<SearchableSelect v-model.number="form.operatorId" :options="[{value:0,label:'未分配'},...operators.map(o=>({value:o.id,label:o.name+' · '+o.username+(o.enabled?'':'（已停用）')}))]" placeholder="选择投手子账户" search-placeholder="搜索投手…" /></label><label v-if="!operator&&!form.operatorId">历史投手标记<input v-model="form.operator" maxlength="80" /></label><label>推广短剧<SearchableSelect v-model.number="form.dramaId" required :options="dramaOptions" placeholder="选择短剧" search-placeholder="搜索短剧名称或编号…" aria-label="推广短剧" /></label><label>起始集数<input type="number" min="1" max="10000" step="1" v-model.number="form.episode" required /></label><label class="wide">指定像素<SearchableSelect required v-model.number="form.pixelId" :options="availablePixels.map(p => ({ value: p.id, label: p.name + ' · ' + p.pixel_code + (p.enabled ? (p.hasSecret ? ' · 已启用' : ' · 缺少密钥') : ' · 已停用，仅站内统计') }))" placeholder="请选择像素" search-placeholder="搜索像素名称或 ID…" aria-label="指定像素" /></label><p v-if="form.pixelId" class="wide traffic-note">{{ formStatus }}</p>
+      <template v-if="kind==='link'"><label>广告账户 ID<input v-model.trim="form.account" maxlength="100" placeholder="选填" /><small v-if="!form.account">选填，留空也会计入投手的回款。</small></label><label v-if="!operator">归属投手<SearchableSelect v-model.number="form.operatorId" :options="[{value:0,label:'未分配'},...operators.map(o=>({value:o.id,label:o.name+' · '+o.username+(o.enabled?'':'（已停用）')}))]" placeholder="选择投手子账户" search-placeholder="搜索投手…" /></label><label v-if="!operator&&!form.operatorId">历史投手标记<input v-model="form.operator" maxlength="80" /></label><label>推广短剧<SearchableSelect v-model.number="form.dramaId" required :options="dramaOptions" placeholder="选择短剧" search-placeholder="搜索短剧名称或编号…" aria-label="推广短剧" /></label><label>起始集数<input ref="episodeInput" :aria-invalid="!!episodeError" type="number" min="1" max="10000" step="1" v-model.number="form.episode" required /></label><p v-if="episodeError" role="alert" class="admin-error wide">{{episodeError}} <button type="button" :disabled="busy" @click="refreshEpisodes">刷新剧集</button></p><label class="wide">指定像素<SearchableSelect required v-model.number="form.pixelId" :options="availablePixels.map(p => ({ value: p.id, label: p.name + ' · ' + p.pixel_code + (p.enabled ? (p.hasSecret ? ' · 已启用' : ' · 缺少密钥') : ' · 已停用，仅站内统计') }))" placeholder="请选择像素" search-placeholder="搜索像素名称或 ID…" aria-label="指定像素" /></label><p v-if="form.pixelId" class="wide traffic-note">{{ formStatus }}</p>
         <p v-else-if="!availablePixels.length" class="wide traffic-note">此产品和平台下暂无可用像素，请更换选择、先配置像素或联系管理员。</p>
         <p v-if="createInstead" role="status" class="wide traffic-note">已更换短剧、集数或平台。将保留原链接和历史统计，另建投流 ID。请在广告平台更新网址和广告参数。</p>
         <label class="wide">备注<textarea v-model="form.remark" rows="3" maxlength="500"></textarea></label></template>

@@ -9,7 +9,8 @@ public interface SharedCatalogService {
     DramaEntity create(DramaEntity value);
     void update(int localId,DramaEntity value);
     void episode(int localId,int number,EpisodeEntity value);
-    void deleteEpisode(int localId,int number);
+    void saveEpisode(int localId,int number,EpisodeEntity value);
+    void deleteEpisode(int localId,int number,int episodeId);
     void published(int localId,boolean published);
     boolean published(int localId);
     Map<Integer,Boolean> publication();

@@ -119,9 +119,16 @@ public class AdminController {
     /** 删除短剧及其关联数据。 */
     @DeleteMapping("/dramas/{id}") public R deleteDrama(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int id) { access.requireAdmin(session); catalogAdmin.delete(id); return R.ok(); }
     /** 新增或修改剧集元数据；视频上传完成后也会更新同一条记录。 */
-    @PutMapping("/dramas/{dramaId}/episodes/{number}") public R saveEpisode(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int dramaId, @PathVariable int number, @RequestBody EpisodeRequest request) { access.requireAdmin(session); EpisodeEntity value = new EpisodeEntity(); value.setTitle(request.title); value.setVideoUrl(request.videoUrl); value.setSample(request.sample); catalogAdmin.saveEpisode(dramaId, number, value); return R.ok(); }
+    @PutMapping("/dramas/{dramaId}/episodes/{number}") public R saveEpisode(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int dramaId, @PathVariable int number, @RequestBody EpisodeRequest request) { access.requireAdmin(session); EpisodeEntity value = new EpisodeEntity(); value.setId(request.episodeId); value.setTitle(request.title); value.setVideoUrl(request.videoUrl); value.setSample(request.sample); catalogAdmin.saveEpisode(dramaId, number, value); return R.ok(); }
     /** 删除剧集及其播放进度。 */
-    @DeleteMapping("/dramas/{dramaId}/episodes/{number}") public R deleteEpisode(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int dramaId, @PathVariable int number) { access.requireAdmin(session); catalogAdmin.deleteEpisode(dramaId, number); return R.ok(); }
+    @DeleteMapping("/dramas/{dramaId}/episodes/{number}") public R deleteEpisode(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int dramaId, @PathVariable int number,
+            @RequestParam(required=false) Integer episodeId,@RequestParam(defaultValue="false") boolean shared) {
+        access.requireAdmin(session);
+        if(com.shortdrama.config.SharedCatalogContext.enabled() && (!shared || episodeId==null))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"请刷新并确认所有共享站点的影响范围");
+        catalogAdmin.deleteEpisode(dramaId,number,episodeId);
+        return R.ok();
+    }
     /** 用户列表与关键词搜索。 */
     @GetMapping("/users") public R users(@AuthenticationPrincipal OidcUser user, HttpSession session, @RequestParam(defaultValue = "") String q, @RequestParam(defaultValue = "") String status, @RequestParam(defaultValue = "1") int page,@RequestParam(defaultValue = "20") int size) { access.requireAdmin(session); return R.data(users.list(q, status, page,size)); }
     /** 修改用户展示名或启用状态。 */
@@ -171,7 +178,7 @@ public class AdminController {
     /** 管理短剧请求体；tags 使用 JSON 数组。 */
     public static class DramaRequest { public String title, en, genre, description, image, rating, status, color; public Long views, likeBase, favoriteBase, viewBase; public List<String> tags = new ArrayList<>(); DramaEntity entity() { DramaEntity d = new DramaEntity(); d.setTitle(title); d.setEn(en); d.setGenre(genre); d.setDescription(description); d.setImage(image); d.setRating(rating); d.setStatus(status); d.setColor(color); d.setViews(views); d.setLikeBase(likeBase); d.setFavoriteBase(favoriteBase); d.setViewBase(viewBase); return d; } }
     /** 剧集元数据请求体。 */
-    public static class EpisodeRequest { public String title, videoUrl; public Boolean sample = false; }
+    public static class EpisodeRequest { public Integer episodeId; public String title, videoUrl; public Boolean sample = false; }
     /** 用户资料请求体。 */
     public static class UserRequest { public String displayName, status; }
     /** 返回任务确认及同步目标，前端可提示原片已经归入对应短剧文件夹。 */

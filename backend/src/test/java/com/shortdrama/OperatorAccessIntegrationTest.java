@@ -166,6 +166,19 @@ class OperatorAccessIntegrationTest {
         mvc.perform(put("/api/admin/operators/links/"+lb).session(owner).with(csrf()).contentType("application/json").content("{\"operatorId\":"+a+"}")).andExpect(status().isForbidden());
         mvc.perform(get("/api/admin/operator/links")).andExpect(status().isForbidden());
     }
+    @Test void catalogSummaryAndSelectedEpisodesNeverIncludeMediaSources() throws Exception {
+        String summary=mvc.perform(get("/api/admin/operator/library?compact=true").session(owner))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertFalse(summary.contains("\"episodes\""));
+        assertTrue(summary.contains("\"episodeCount\""));
+        assertTrue(summary.contains("\"published\""));
+        String path="/api/admin/operator/library/"+libraryDrama+"/episodes";
+        String detail=mvc.perform(get(path).session(owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2)).andExpect(jsonPath("$.data[1].number").value(2))
+            .andReturn().getResponse().getContentAsString();
+        for(String hidden:Arrays.asList("videoUrl","video_url","private-token"))assertFalse((summary+detail).contains(hidden));
+        mvc.perform(get(path)).andExpect(status().isForbidden());
+    }
     @Test void operatorCanReadLibraryWithoutMediaSourcesOrInternalData() throws Exception {
         String body=mvc.perform(get("/api/admin/operator/library").session(owner))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();

@@ -8,6 +8,8 @@ import java.util.*;
 public interface AdminCatalogService {
     /** 只读片库元数据，不含视频源地址、任务或内部展示基数。 */
     List<Map<String, Object>> readOnlyLibrary();
+    List<Map<String, Object>> librarySummary();
+    List<Map<String, Object>> libraryEpisodes(int dramaId);
 
     DramaEntity create(DramaEntity value, List<String> tags);
 
@@ -17,7 +19,7 @@ public interface AdminCatalogService {
 
     void saveEpisode(int dramaId, int number, EpisodeEntity value);
 
-    void deleteEpisode(int dramaId, int number);
+    void deleteEpisode(int dramaId, int number, Integer episodeId);
 
     Map<String, Object> tags();
 }

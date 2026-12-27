@@ -104,4 +104,51 @@ class SharedCatalogIntegrationTest {
         ExecutorService pool=Executors.newFixedThreadPool(3);
         try{List<Future<Integer>> results=new ArrayList<>();for(int i=0;i<3;i++){final int number=i;results.add(pool.submit(()->admin.create(value("Concurrent "+token+number),Collections.emptyList()).getId()));}Set<Integer> ids=new HashSet<>();for(Future<Integer> result:results)ids.add(result.get(15,TimeUnit.SECONDS));assertEquals(3,ids.size());at(GLOWS,()->{for(int id:ids)assertNotNull(catalog.get(shared.local(id)));});}finally{pool.shutdownNow();}
     }
+
+    @Test void twoSitesCreatingSameEpisodeHaveOneWinner() throws Exception {
+        java.util.concurrent.CyclicBarrier start=new java.util.concurrent.CyclicBarrier(2);
+        java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            List<java.util.concurrent.Future<Integer>> results=new ArrayList<>();
+            for(String site:Arrays.asList(NOVA,GLOWS))results.add(pool.submit(()->{
+                try(SiteWorkspaceContext.Scope scope=SiteWorkspaceContext.use(site)){
+                    EpisodeEntity value=new EpisodeEntity();
+                    value.setTitle(site);value.setVideoUrl("https://cdn.example/"+site+".mp4");
+                    start.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                    try{admin.saveEpisode(site.equals(NOVA)?nova:glows,4,value);return 200;}
+                    catch(ResponseStatusException ex){return ex.getStatus().value();}
+                }
+            }));
+            List<Integer> codes=new ArrayList<>();
+            for(java.util.concurrent.Future<Integer> r:results)codes.add(r.get(20,java.util.concurrent.TimeUnit.SECONDS));
+            Collections.sort(codes);
+            assertEquals(Arrays.asList(200,409),codes);
+            String winner=results.get(0).get()==200?NOVA:GLOWS;
+            at(GLOWS,()->assertEquals(winner,jdbc.queryForObject("SELECT title FROM nova_episode WHERE drama_id=? AND number=4",String.class,glows)));
+        } finally { pool.shutdownNow(); }
+    }
+
+    @Test @org.springframework.transaction.annotation.Transactional
+    void sharedDeleteArchivesBothLocalProgressRowsAndRecreationCannotInheritThem() {
+        // Use the migrated pair. Its local IDs differ and both original rows predate the shared view.
+        int savedId=jdbc.queryForObject("SELECT id FROM nova_episode WHERE drama_id=101 AND number=1",Integer.class);
+        Map<String,String> schemas=com.shortdrama.config.SharedCatalogContext.databases();
+        for(String site:Arrays.asList(NOVA,GLOWS)){
+            int local=site.equals(NOVA)?101:7;
+            String schema=schemas.get(site);
+            jdbc.update("INSERT INTO "+schema+".nova_progress(subject,drama_id,episode_number,seconds) VALUES ('same-subject',?,1,47)",local);
+        }
+        admin.deleteEpisode(101,1,savedId);
+        EpisodeEntity fresh=new EpisodeEntity();fresh.setTitle("Replacement");fresh.setVideoUrl("/new.mp4");
+        admin.saveEpisode(101,1,fresh);
+        for(String site:Arrays.asList(NOVA,GLOWS)){
+            int local=site.equals(NOVA)?101:7;
+            String schema=schemas.get(site);
+            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM "+schema+".nova_progress WHERE drama_id=?",Integer.class,local));
+            assertEquals(47,jdbc.queryForObject("SELECT seconds FROM "+schema+".nova_episode_progress_archive WHERE episode_id=? AND drama_id=?",Integer.class,savedId,local));
+            int current=jdbc.queryForObject("SELECT id FROM "+schema+".nova_episode WHERE drama_id=? AND number=1",Integer.class,local);
+            assertNotEquals(savedId,current);
+        }
+        assertThrows(ResponseStatusException.class,()->admin.deleteEpisode(101,1,savedId));
+    }
 }

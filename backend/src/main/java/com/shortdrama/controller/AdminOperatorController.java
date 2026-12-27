@@ -14,7 +14,12 @@ public class AdminOperatorController {
     private final AdminCatalogService catalog;
     public AdminOperatorController(AdminAccessService access,OperatorService operators,TrafficAnalyticsService analytics,AdminCatalogService catalog){this.access=access;this.operators=operators;this.analytics=analytics;this.catalog=catalog;}
     /** 投手可查看片库；新增、修改、删除和上传仍走管理员专用接口。 */
-    @GetMapping("/operator/library") public R library(HttpSession s){operators.requireOperator(s);return R.data(catalog.readOnlyLibrary());}
+    @GetMapping("/operator/library") public R library(HttpSession s,@RequestParam(defaultValue="false") boolean compact){
+        operators.requireOperator(s);return R.data(compact?catalog.librarySummary():catalog.readOnlyLibrary());
+    }
+    @GetMapping("/operator/library/{id}/episodes") public R libraryEpisodes(HttpSession s,@PathVariable int id){
+        operators.requireOperator(s);return R.data(catalog.libraryEpisodes(id));
+    }
     @GetMapping("/operators") public R list(@RequestParam Map<String,String> q,HttpSession s){access.requireAdmin(s);return R.data(operators.list(q));}
     @PostMapping("/operators") public R create(@RequestBody Map<String,Object> value,HttpSession s){access.requireAdmin(s);operators.save(null,value);return R.ok();}
     @PutMapping("/operators/{id}") public R save(@PathVariable long id,@RequestBody Map<String,Object> value,HttpSession s){access.requireAdmin(s);operators.save(id,value);return R.ok();}

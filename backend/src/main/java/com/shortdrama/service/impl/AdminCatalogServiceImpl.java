@@ -34,15 +34,33 @@ public class AdminCatalogServiceImpl implements AdminCatalogService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<Map<String, Object>> readOnlyLibrary() {
+    public List<Map<String, Object>> readOnlyLibrary() { return library(false); }
+
+    @Override @Transactional(readOnly=true)
+    public List<Map<String,Object>> librarySummary() { return library(true); }
+
+    @Override @Transactional(readOnly=true)
+    public List<Map<String,Object>> libraryEpisodes(int dramaId) {
+        return jdbc.queryForList("SELECT number,title,sample FROM nova_episode WHERE drama_id=? ORDER BY number",dramaId);
+    }
+
+    private List<Map<String,Object>> library(boolean summary) {
+        Map<Integer,Boolean> publication=com.shortdrama.config.SharedCatalogContext.enabled()
+            ? sharedCatalog.publication() : Collections.emptyMap();
         Map<Integer, List<Map<String, Object>>> grouped = new HashMap<>();
-        for (EpisodeEntity episode : episodes.selectList(new QueryWrapper<EpisodeEntity>()
-                .select("drama_id", "number", "title", "sample").orderByAsc("number"))) {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("number", episode.getNumber());
-            item.put("title", episode.getTitle());
-            item.put("sample", episode.getSample());
-            grouped.computeIfAbsent(episode.getDramaId(), id -> new ArrayList<>()).add(item);
+        Map<Integer,Integer> counts = new HashMap<>();
+        if(summary) {
+            jdbc.query("SELECT drama_id, COUNT(*) AS total FROM nova_episode GROUP BY drama_id",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs->counts.put(rs.getInt(1),rs.getInt(2)));
+        } else {
+            for (EpisodeEntity episode : episodes.selectList(new QueryWrapper<EpisodeEntity>()
+                    .select("drama_id", "number", "title", "sample").orderByAsc("number"))) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("number", episode.getNumber());
+                item.put("title", episode.getTitle());
+                item.put("sample", episode.getSample());
+                grouped.computeIfAbsent(episode.getDramaId(), id -> new ArrayList<>()).add(item);
+            }
         }
         List<Map<String, Object>> result = new ArrayList<>();
         for (DramaEntity drama : dramas.selectList(new QueryWrapper<DramaEntity>()
@@ -53,7 +71,9 @@ public class AdminCatalogServiceImpl implements AdminCatalogService {
             item.put("genre", drama.getGenre()); item.put("description", drama.getDescription());
             item.put("image", drama.getImage()); item.put("rating", drama.getRating());
             item.put("status", drama.getStatus()); item.put("tags", drama.getTags());
-            item.put("episodes", grouped.getOrDefault(drama.getId(), Collections.emptyList()));
+            item.put("published",publication.getOrDefault(drama.getId(),true));
+            if(summary) item.put("episodeCount",counts.getOrDefault(drama.getId(),0));
+            else item.put("episodes", grouped.getOrDefault(drama.getId(), Collections.emptyList()));
             result.add(item);
         }
         return result;
@@ -112,24 +132,42 @@ public class AdminCatalogServiceImpl implements AdminCatalogService {
         if (!validUrl(value.getVideoUrl())) bad("视频地址必须是站内路径或 HTTP/HTTPS 地址");
         value.setSample(Boolean.TRUE.equals(value.getSample()));
         value.setDramaId(dramaId); value.setNumber(number);
-        if(com.shortdrama.config.SharedCatalogContext.enabled()){sharedCatalog.episode(dramaId,number,value);return;}
-        EpisodeEntity old = episodes.selectOne(new QueryWrapper<EpisodeEntity>().eq("drama_id", dramaId).eq("number", number));
-        if (old == null) episodes.insert(value);
-        else { value.setId(old.getId()); episodes.updateById(value); }
+        try {
+            if(com.shortdrama.config.SharedCatalogContext.enabled()) {
+                sharedCatalog.saveEpisode(dramaId,number,value);
+            } else if(value.getId()==null) {
+                episodes.insert(value);
+            } else {
+                requireEpisode(dramaId,number,value.getId());
+                episodes.updateById(value);
+            }
+        } catch(org.springframework.dao.DuplicateKeyException conflict) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"第 "+number+" 集已存在，原片源未改动。请保留输入并核对现有剧集");
+        }
     }
 
-    /** 删除一集及关联进度、已结束任务；原始媒体文件保留以便后续存储清理。 */
+    private int requireEpisode(int dramaId,int number,Integer expected) {
+        List<Integer> ids=jdbc.queryForList("SELECT id FROM nova_episode WHERE drama_id=? AND number=? FOR UPDATE",Integer.class,dramaId,number);
+        if(ids.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"剧集不存在");
+        if(expected!=null && !expected.equals(ids.get(0)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"剧集已重建，请刷新后再操作");
+        return ids.get(0);
+    }
+
+    /** 共享片库按原分集主键归档两站进度，单站保留原有行为。 */
     @Override
     @Transactional
-    public void deleteEpisode(int dramaId, int number) {
+    public void deleteEpisode(int dramaId, int number, Integer expected) {
         requireDrama(dramaId);
-        if (episodes.selectCount(new QueryWrapper<EpisodeEntity>().eq("drama_id", dramaId).eq("number", number)) == 0)
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "剧集不存在");
+        int episodeId=requireEpisode(dramaId,number,expected);
         checkJobs(dramaId, number);
+        if(com.shortdrama.config.SharedCatalogContext.enabled()) {
+            sharedCatalog.deleteEpisode(dramaId,number,episodeId);
+            return;
+        }
         jdbc.update("DELETE FROM nova_transcode_job WHERE drama_id = ? AND episode_number = ?", dramaId, number);
         jdbc.update("DELETE FROM nova_progress WHERE drama_id = ? AND episode_number = ?", dramaId, number);
-        if(com.shortdrama.config.SharedCatalogContext.enabled()) sharedCatalog.deleteEpisode(dramaId,number);
-        else episodes.delete(new QueryWrapper<EpisodeEntity>().eq("drama_id", dramaId).eq("number", number));
+        episodes.deleteById(episodeId);
     }
 
     /** 返回管理表单使用的全部类型与标签，包括尚未关联短剧的项目。 */

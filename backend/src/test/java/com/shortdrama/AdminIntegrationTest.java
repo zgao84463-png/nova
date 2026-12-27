@@ -70,8 +70,11 @@ class AdminIntegrationTest {
             .content("{\"title\":\"测试\",\"rating\":\"abc\"}")).andExpect(status().isBadRequest());
         mvc.perform(put(base + "/episodes/2").session(session).with(csrf()).contentType("application/json")
             .content("{\"title\":\"测试第二集\",\"videoUrl\":\"https://example.com/test.mp4\"}")).andExpect(status().isOk());
+        int episodeKey=jdbc.queryForObject("SELECT id FROM nova_episode WHERE drama_id=? AND number=2",Integer.class,dramaId);
         mvc.perform(put(base + "/episodes/2").session(session).with(csrf()).contentType("application/json")
-            .content("{\"title\":\"已改剧集\",\"videoUrl\":\"/api/media/123\",\"sample\":false}")).andExpect(status().isOk());
+            .content("{\"title\":\"重复新增\",\"videoUrl\":\"/api/media/other\"}")).andExpect(status().isConflict());
+        mvc.perform(put(base + "/episodes/2").session(session).with(csrf()).contentType("application/json")
+            .content("{\"episodeId\":"+episodeKey+",\"title\":\"已改剧集\",\"videoUrl\":\"/api/media/123\",\"sample\":false}")).andExpect(status().isOk());
         mvc.perform(get(base+"/episodes")).andExpect(status().isForbidden());
         mvc.perform(get(base+"/episodes").session(session)).andExpect(status().isOk())
            .andExpect(jsonPath("$.data[0].number").value(2)).andExpect(jsonPath("$.data[0].videoUrl").value("/api/media/123"));
