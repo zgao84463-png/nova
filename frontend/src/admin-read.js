@@ -8,6 +8,7 @@ export function adminReadTimeout(path, method) {
     return 20000
   }
   if (endpoint.startsWith('/api/admin/logs/archives/')) return 90000
+  if (endpoint.startsWith('/api/admin/stripe-monitor/')) return 20000
   if (endpoint === '/api/admin/logs' || endpoint.startsWith('/api/admin/logs/') ||
       endpoint === '/api/admin/bot-traffic' || endpoint.startsWith('/api/admin/bot-traffic/')) return 45000
   return endpoint.startsWith('/api/admin/marketing/') ? 45000 : 0

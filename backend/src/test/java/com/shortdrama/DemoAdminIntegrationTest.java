@@ -52,6 +52,10 @@ class DemoAdminIntegrationTest {
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM "+t("nova_wallet")+" WHERE subject='manual-demo-edit'",Integer.class));assertEquals(before,checksums());
     }
     JsonNode getJson(String path)throws Exception{return json.readTree(mvc.perform(get(path).session(admin)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data");}
+    @Test @Order(2) void demoCannotReadStripeMonitor() throws Exception {
+        for (String view : new String[]{"site","account"})
+            mvc.perform(get("/api/adminadmin/stripe-monitor/"+view).session(admin)).andExpect(status().isForbidden());
+    }
     @Test @Order(2) void actualMarketingControllerUsesDemoAndLeavesProductionUnchanged()throws Exception{
         Map<String,Object> before=checksums();
         for(String dimension:Arrays.asList("OPERATOR","ACCOUNT")){

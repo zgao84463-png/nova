@@ -1,0 +1,30 @@
+# Stripe 监控
+
+在管理员后台的「交易与用户 → Stripe 监控」打开，也可访问 `/admin?panel=stripe-monitor`。只读。投手、演示后台和外部争议审核员没有入口，也没有接口权限。
+
+## 两个视图
+
+- **Stripe 账户** 查询所选收款配置对应的整个账户，可能含两站或其他来源。切换的是查看范围，不更改新订单的收款账户。正式和测试密钥分开校验，未配置不发请求。每个资源独立返回权限、限流或暂不可用的提示。
+- **本站交易** 查询顶部所选站点的所有 Stripe 收款配置，限定应用当前收款环境，排除模拟订单。默认近 7 天，最多 31 天，固定 UTC−7。收款与续费按付款日、币种统计，为订单金额，未减退款、争议或手续费。支付率以订单创建日分组，沿用 SubmittedCardPayment 的主动提交证据和续费识别，失败重试不重复计入分母。失败原因按 Stripe 失败事件计数，最多展示前 8 项。订阅状态与最近 24 小时本地已处理事件独立于日期、币种，事件表本身不含环境字段。
+- 两个视图的金额、时间、重试口径不同，不能直接做账务对账。没有提交记录时成功率显示为「—」。仅打开页面且标签可见时每 5 分钟检查更新，可暂停或手动刷新。不会在页面关闭时后台轮询 Stripe，也不向外发送通知。
+
+## 读取范围与边界
+
+服务端复用现有加密配置，使用 [Stripe Java SDK](https://github.com/stripe/stripe-java) 的独立客户端，不更改原支付客户端、API 版本、订阅、退款、Webhook 配置或数据库结构。无客户端密钥输入，不接收自定义 URL。所有远端调用均为 GET，监控读取失败不会写入支付失败表。
+
+| 资源 | 口径 |
+| --- | --- |
+| Account / Balance | 是否可收款、可提现、待补资料数和截止时间，余额按币种分列 |
+| Charges / Refunds | 按各自创建时间取近 24 小时，分别由 SDK 翻页，最多展示 500 笔。成功实扣额用 amount_captured，退款仅计 succeeded，尝试成功率分母为成功加失败 |
+| Payouts | 最近 5 笔状态、金额、预计到账日期 |
+| Disputes | 最近 100 笔内的待回复争议，展示最早 5 个截止时间，48 小时内标红。完整范围请核对 Stripe |
+| Events | 近 24 小时 delivery_success=false 的最近 100 个事件，展示最近 5 个。任一端点仍待投递或全部重试已失败均会入列，不能据此判断本站端点已故障 |
+
+当结果被截断时，页面标注各项范围。未授权的资源显示缺少读取权限，不自动提权或更换密钥。监控不回传原始 Stripe 对象、客户资料、支付方式、密钥或诊断原文。浏览器响应禁止缓存，服务端只缓存筛选后的账户快照，按环境、配置与凭据指纹隔离，最多 32 份、60 秒。读取线程池最多并发 4 个请求，12 秒整组超时，SDK 自动重试关闭。
+
+## 依据与验证
+
+- 参考 [Hyperswitch Control Center](https://github.com/juspay/hyperswitch-control-center) 的支付、退款、争议联查。整套控制台要求 Hyperswitch 后端，[Stripe Sync Engine](https://github.com/stripe/sync-engine) 以 PostgreSQL 同步为主。本站沿用 Spring Boot、MySQL、Vue 与既有站点权限，不复制支付流水到第二套数据库。
+- 直接使用 stripe-java 35.0.0、[Gson](https://github.com/google/gson) 2.13.2、[Caffeine](https://github.com/ben-manes/caffeine) 2.9.3，适配 JDK 8。图表按需加载 [Chart.js](https://github.com/chartjs/Chart.js) 4.6.4 和 [vue-chartjs](https://github.com/apertureless/vue-chartjs) 5.3.7。Stripe Java、Chart.js 和 vue-chartjs 使用 MIT 许可，Gson、Caffeine 使用 Apache-2.0。
+- 指标依据见 Stripe 的[余额](https://docs.stripe.com/api/balance/balance_retrieve)、[扣款字段](https://docs.stripe.com/api/charges/object)、[退款列表](https://docs.stripe.com/api/refunds/list)、[币种单位](https://docs.stripe.com/currencies)和[投递异常处理](https://docs.stripe.com/events/manage-webhook-endpoints)。
+- 在隔离环境按 [本地验证约定](../engineering/local-verification.md) 运行 StripeMonitorReaderTest、StripeMonitorIntegrationTest、SiteWorkspaceIntegrationTest、DemoAdminIntegrationTest。在 frontend 目录执行 `node --test tests/stripe-monitor.test.mjs`。SDK 测试使用本地模拟接口，不能连接真实支付环境。

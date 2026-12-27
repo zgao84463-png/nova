@@ -60,6 +60,15 @@ public class StripeAccountServiceImpl implements StripeAccountService {
         if(DemoDataSourceContext.isDemo())return null;
         List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM nova_stripe_account_profile WHERE active=TRUE AND environment=?",env());check(rows.size()<=1,"支付账户配置冲突");return rows.isEmpty()?null:decode(rows.get(0));
     }
+    @Override public Credentials monitorCredentials(String profileId){
+        administrative();
+        if("base".equals(profileId)){
+            check(jdbc.queryForObject("SELECT COUNT(*) FROM nova_stripe_account_profile WHERE environment=?",Integer.class,env())==0,"收款账户已变化，请刷新");
+            return new Credentials("base","",config.baseSecretKey(),"","");
+        }
+        Credentials c=decode(profile(profileId));
+        return new Credentials(c.profile,c.account,c.secret,"","");
+    }
     private Scope enter(Credentials next){Credentials before=context.get();context.set(next);return ()->{if(before==null)context.remove();else context.set(before);};}
     @Override public Scope disputeAccount(String profileId){
         administrative();

@@ -146,6 +146,20 @@ class SiteWorkspaceIntegrationTest {
   assertEquals(NOVA,SiteWorkspaceContext.current());
  }
  @Test void unknownHostFailsClosed() throws Exception {mvc.perform(get("/api/billing/products").with(r->{r.setServerName("unknown.example");return r;})).andExpect(status().isBadRequest());}
+ @Test void stripeMonitorReadsOnlyCurrentSiteEvents() throws Exception {
+   String event="evt_monitor"+UUID.randomUUID().toString().replace("-","");
+   Integer initial=jdbc.queryForObject("SELECT COUNT(*) FROM nova_stripe_event WHERE processed_at>=UTC_TIMESTAMP(3)-INTERVAL 24 HOUR",Integer.class);
+   scoped(GLOWS,()->jdbc.update("INSERT INTO nova_stripe_event(id,event_type,processed_at) VALUES (?,'test',UTC_TIMESTAMP(3))",event));
+   try {
+     mvc.perform(get("/api/admin/stripe-monitor/site").session(admin()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.webhooks.processed").value(initial));
+     mvc.perform(get("/api/admin/stripe-monitor/site").session(admin()).header("X-Nova-Site",GLOWS))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.site").value(GLOWS))
+        .andExpect(jsonPath("$.data.webhooks.processed").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)));
+   } finally {
+     scoped(GLOWS,()->jdbc.update("DELETE FROM nova_stripe_event WHERE id=?",event));
+   }
+ }
  @Test void signedInAdminCanSwitch() throws Exception {mvc.perform(get("/api/admin/sites").session(admin()).header("X-Nova-Site",GLOWS)).andExpect(status().isOk()).andExpect(jsonPath("$.data.current").value(GLOWS));}
  @Test void anonymousCannotSwitch() throws Exception {mvc.perform(get("/api/admin/sites").header("X-Nova-Site",GLOWS)).andExpect(status().isForbidden());}
  @Test void unknownWorkspaceFailsClosed() throws Exception {mvc.perform(get("/api/admin/sites").session(admin()).header("X-Nova-Site","unknown.example")).andExpect(status().isBadRequest());}

@@ -16,7 +16,7 @@ import SearchableSelect from './SearchableSelect.vue'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import AdminPanelFinder from './AdminPanelFinder.vue'
 import AdminConfirm from './AdminConfirm.vue'
-import { Clapperboard, ListVideo, Search, Moon, Sun, LayoutGrid, Film, Tags, CloudUpload, FolderOpen, Users, CreditCard, ShieldCheck, ReceiptText, Megaphone, ChartNoAxesCombined, MessageSquareText, MonitorPlay, Settings2, ScrollText, LogOut, ArrowUpRight, PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
+import { Activity, Clapperboard, ListVideo, Search, Moon, Sun, LayoutGrid, Film, Tags, CloudUpload, FolderOpen, Users, CreditCard, ShieldCheck, ReceiptText, Megaphone, ChartNoAxesCombined, MessageSquareText, MonitorPlay, Settings2, ScrollText, LogOut, ArrowUpRight, PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
 import AdminIcon from './AdminIcon.vue'
 import AdminSiteSwitcher from './AdminSiteSwitcher.vue'
 import ImagePicker from './ImagePicker.vue'
@@ -41,6 +41,7 @@ const AdminPlaybackQuality = panel(() => import('./AdminPlaybackQuality.vue'))
 const AdminBotTraffic = panel(() => import('./AdminBotTraffic.vue'))
 const AdminBilling = panel(() => import('./AdminBilling.vue'))
 const AdminOrders = panel(() => import('./AdminOrders.vue'))
+const AdminStripeMonitor = panel(() => import('./AdminStripeMonitor.vue'))
 const AdminComments = panel(() => import('./AdminComments.vue'))
 const AdminWatchAnalytics = panel(() => import('./AdminWatchAnalytics.vue'))
 const loadMarketing = () => import('./MarketingAnalytics.vue')
@@ -93,12 +94,12 @@ const extraPanels = ['taxonomy', 'upload', 'users']
 const routedPanels = ['marketing','watch','comments','orders','logs','home','traffic','storage','billing','operators']
 function initialPanel() {
   if (extraPanels.includes(queryPanel) || queryPanel==='manager-analysis') return queryPanel
-  if (!isDemoAdmin() && ['quality','bot-traffic'].includes(queryPanel)) return queryPanel
+  if (!isDemoAdmin() && ['quality','bot-traffic','stripe-monitor'].includes(queryPanel)) return queryPanel
   if (!isDemoAdmin() && location.pathname==='/admin/disputes') return 'disputes'
   return routedPanels.find(name=>location.pathname.startsWith(adminBase+'/'+name)) || 'library'
 }
 const activePanel = ref(initialPanel())
-const needsCatalog = computed(()=>!isOperator.value && !['orders','quality','logs','bot-traffic','disputes','marketing','users','traffic','watch','comments','operators'].includes(activePanel.value))
+const needsCatalog = computed(()=>!isOperator.value && !['orders','stripe-monitor','quality','logs','bot-traffic','disputes','marketing','users','traffic','watch','comments','operators'].includes(activePanel.value))
 const waitingForCatalog = computed(()=>needsCatalog.value && !catalogReady.value)
 const libraryPreview = ref(null)
 const selectedDrama = ref(null)
@@ -179,7 +180,10 @@ const adminPanels = [
   { id: 'upload', name: '上传与转码', icon: 'upload', subtitle: '上传你的下一部作品，查看视频处理进度。', eyebrow: 'MEDIA WORKSPACE' },
   { id: 'storage', name: '对象存储', icon: 'folder', subtitle: '按整部短剧整理云端视频，上传、绑定和生成剧集一处完成。', eyebrow: 'SERIES CLOUD LIBRARY' },
   { id: 'users', name: '用户管理', icon: 'users', subtitle: '查看观众资料，在这里管理用户与账户状态。', eyebrow: 'AUDIENCE' },
-  ...(isDemoAdmin()?[]:[{id:'disputes',name:'Stripe 争议',icon:'shield',subtitle:'管理只读审核账号，查看争议处理说明与证据要求。',eyebrow:'DISPUTE REVIEW'}]),
+  ...(isDemoAdmin()?[]:[
+    {id:'stripe-monitor',name:'Stripe 监控',icon:'card',subtitle:'查看账户余额、交易风险、回调和本站收款趋势。',eyebrow:'STRIPE MONITOR'},
+    {id:'disputes',name:'Stripe 争议',icon:'shield',subtitle:'管理只读审核账号，查看争议处理说明与证据要求。',eyebrow:'DISPUTE REVIEW'}
+  ]),
   { id: 'orders', name: '订单管理', icon: 'receipt', subtitle: '查询支付订单、分析充值与订阅数据，追踪每一笔成交。', eyebrow: 'ORDERS & REVENUE' },
   { id: 'billing', name: '套餐与付费规则', icon: 'clock', subtitle: '管理金币充值、时间订阅套餐与短剧付费规则。', eyebrow: 'PRODUCTS & MEMBERSHIP' },
 ]
@@ -199,12 +203,12 @@ function toggleStudioTheme() {
 const compact = ref(false)
 try { compact.value=localStorage.getItem('studio.compact')==='1' } catch {}
 watch(compact, v => { try { localStorage.setItem('studio.compact',v?'1':'0') } catch {} })
-const icons = {home:LayoutGrid, library:Film, taxonomy:Tags, upload:CloudUpload, storage:FolderOpen, users:Users, operators:Users, orders:ReceiptText, billing:CreditCard, disputes:ShieldCheck, traffic:Megaphone, marketing:ChartNoAxesCombined, comments:MessageSquareText, watch:MonitorPlay, quality:MonitorPlay, logs:ScrollText, 'bot-traffic':ShieldCheck, 'manager-analysis':ChartNoAxesCombined, 'my-traffic':ChartNoAxesCombined}
+const icons = {home:LayoutGrid, library:Film, taxonomy:Tags, upload:CloudUpload, storage:FolderOpen, users:Users, operators:Users, orders:ReceiptText, 'stripe-monitor':Activity, billing:CreditCard, disputes:ShieldCheck, traffic:Megaphone, marketing:ChartNoAxesCombined, comments:MessageSquareText, watch:MonitorPlay, quality:MonitorPlay, logs:ScrollText, 'bot-traffic':ShieldCheck, 'manager-analysis':ChartNoAxesCombined, 'my-traffic':ChartNoAxesCombined}
 const groups = computed(() => {
   const sections = [
     ['内容管理', ['library','home','taxonomy','upload','storage','comments']],
     ['投放与分析', ['my-traffic','marketing','traffic','watch','quality','manager-analysis','operators']],
-    ['交易与用户', ['orders','billing','disputes','users']],
+    ['交易与用户', ['orders','stripe-monitor','billing','disputes','users']],
     ['系统', ['logs','bot-traffic']]
   ]
   const remaining = new Map(panels.value.map(panel => [panel.id, panel]))
@@ -234,7 +238,7 @@ function selectPanel(id) {
   if (activePanel.value !== id) { editor.value=null; activityUser.value=null; assignmentUser.value=null }
   activePanel.value = id; message.value = ''; error.value = ''
   const paths={quality:adminBase+'?panel=quality',disputes:'/admin/disputes','manager-analysis':(adminBase + '?panel=manager-analysis'),'bot-traffic':(adminBase + '?panel=bot-traffic'),marketing:(adminBase + '/marketing'),watch:(adminBase + '/watch'),operators:(adminBase + '/operators'),'my-traffic':(adminBase + '/my-traffic'),comments:(adminBase + '/comments'),orders:(adminBase + '/orders'),billing:(adminBase + '/billing'),home:(adminBase + '/home'),traffic:(adminBase + '/traffic'),storage:(adminBase + '/storage'),logs:(adminBase + '/logs')}
-  if(extraPanels.includes(id)) history.replaceState({},'',adminBase+'?panel='+id)
+  if(extraPanels.includes(id) || id==='stripe-monitor') history.replaceState({},'',adminBase+'?panel='+id)
   else if(paths[id]) history.replaceState({},'',paths[id])
   else if(id==='library') history.replaceState({},'',isOperator.value?(adminBase + '?panel=library'):adminBase)
   else if(['/admin/disputes',(adminBase + '/orders'),(adminBase + '/comments')].includes(location.pathname)) history.replaceState({},'',adminBase)
@@ -714,6 +718,8 @@ onUnmounted(() => {
       <AdminBilling v-else-if="activePanel === 'billing'" :api="api" :dramas="dramas" :workspace-site="siteWorkspacesEnabled ? selectedSite : ''" />
       <DisputeReview v-else-if="activePanel==='disputes' && !isDemoAdmin()" admin :api="api" />
       <AdminOrders v-else-if="activePanel === 'orders'" :api="api" />
+      <AdminStripeMonitor v-else-if="activePanel==='stripe-monitor' && !isOperator && !isDemoAdmin()"
+        :key="selectedSite" :api="api" :site="workspace.name" :night="nightMode" @navigate="selectPanel" />
       <AdminWatchAnalytics v-else-if="activePanel === 'watch'" :api="api" :dramas="dramas" />
       <AdminComments v-else-if="activePanel === 'comments'" :api="api" :dramas="dramas" />
       <AdminTraffic v-else-if="activePanel === 'traffic'" :api="api" :dramas="dramas" />

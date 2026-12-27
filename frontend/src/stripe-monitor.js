@@ -1,0 +1,71 @@
+// Stripe amounts use API minor units. ISK and UGX keep two places for backwards compatibility.
+const whole = new Set('BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF VND VUV XAF XOF XPF'.split(' '))
+const thousandths = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND'])
+export function money(minor, currency) {
+  const code = String(currency || '').toUpperCase()
+  if (minor == null || !Number.isSafeInteger(Number(minor)) || !/^[A-Z]{3}$/.test(code)) return '—'
+  const digits = whole.has(code) ? 0 : thousandths.has(code) ? 3 : 2
+  return (Number(minor) / 10 ** digits).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }) + ' ' + code
+}
+
+export function amounts(rows, field = 'amount') {
+  if (!rows) return []
+  const totals = new Map()
+  for (const row of rows) {
+    const code = row.currency?.toUpperCase()
+    if (row[field] == null || !code) continue
+    totals.set(code, (totals.get(code) || 0) + Number(row[field]))
+  }
+  return [...totals.keys()].sort().map(code => money(totals.get(code), code))
+}
+
+export const rate = (n, total) => total > 0 ? (100 * n / total).toFixed(1) + '%' : '—'
+
+export function dailyReport(site) {
+  const payments = new Map(site.payments.map(item => [item.day, item]))
+  const submissions = new Map(site.submissions.map(item => [item.day, item]))
+  const rows = []
+  const total = { paid: 0, grossMinor: 0, renewals: 0, renewalMinor: 0, submitted: 0, converted: 0 }
+  for (let time = Date.parse(site.from); time <= Date.parse(site.to); time += 86400000) {
+    const day = new Date(time).toISOString().slice(0, 10)
+    const row = { day }
+    const data = { ...payments.get(day), ...submissions.get(day) }
+    for (const key of Object.keys(total)) {
+      row[key] = Number(data[key] || 0)
+      total[key] += row[key]
+    }
+    rows.push(row)
+  }
+  return { rows, total }
+}
+
+export const resources = {
+  access: '账户状态', balance: '账户余额', charges: '扣款', refunds: '退款',
+  payouts: '提现', disputes: '争议', events: 'Webhook 事件'
+}
+export const problem = code => ({
+  permission: '缺少读取权限', authentication: '密钥验证失败', limited: '读取频率受限', timeout: '读取超时',
+  unconfigured: '未配置当前环境的 Stripe 密钥', mismatch: '密钥与所选账户不匹配',
+  busy: '读取任务繁忙，请稍后再试', interrupted: '读取中断'
+})[code] || '暂时无法读取'
+
+export function accountReport(snapshot) {
+  const { access, balance, charges, refunds, payouts, disputes, events } = snapshot
+  const succeeded = charges?.rows?.filter(c => c.status === 'succeeded')
+  const failed = charges?.rows?.filter(c => c.status === 'failed')
+  const returned = refunds?.rows?.filter(r => r.status === 'succeeded')
+  const pending = disputes?.rows?.filter(d => ['needs_response', 'warning_needs_response'].includes(d.status))
+    .sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity))
+  const alerts = []
+  if (access?.chargesEnabled === false) alerts.push('账户已暂停收款')
+  if (access?.payoutsEnabled === false) alerts.push('账户已暂停提现')
+  if (access?.overdue > 0) alerts.push(access.overdue + ' 项资料已逾期')
+  if (balance?.available?.some(b => b.amount < 0)) alerts.push('存在负数可用余额')
+  if (pending?.length) alerts.push(pending.length + ' 笔争议待回复')
+  if (payouts?.rows?.some(p => p.status === 'failed')) alerts.push('近期存在提现失败')
+  if (refunds?.rows?.some(r => r.status === 'failed')) alerts.push('近期存在退款失败')
+  if (events?.rows?.length) alerts.push(events.rows.length + (events.more ? '+' : '') + ' 个事件有投递未成功')
+  const errors = Object.keys(resources).filter(key => snapshot[key]?.error)
+    .map(key => resources[key] + ' · ' + problem(snapshot[key].error))
+  return { succeeded, failed, returned, pending, alerts, errors }
+}

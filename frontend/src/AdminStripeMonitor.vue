@@ -1,0 +1,309 @@
+<script setup>
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { Activity, ArrowUpRight, Banknote, BellRing, CalendarClock, ChevronRight, CircleAlert, CircleCheck, CreditCard, Landmark, RefreshCw, RotateCcw, ShieldAlert, Wallet, Webhook } from '@lucide/vue'
+import AdminDateRange from './AdminDateRange.vue'
+import StripeTrend from './StripeTrend.vue'
+import { adminDate, adminDay, adminRange } from './admin-time.js'
+import { accountReport, amounts, dailyReport, money, problem, rate } from './stripe-monitor.js'
+
+const props = defineProps({ api: Function, site: String, night: Boolean })
+defineEmits(['navigate'])
+const view = ref('account'), profile = ref(''), profiles = ref([]), currency = ref('USD'), currencies = ref(['USD'])
+const range = ref(adminRange(7)), today = ref(adminDay()), followToday = ref(true), auto = ref(true)
+const data = ref(null), busy = ref(false), error = ref(''), stale = ref(false)
+const snapshot = computed(() => data.value?.snapshot)
+const account = computed(() => snapshot.value && !snapshot.value.error ? accountReport(snapshot.value) : null)
+const report = computed(() => data.value && view.value === 'site' ? dailyReport(data.value) : null)
+const total = computed(() => report.value?.total)
+const updated = computed(() => snapshot.value?.generatedAt || data.value?.generatedAt)
+const status = { paid:'已打款', pending:'待处理', in_transit:'在途', canceled:'已取消', failed:'失败', succeeded:'成功', requires_action:'待处理' }
+const stamp = seconds => seconds ? adminDate(seconds * 1000).slice(5,16) : '未提供'
+const count = section => section?.rows ? section.rows.length + (section.more ? '+' : '') : '—'
+const displayAmount = (section, rows, key) => {
+  if (!section || section.error) return '—'
+  if (!rows?.length) return '暂无'
+  return amounts(rows, key).join(' / ') || '—'
+}
+const cards = computed(() => {
+  if (account.value) {
+    const {balance, charges, refunds} = snapshot.value
+    const {succeeded, returned} = account.value
+    return [
+      [Wallet, '可用余额', displayAmount(balance, balance.available), 'Stripe 账户当前可用金额'],
+      [CalendarClock, '待结算余额', displayAmount(balance, balance.pending), '尚未转为可用'],
+      [Banknote, '成功实扣额', displayAmount(charges, succeeded, 'captured'), succeeded ? '近 24 小时 · 成功 ' + succeeded.length + ' 笔' : '扣款数据不可用'],
+      [RotateCcw, '成功退款额', displayAmount(refunds, returned), returned ? '近 24 小时 · 成功 ' + returned.length + ' 笔' : '退款数据不可用']
+    ]
+  }
+  if (!total.value) return []
+  const t = total.value
+  return [
+    [Wallet, '本站收款额', money(t.grossMinor, currency.value), '按付款时间 · 未扣除退款及手续费'],
+    [CreditCard, '已付订单', t.paid + ' 笔', '含自动续费 ' + t.renewals + ' 笔'],
+    [RotateCcw, '自动续费额', money(t.renewalMinor, currency.value), '已计入本站收款额'],
+    [Activity, '主动支付成功率', rate(t.converted, t.submitted), '已付 ' + t.converted + ' / 已提交 ' + t.submitted + ' 笔']
+  ]
+})
+const accountErrors = computed(() => account.value?.errors.join('，'))
+const clipped = computed(() => [['charges','扣款'],['refunds','退款'],['events','事件'],['disputes','争议']]
+  .filter(([key]) => snapshot.value?.[key]?.more)
+  .map(([key,name]) => name + '仅取最近 ' + snapshot.value[key].rows.length + ' 条').join('，'))
+const failedCharges = computed(() => account.value?.failed?.slice(0, 5))
+const failedRefunds = computed(() => snapshot.value?.refunds.rows?.filter(r => r.status === 'failed').length)
+const enabled = state => state == null ? '未知' : state ? '正常' : '暂停'
+let request, timer, lastRead = 0
+async function load(reset = false) {
+  request?.abort()
+  const controller = new AbortController()
+  request = controller
+  if (reset) data.value = null
+  busy.value = true
+  error.value = ''
+  lastRead = Date.now()
+  today.value = adminDay()
+  if (followToday.value) range.value = adminRange(7)
+  const params = view.value === 'account' ? {profile:profile.value} : {...range.value, currency:currency.value}
+  try {
+    const next = await props.api('/api/admin/stripe-monitor/' + view.value + '?' + new URLSearchParams(params), {signal:controller.signal})
+    if (controller.signal.aborted) return
+    data.value = next
+    stale.value = false
+    if (next.profiles) { profiles.value = next.profiles; profile.value = next.profile }
+    if (next.currencies) currencies.value = [...new Set(['USD', ...next.currencies, currency.value])]
+  } catch (e) {
+    if (!controller.signal.aborted) {
+      error.value = e.message || '读取失败，请重试'
+      stale.value = !!data.value
+    }
+  } finally {
+    if (!controller.signal.aborted) busy.value = false
+  }
+}
+function switchView(next) {
+  if (view.value === next) return
+  view.value = next
+  load(true)
+}
+function tick() {
+  if (document.hidden) return
+  today.value = adminDay()
+  if (updated.value && Date.now() - Date.parse(updated.value) > 360000) stale.value = true
+  if (auto.value && !busy.value && Date.now() - lastRead >= 300000) load()
+}
+onMounted(() => {
+  load()
+  timer = setInterval(tick, 15000)
+  document.addEventListener('visibilitychange',tick)
+})
+onBeforeUnmount(() => {
+  request?.abort()
+  clearInterval(timer)
+  document.removeEventListener('visibilitychange',tick)
+})
+</script>
+
+<template>
+  <section class="stripe-monitor" aria-label="Stripe 监控">
+    <div class="sm-toolbar">
+      <div class="sm-tabs">
+        <button type="button" :aria-pressed="view==='account'" @click="switchView('account')"><Landmark :size="16"/>Stripe 账户</button>
+        <button type="button" :aria-pressed="view==='site'" @click="switchView('site')"><Activity :size="16"/>{{ site }} 交易</button>
+      </div>
+      <div class="sm-inline">
+        <label class="sm-auto"><input v-model="auto" type="checkbox" @change="tick"/>每 5 分钟刷新</label>
+        <button type="button" class="sm-refresh" :disabled="busy" @click="load()"><RefreshCw :size="15"/>{{ busy ? '读取中' : '刷新' }}</button>
+      </div>
+    </div>
+    <div class="sm-panel sm-tools">
+      <div class="sm-inline">
+        <template v-if="view==='account'">
+          <label v-if="profiles.length">查看账户
+            <select v-model="profile" aria-label="查看收款账户" @change="load(true)">
+              <option v-for="item in profiles" :key="item.id" :value="item.id">{{ item.name }}{{ item.active ? ' · 当前收款' : '' }}</option>
+            </select>
+          </label>
+          <span class="sm-caption">整个 Stripe 账户，可能包含多个站点。选择账户只影响查看范围。</span>
+        </template>
+        <template v-else>
+          <AdminDateRange v-model:from="range.from" v-model:to="range.to" :max-days="31" :max="today" @change="followToday=false;load(true)"/>
+          <label>币种<select v-model="currency" @change="load(true)"><option v-for="item in currencies" :key="item">{{ item }}</option></select></label>
+          <span class="sm-caption">仅 {{ site }} · 全部收款账户</span>
+        </template>
+      </div>
+      <div class="sm-inline">
+        <span v-if="data" class="sm-pill" :class="{warn:data.environment==='test'}">{{ data.environment==='live' ? '正式环境' : '测试环境' }}</span>
+        <span v-if="updated" class="sm-caption" :class="{warn:stale}">{{ stale ? '旧数据' : '更新于' }} {{ adminDate(updated).slice(5) }} UTC−7</span>
+      </div>
+    </div>
+    <p v-if="error" class="sm-notice bad" role="alert">{{ error }}{{ data ? '，保留上次读取结果' : '' }}</p>
+    <p v-if="busy && !data" class="sm-panel sm-empty" role="status">正在读取{{ view==='account' ? ' Stripe 账户状态和交易' : '本站订单与订阅' }}…</p>
+    <div v-if="snapshot?.error" class="sm-panel sm-empty" role="alert">
+      <CircleAlert :size="22"/>{{ problem(snapshot.error) }}
+      <button class="sm-link" @click="$emit('navigate','billing')">查看收款配置 <ArrowUpRight :size="15"/></button>
+    </div>
+
+    <template v-if="account || report">
+      <div v-if="account" class="sm-health">
+        <span v-for="[label,flag] in [['收款',snapshot.access.chargesEnabled],['提现',snapshot.access.payoutsEnabled]]" :key="label" :class="flag==null?'':flag?'good':'bad'">
+          <component :is="flag ? CircleCheck : CircleAlert" :size="16"/>{{ label }}{{ enabled(flag) }}</span>
+        <span v-if="snapshot.access.due!=null">待补资料 {{ snapshot.access.due }} 项 <template v-if="snapshot.access.deadline">· 截止 {{ stamp(snapshot.access.deadline) }}</template></span>
+        <span v-if="account.succeeded">扣款成功率 {{ rate(account.succeeded.length,account.succeeded.length+account.failed.length) }} · 成功 {{ account.succeeded.length }} / 失败 {{ account.failed.length }}</span>
+      </div>
+      <p v-if="account?.alerts.length" class="sm-notice bad" role="alert"><BellRing :size="17"/>{{ account.alerts.join('，') }}</p>
+      <p v-if="accountErrors" class="sm-notice warn" role="status"><CircleAlert :size="17"/>{{ accountErrors }}</p>
+      <p v-if="clipped" class="sm-notice warn" role="status">{{ clipped }}，相关图表和汇总仅覆盖这些记录。</p>
+      <div class="sm-metrics">
+        <article v-for="[icon,label,value,note] in cards" :key="label" class="sm-panel sm-metric">
+          <h3><component :is="icon" :size="17"/>{{ label }}</h3>
+          <strong>{{ value }}</strong>
+          <small>{{ note }}</small>
+        </article>
+      </div>
+      <template v-if="account">
+        <div class="sm-grid">
+          <article class="sm-panel">
+            <div v-if="snapshot.charges.error || !snapshot.charges.rows.length" class="sm-empty">近 24 小时{{ snapshot.charges.error ? '扣款数据不可用' : '没有扣款' }}</div>
+            <StripeTrend v-else :snapshot="snapshot" :night="night"/>
+            <p class="sm-foot">扣款按创建时间统计，成功率只计算成功和失败的尝试。退款按退款创建时间单独统计。</p>
+          </article>
+          <article class="sm-panel">
+            <h3><ShieldAlert :size="17"/>争议待回复 <b>{{ account.pending?.length ?? '—' }}</b></h3>
+            <p class="sm-foot">按举证截止时间排序 · 已查看最近 {{ snapshot.disputes.rows?.length ?? '—' }} 笔争议</p>
+            <p v-if="snapshot.disputes.error" class="sm-empty">{{ problem(snapshot.disputes.error) }}</p>
+            <p v-else-if="!account.pending.length" class="sm-empty">已查看的争议中没有待回复项</p>
+            <div v-for="(d,i) in account.pending?.slice(0,5)" :key="i" class="sm-row">
+              <div><strong>{{ money(d.amount,d.currency) }}</strong><small>{{ d.reason }}</small></div>
+              <span :class="{bad:d.due && d.due*1000-Date.parse(updated)<48*3600000}">{{ d.due ? (d.due*1000<Date.parse(updated) ? '已过期 ' : '截止 ') + stamp(d.due) : '无截止时间' }}</span>
+            </div>
+            <button class="sm-link" @click="$emit('navigate','disputes')">进入争议审核 <ChevronRight :size="15"/></button>
+          </article>
+        </div>
+        <div class="sm-thirds">
+          <article class="sm-panel">
+            <h3><Webhook :size="17"/>Webhook 投递异常 <b>{{ count(snapshot.events) }}</b></h3>
+            <p class="sm-foot">近 24 小时至少一个端点待投递或已失败的事件。具体端点需在 Stripe 核对。</p>
+            <p v-if="snapshot.events.error || !snapshot.events.rows.length" class="sm-empty">{{ snapshot.events.error ? problem(snapshot.events.error) : '未发现待投递或失败事件' }}</p>
+            <div v-for="(event,i) in snapshot.events.rows?.slice(0,5)" :key="i" class="sm-row">
+              <div>{{ event.type }}<small>待投递端点 {{ event.pending ?? '—' }}</small></div><span>{{ stamp(event.created) }}</span>
+            </div>
+          </article>
+          <article class="sm-panel">
+            <h3><Landmark :size="17"/>最近提现</h3>
+            <p class="sm-foot">最近 5 笔 · Stripe 预计到账日期</p>
+            <p v-if="snapshot.payouts.error || !snapshot.payouts.rows.length" class="sm-empty">{{ snapshot.payouts.error ? problem(snapshot.payouts.error) : '暂无提现' }}</p>
+            <div v-for="(p,i) in snapshot.payouts.rows" :key="i" class="sm-row">
+              <div><strong>{{ money(p.amount,p.currency) }}</strong><small>{{ p.arrival ? adminDay(p.arrival*1000) : '—' }} {{ p.failure }}</small></div>
+              <span :class="{bad:p.status==='failed',good:p.status==='paid'}">{{ status[p.status] || p.status }}</span>
+            </div>
+          </article>
+          <article class="sm-panel">
+            <h3><CircleAlert :size="17"/>扣款失败 <b>{{ account.failed?.length ?? '—' }}</b></h3>
+            <p class="sm-foot">近 24 小时 · 最近 5 笔失败记录</p>
+            <p v-if="snapshot.charges.error || !failedCharges.length" class="sm-empty">{{ snapshot.charges.error ? problem(snapshot.charges.error) : '没有失败记录' }}</p>
+            <div v-for="(f,i) in failedCharges" :key="i" class="sm-row"><span>{{ f.failure || '未提供失败码' }}</span><span>{{ stamp(f.created) }}</span></div>
+            <p v-if="snapshot.refunds.rows" class="sm-foot">退款 {{ count(snapshot.refunds) }} 笔 · 失败 {{ failedRefunds }} 笔</p>
+          </article>
+        </div>
+        <p class="sm-caption">账户快照保留 60 秒。仅展示所选账户的只读信息，金额按原币种列出。完整流水以 Stripe 为准。</p>
+      </template>
+
+      <template v-else-if="report">
+        <div class="sm-grid">
+          <article class="sm-panel">
+            <StripeTrend :rows="report.rows" :currency="currency" :night="night"/>
+            <p class="sm-foot">主动支付按创建日统计有提交凭据的订单，同一单重试只算一笔。自动续费单独统计。</p>
+          </article>
+          <article class="sm-panel">
+            <h3><Activity :size="17"/>本站订阅与回调</h3>
+            <p class="sm-foot">当前状态 · 全币种，独立于上方日期筛选</p>
+            <div class="sm-row"><span>生效中 / 试用中</span><strong>{{ data.subscriptions.active }} / {{ data.subscriptions.trialing }}</strong></div>
+            <div class="sm-row"><span>逾期或未付</span><strong :class="{bad:data.subscriptions.overdue>0}">{{ data.subscriptions.overdue }}</strong></div>
+            <div class="sm-row"><span>到期取消</span><strong>{{ data.subscriptions.ending }}</strong></div>
+            <div class="sm-row"><span>近 24 小时已处理回调</span><strong>{{ data.webhooks.processed }}</strong></div>
+            <p class="sm-foot">{{ data.webhooks.lastAt ? '最后处理于 ' + adminDate(data.webhooks.lastAt) : '近 24 小时无处理记录' }}</p>
+          </article>
+        </div>
+        <div class="sm-grid">
+          <article class="sm-panel">
+            <div class="sm-title"><h3><CalendarClock :size="17"/>每日交易</h3><button class="sm-link" @click="$emit('navigate','orders')">订单管理 <ChevronRight :size="15"/></button></div>
+            <div class="sm-scroll">
+              <table>
+                <thead><tr><th>日期</th><th>收款额</th><th>已付</th><th>续费</th><th>主动支付<br/>成功率</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in [...report.rows].reverse()" :key="row.day">
+                    <td>{{ row.day.slice(5) }}</td>
+                    <td>{{ money(row.grossMinor,currency).split(' ')[0] }}<small>{{ currency }}</small></td>
+                    <td>{{ row.paid }}</td><td>{{ row.renewals }}</td><td>{{ rate(row.converted,row.submitted) }}<small>{{ row.converted }} / {{ row.submitted }}</small></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="sm-panel">
+            <h3><CircleAlert :size="17"/>Stripe 失败原因</h3>
+            <p class="sm-foot">按失败事件次数排序，最多 8 项。同一订单可能产生多条事件。</p>
+            <p v-if="!data.failures.length" class="sm-empty">所选期间没有 Stripe 失败事件</p>
+            <div v-for="f in data.failures" :key="f.failureCode" class="sm-row">
+              <div><strong>{{ f.reason || '其他原因' }}</strong><small>{{ f.failureCode || '未提供失败码' }}</small></div>
+              <div>{{ f.events }} 次 · 续费 {{ f.renewalEvents }} 次<small>最近 {{ adminDate(f.lastAt).slice(5,16) }}</small></div>
+            </div>
+          </article>
+        </div>
+      </template>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.stripe-monitor{display:grid;gap:16px;min-width:0;color:var(--ui-ink);font-size:14px;line-height:1.5;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
+.sm-toolbar,.sm-inline,.sm-auto,.sm-tabs,.sm-tabs button,.sm-refresh,.sm-tools,.sm-health,.sm-health span,.sm-notice,.sm-panel h3,.sm-link,.sm-title,.sm-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0}
+.sm-toolbar,.sm-tools,.sm-title,.sm-row{justify-content:space-between}
+.sm-panel{padding:19px 20px;min-width:0;background:var(--ui-paper);border:1px solid var(--ui-line);box-shadow:var(--ui-shadow);border-radius:14px}
+.sm-panel h3{margin:0;color:var(--ui-ink);font-size:16px;font-weight:650;gap:8px}
+.sm-panel h3 svg{color:var(--ui-accent)}
+.sm-panel h3 b,.sm-pill{font-size:13px;font-weight:600;border-radius:7px;background:var(--ui-tint);color:var(--ui-accent);padding:3px 8px}
+.sm-panel h3 b{margin-left:auto}
+.sm-tabs{gap:3px;background:var(--ui-track);border-radius:11px;padding:4px}
+.sm-tabs button,.sm-refresh,.sm-link{font:inherit;cursor:pointer;font-weight:600;border:none;gap:7px;min-height:36px;background:transparent;border-radius:8px;padding:7px 14px;color:var(--ui-muted)}
+.sm-tabs [aria-pressed=true]{color:var(--ui-accent);background:var(--ui-paper);box-shadow:0 1px 4px #253d6d17}
+.sm-refresh{background:var(--ui-accent);color:var(--ui-paper)}
+.sm-link{padding:4px 0;color:var(--ui-accent);gap:3px}
+.sm-link:hover{text-decoration:underline}
+.sm-auto{font-size:13px;color:var(--ui-muted);gap:6px;cursor:pointer}
+.sm-auto input{accent-color:var(--ui-accent);width:15px;height:15px;margin:0}
+.sm-tools{padding:14px 18px}
+.sm-tools label{display:flex;gap:8px;align-items:center;font-weight:600;color:var(--ui-ink);min-width:0;max-width:100%}
+.sm-tools select{font:inherit;color:var(--ui-ink);border:1px solid var(--ui-line);border-radius:8px;min-width:0;max-width:240px;padding:9px 12px;background:var(--ui-wash)}
+.sm-tools .sm-inline{gap:14px}
+.sm-caption,.sm-foot,.sm-panel small{display:block;font-size:13px;color:var(--ui-muted);margin:0;font-weight:400}
+.sm-foot{margin-top:12px}
+.sm-health{gap:12px 24px}
+.sm-health span{gap:6px}
+.sm-health span:last-child{margin-left:auto}
+.sm-notice{background:color-mix(in srgb,currentColor 6%,var(--ui-paper));font-weight:550;margin:0;padding:12px 15px;border:1px solid color-mix(in srgb,currentColor 20%,var(--ui-paper));border-radius:10px}
+.good{color:var(--ui-teal)}
+.bad{color:var(--ui-danger)}
+.warn{color:var(--ui-warning)}
+.sm-empty{display:grid;gap:12px;justify-items:center;align-content:center;text-align:center;color:var(--ui-muted);min-height:100px;margin:0}
+.sm-metrics,.sm-grid,.sm-thirds{display:grid;gap:14px;grid-template-columns:repeat(4,minmax(0,1fr));min-width:0}
+.sm-metric{display:flex;flex-direction:column;gap:10px}
+.sm-metric h3{font-size:14px;color:var(--ui-muted);font-weight:550}
+.sm-metric strong{font-size:clamp(18px,1.6vw,26px);line-height:1.3;color:var(--ui-ink);letter-spacing:-.02em}
+.sm-metric small{margin-top:auto}
+.sm-grid{grid-template-columns:minmax(0,1.65fr) minmax(310px,1fr)}
+.sm-thirds{grid-template-columns:repeat(3,minmax(0,1fr))}
+.sm-row{padding:12px 0;border-bottom:1px solid var(--ui-line);font-size:14px;flex-wrap:nowrap}
+.sm-row:last-child{border-bottom:0}
+.sm-row>*{min-width:0}
+.sm-row>:last-child{text-align:right;flex-shrink:0;max-width:50%}
+.sm-row small{margin-top:3px}
+.sm-scroll{overflow-x:auto;margin-top:10px}
+.sm-scroll table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}
+.sm-scroll td,.sm-scroll th{padding:9px 10px;border-bottom:1px solid var(--ui-line);text-align:right}
+.sm-scroll th{color:var(--ui-muted);font-size:13px;background:var(--ui-wash);font-weight:550}
+.sm-scroll td:first-child,.sm-scroll th:first-child{text-align:left}
+@media(max-width:1220px){.sm-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.sm-thirds{grid-template-columns:1fr 1fr}.sm-health span:last-child{margin-left:0}}
+@media(max-width:1020px){.sm-grid,.sm-thirds{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:650px){.stripe-monitor,.sm-metrics,.sm-grid,.sm-thirds{gap:10px}.sm-panel{padding:14px}.sm-tabs{width:100%;display:grid;grid-template-columns:1fr 1fr}.sm-tabs button{justify-content:center;font-size:13px;padding:7px 2px}.sm-toolbar>.sm-inline{width:100%;justify-content:space-between}.sm-health{font-size:13px;gap:8px 14px}.sm-health span:last-child{width:100%}.sm-metric{gap:7px;padding:12px}.sm-metric h3{font-size:13px}.sm-metric small{font-size:12px}.sm-tools select{max-width:180px}.sm-tools .sm-inline{gap:10px}.sm-tools .sm-caption{font-size:12px}}
+@media(max-width:650px){.sm-scroll td,.sm-scroll th{font-size:12px;padding:8px 3px}.sm-scroll td small{font-size:11px}}
+</style>

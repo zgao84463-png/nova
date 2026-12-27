@@ -1,0 +1,101 @@
+package com.shortdrama;
+
+import com.shortdrama.utils.AdminTime;
+import java.time.*;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
+import static org.hamcrest.Matchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties={"app.job-recovery-enabled=false","app.google-client-id=","app.google-client-secret=",
+    "app.traffic.delivery-enabled=false","app.traffic.queue-enabled=false","app.stripe.test=true","app.stripe.secret-key="})
+@AutoConfigureMockMvc
+@Transactional
+class StripeMonitorIntegrationTest {
+    private static final String URL="/api/admin/stripe-monitor/";
+    @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate jdbc;
+    private final LocalDateTime start=AdminTime.utcStart(LocalDate.of(2024,2,29));
+    private String id(){return UUID.randomUUID().toString().replace("-","");}
+    private MockHttpSession admin(){
+        MockHttpSession s=new MockHttpSession();
+        s.setAttribute("NOVA_ADMIN_AUTH",true);
+        return s;
+    }
+    private String order(String mode, String currency, String type, LocalDateTime created, LocalDateTime paid) {
+        String id=id();
+        jdbc.update("INSERT INTO nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,currency,coins," +
+            "duration_hours,mode,status,created_at,expires_at,paid_at,charge_type) VALUES (?,'monitor',?,'demo','Demo','TIME',123,?,0,24,?,?,?,?,?,?)",
+            id,id,currency,mode,paid==null?"FAILED":"PAID",created,created.plusDays(1),paid,type);
+        return id;
+    }
+    private void failure(String order,String env,String code) {
+        jdbc.update("INSERT INTO nova_payment_failure(dedupe_key,order_id,environment,source,stage,event_type,code,decline_code," +
+            "message,reason,advice,payment_intent_id,happened_at,created_at) VALUES (?,?,?,'STRIPE','INITIAL','payment_intent.payment_failed'," +
+            "'card_declined',?,'privateMessage','privateReason','privateAdvice','pi_redacted',?,?)",id(),order,env,code,start,start);
+    }
+
+    @Test void deniesVisitorsAndOperatorsBeforeAnyAccountRead() throws Exception {
+        MockHttpSession operator = new MockHttpSession();
+        operator.setAttribute("NOVA_OPERATOR_ID",123L);
+        for (String route:new String[]{"account","site"}) {
+            mvc.perform(get(URL+route)).andExpect(status().isForbidden());
+            mvc.perform(get(URL+route).session(operator)).andExpect(status().isForbidden());
+        }
+    }
+    @Test void noConfiguredAccountIsNotAZeroBalanceAndProfileCannotBeForged() throws Exception {
+        mvc.perform(get(URL+"account").session(admin())).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control",containsString("no-store")))
+            .andExpect(jsonPath("$.data.profile").value("base"))
+            .andExpect(jsonPath("$.data.snapshot.error").value("unconfigured"))
+            .andExpect(jsonPath("$.data.snapshot.balance").doesNotExist());
+        mvc.perform(get(URL+"account").session(admin()).param("profile","missing")).andExpect(status().isBadRequest());
+    }
+    @Test void rejectsInvalidFilters() throws Exception {
+        for (String bad:new String[]{"from=bad","from=2024-02-02&to=2024-02-01","from=2024-02-01&to=2024-03-03",
+            "from=2090-01-01&to=2090-01-02","currency=USDT"}) {
+            mvc.perform(get(URL+"site?"+bad).session(admin())).andExpect(status().isBadRequest());
+        }
+    }
+    @Test void paymentAndSubmissionDatesDoNotMixAndFailureRetriesCountOncePerOrder() throws Exception {
+        String paid = order("stripe_test","USD","INITIAL",start,start);
+        failure(paid,"test","insufficient_funds");
+        String failed = order("stripe_test","USD","INITIAL",start,null);
+        failure(failed,"test","insufficient_funds");
+        failure(failed,"test","insufficient_funds");
+        failure(failed,"live","other");
+        order("stripe_test","USD","INITIAL",start,null);
+        order("stripe_test","USD","RENEWAL",start,start);
+        order("stripe_test","USD","INITIAL",start.minusSeconds(1),start);
+        order("stripe_test","USD","INITIAL",start,start.plusDays(1));
+        order("stripe_test","USD","INITIAL",start.plusDays(1),start.plusDays(1));
+        order("stripe_test","JPY","INITIAL",start,start);
+        order("stripe","USD","INITIAL",start,start);
+        order("mock","USD","INITIAL",start,start);
+        String sid="sub_"+id();
+        jdbc.update("INSERT INTO nova_stripe_subscription(id,order_id,subject,customer_id,environment,status,cancel_at_period_end,updated_at)" +
+            " VALUES (?,?,'monitor','cus_private','test','active',1,?), (?,?,'monitor','cus_private','live','active',1,?)",
+            sid,paid,start,"sub_"+id(),paid,start);
+        mvc.perform(get(URL+"site?from=2024-02-29&to=2024-02-29").session(admin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.environment").value("test"))
+            .andExpect(jsonPath("$.data.payments[0].day").value("2024-02-29"))
+            .andExpect(jsonPath("$.data.payments[0].paid").value(3))
+            .andExpect(jsonPath("$.data.payments[0].grossMinor").value(369))
+            .andExpect(jsonPath("$.data.payments[0].renewals").value(1))
+            .andExpect(jsonPath("$.data.submissions[0].submitted").value(3))
+            .andExpect(jsonPath("$.data.submissions[0].converted").value(2))
+            .andExpect(jsonPath("$.data.failures.length()").value(1))
+            .andExpect(jsonPath("$.data.failures[0].events").value(3))
+            .andExpect(jsonPath("$.data.subscriptions.ending").value(1))
+            .andExpect(content().string(not(containsString("private"))))
+            .andExpect(content().string(not(containsString(paid))));
+    }
+}

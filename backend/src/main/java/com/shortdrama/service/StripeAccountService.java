@@ -10,6 +10,8 @@ public interface StripeAccountService {
         public Credentials(String profile,String account,String secret,String publishable,String webhook){this.profile=profile;this.account=account;this.secret=secret;this.publishable=publishable;this.webhook=webhook;}
     }
     Credentials current();
+    /** Read a profile without switching the active account or creating an order binding. */
+    Credentials monitorCredentials(String profileId);
     Scope disputeAccount(String profileId);
     Scope order(String orderId,boolean create);
     Scope invoice(String invoiceId);
