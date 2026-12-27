@@ -171,3 +171,24 @@ test('a new row cannot silently replace an unchanged visible account', async () 
   assert.equal(calls, 1)
   assert.deepEqual(view.events, [])
 })
+
+test('bring forward only visible prior-day accounts, never submit untouched balances or treat blanks as zero',()=>{
+  const entry={accounts:Array.from({length:12},(_,index)=>({accountId:'ad-'+index,previousMinor:10000*(index+1)})),dramas:[]}
+  const known=spend.originalAccounts(entry)
+  const history=entry.accounts.map(row=>row.accountId)
+  const rows=spend.carryAccounts([spend.blankAccount()],spend.priorAccounts(known,[],history))
+  assert.equal(rows.length,12)
+  assert.equal(spend.priorAccounts(known,rows,history).length,0)
+  assert.equal(spend.priorAccounts(known,[],history.slice(1)).length,11)
+  assert.equal(spend.spendChanges(rows,[],known).accounts.length,0)
+  assert.equal(spend.dailyDelta(rows[0],10000),null)
+  rows[0].total=100;rows[1].total=210
+  const edits=spend.spendChanges(rows,[],known)
+  assert.equal(edits.accounts.length,2)
+  assert.equal(edits.accounts[0].expectedPreviousMinor,10000)
+  assert.equal(spend.dailyDelta(rows[0],10000),0)
+  assert.equal(spend.dailyDelta(rows[1],20000),1000)
+  assert.ok(!('carried' in edits.accounts[0]))
+  for (let i=0;i<12;i++)rows[i].total=100*(i+1)+10
+  assert.equal(rows.reduce((sum,row,i)=>sum+spend.dailyDelta(row,10000*(i+1)),0),12000)
+})

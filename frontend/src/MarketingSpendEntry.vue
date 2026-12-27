@@ -1,9 +1,9 @@
 <script setup>
 import StudioDialog from './StudioDialog.vue'
 import { X } from '@lucide/vue' 
-import { computed, inject, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, inject, onMounted, ref, watch } from 'vue'
 import { useAdminConfirm } from './admin-confirm.js'
-import { blankAccount, blankDrama, cents, accountKey, rowAccountKey, originalAccounts, spendChanges, compareSpend, mergeSpend } from './marketing-spend.js'
+import { priorAccounts, carryAccounts, dailyDelta, blankAccount, blankDrama, cents, accountKey, rowAccountKey, originalAccounts, spendChanges, compareSpend, mergeSpend } from './marketing-spend.js'
 import AdminDateRange from './AdminDateRange.vue'
 import SearchableSelect from './SearchableSelect.vue'
 import { adminRange } from './admin-time.js'
@@ -36,7 +36,45 @@ function togglePrevious(row) {
   row.correctPrevious = !row.correctPrevious
   row.previousTotal = row.correctPrevious ? (savedPrevious(row) / 100).toFixed(2) : ''
 }
-const accountSum = computed(() => accounts.value.reduce((sum, row) => sum + (cents(row.total) - (previous(row) ?? cents(row.previousTotal))), 0))
+const previousChoices=computed(()=>priorAccounts(known.value,accounts.value,historyAccounts.value))
+const omitted=ref(new Set()), collapsed=ref(new Set())
+const selectedPrior=computed(()=>previousChoices.value.filter(row=>!omitted.value.has(row.accountId)))
+function importPrior() {
+  const next=carryAccounts(accounts.value,selectedPrior.value)
+  if (next.length>100) {error.value='每批最多 100 个账户，请减少勾选数量';return}
+  error.value=''; accounts.value=next
+}
+function delta(row) {
+  if (row.correctPrevious && row.previousTotal==='') return null
+  return dailyDelta(row,previous(row) ?? (row.previousTotal==='' ? null : cents(row.previousTotal)))
+}
+const filled=computed(()=>accounts.value.filter(row=>delta(row)!=null).length)
+const accountSum = computed(() => accounts.value.reduce((sum,row)=>sum+(delta(row) ?? 0),0))
+const issues = computed(()=>{
+  const counts = new Map()
+  for (const row of accounts.value) if (row.accountId) {
+    const id=accountKey(row.accountId)
+    counts.set(id,(counts.get(id)||0)+1)
+  }
+  return accounts.value.map(row=>{
+    if (counts.get(accountKey(row.accountId))>1) return '账户重复'
+    if (row.total==='' && (row.originalAccountId || row.correctPrevious || (!row.carried && row.accountId))) return '请填写当日累计'
+    if (row.total!=='' && !row.accountId) return '请填写账户'
+    if (row.total!=='' && delta(row)==null) return '请补齐前一日累计'
+    if (delta(row)<0) return '当日累计低于前一日'
+    return ''
+  })
+})
+const issueCount=computed(()=>issues.value.filter(Boolean).length)
+async function jumpIssue(){
+  const index=issues.value.findIndex(Boolean)
+  if(index<0)return
+  collapsed.value.delete(accounts.value[index])
+  await nextTick()
+  const target=dialog.value?.querySelectorAll('.spend-account-row')[index]
+  target?.scrollIntoView({block:'center'})
+  target?.querySelector('input:invalid, input:not([readonly])')?.focus({preventScroll:true})
+}
 const dramaSum = computed(() => dramas.value.reduce((sum, row) => sum + cents(row.amount), 0))
 const readEntry = () => props.api('/api/admin/marketing/spend-entry?' + new URLSearchParams({ day: day.value, operatorId: owner.value }))
 function applyEntry(entry, edits) {
@@ -46,6 +84,7 @@ function applyEntry(entry, edits) {
   loadedOwner.value = entry.operatorId
   known.value = originalAccounts(entry)
   priorTotals.value = new Map((entry.priorTotals || []).map(a => [accountKey(a.accountId), a]))
+  omitted.value.clear();collapsed.value.clear()
   accounts.value = draft.accounts
   dramas.value = draft.dramas
   conflict.value = null
@@ -109,6 +148,7 @@ async function save() {
     dialog.value?.scrollTo({ top: 0 })
     return
   }
+  if(issueCount.value){ error.value='请先核对标记的异常行';await jumpIssue();return }
   const edits = changes.value
   saving.value = true
   error.value = ''
@@ -156,9 +196,18 @@ onMounted(() => { dialog.value.showModal(); void load() })
         <button type="button" @click="resolveConflict(false)">放弃全部修改，使用最新数据</button>
       </section>
       <fieldset :disabled="working || !!conflict || !ready"><h3>广告账户消耗</h3><p class="spend-entry-note">当日消耗 = 当日累计 − 前一日累计。前一日未录入时，请补填该日的累计。</p>
-        <div v-for="(row,index) in accounts" :key="index" class="spend-account-row">
-          <label>广告账户 ID<input v-model.trim="row.accountId" list="spend-entry-accounts" maxlength="100" :readonly="!row.originalAccountId && row.correctPrevious" :required="!!row.originalAccountId || row.total !== '' || !!row.accountId" @input="!row.originalAccountId && (row.previousTotal = '')" /></label>
-          <label>当日累计总消耗<input v-model="row.total" type="number" min="0" max="100000000" step="0.01" :required="!!row.accountId" /></label>
+        <div v-if="previousChoices.length" class="prior-tools">
+          <button type="button" :disabled="!selectedPrior.length" @click="importPrior">带入前一日账户（{{selectedPrior.length}}）</button>
+          <details><summary>选择账户和查看基准</summary>
+            <div><label v-for="row in previousChoices" :key="row.accountId"><input type="checkbox" :checked="!omitted.has(row.accountId)" @change="$event.target.checked?omitted.delete(row.accountId):omitted.add(row.accountId)">{{row.accountId}} · {{money(row.previousMinor)}}</label></div>
+          </details>
+          <small>仅带入账户和基准。当日累计留空时不提交该行。</small>
+        </div>
+        <div v-for="(row,index) in accounts" :key="row" class="spend-account-row" :class="{warning:issues[index]}">
+          <button v-if="collapsed.has(row) && !issues[index]" class="spend-checked" type="button" @click="collapsed.delete(row)">{{row.accountId}} · {{money(delta(row))}} · 已核对，展开</button>
+          <template v-else>
+          <label>广告账户 ID<input v-model.trim="row.accountId" list="spend-entry-accounts" maxlength="100" :readonly="row.carried || (!row.originalAccountId && row.correctPrevious)" :required="!!row.originalAccountId || row.total !== '' || !!row.accountId" @input="!row.originalAccountId && (row.previousTotal = '')" /></label>
+          <label>当日累计总消耗<input v-model="row.total" type="number" min="0" max="100000000" step="0.01" :required="!!row.accountId && (!row.carried || row.correctPrevious)" /></label>
           <div class="spend-account-baseline">
             <label>前一日累计总消耗<small>{{ previousDay }}</small>
               <input v-if="savedPrevious(row) == null || row.correctPrevious" v-model="row.previousTotal" type="number" min="0" max="100000000" step="0.01" :required="!!row.accountId" :placeholder="row.correctPrevious ? '输入正确的历史累计' : '补填前一日累计'" />
@@ -166,20 +215,25 @@ onMounted(() => { dialog.value.showModal(); void load() })
             </label>
             <button v-if="savedPrevious(row) != null" type="button" @click="togglePrevious(row)">{{ row.correctPrevious ? '取消修正' : '修改前一日累计' }}</button>
           </div>
-          <label>当日总消耗<strong :class="{negative:cents(row.total) < (previous(row) ?? cents(row.previousTotal))}">{{ money(cents(row.total) - (previous(row) ?? cents(row.previousTotal))) }}</strong></label>
-          <button v-if="!row.originalAccountId" type="button" @click="accounts.splice(index,1)">移除</button>
+          <label>当日总消耗<strong :class="{negative:delta(row)<0}">{{ display(delta(row)) }}</strong></label>
+          <div class="row-tools"><button v-if="!issues[index] && delta(row)!=null" type="button" @click="collapsed.add(row)">核对并折叠</button>
+          <button v-if="!row.originalAccountId" type="button" @click="accounts.splice(index,1)">移除</button></div>
+          <small v-if="issues[index]" class="spend-entry-error">{{issues[index]}}</small>
           <div v-if="savedPrevious(row) == null && priorTotal(row)" class="spend-account-reference">
             <small>最近已保存 {{ priorTotal(row).day }} · {{ money(priorTotal(row).totalMinor) }}</small>
             <button type="button" @click="row.previousTotal = (priorTotal(row).totalMinor / 100).toFixed(2)">前一日累计相同，沿用</button>
           </div>
-        </div>
+        </template></div>
         <p v-if="renamedAccounts" class="spend-entry-note" role="status">保存后，该投手在本站的相关 USD 消耗记录会同步使用新的广告账户 ID。</p>
         <p v-if="corrections.length" class="spend-entry-note" role="status">将修正 {{ previousDay }} 的历史累计，并重新计算受影响的账户每日消耗；初始基准不会计为当天消耗。剧集消耗仍需按实际数据单独核对。</p>
         <datalist id="spend-entry-accounts"><option v-for="id in historyAccounts" :key="id" :value="id" /></datalist>
         <button type="button" :disabled="accounts.length >= 100" @click="accounts.push(blankAccount())">＋ 添加广告账户</button>
         <button v-if="canManageHistory" type="button" aria-haspopup="dialog" @click="showHistory=true">管理历史账户 ID</button>
         <h3>剧集消耗（仅对账，不计入 ROI）</h3><div v-for="(row,index) in dramas" :key="index" class="spend-drama-row"><label>短剧名称 / ID<SearchableSelect drama v-model="row.dramaId" :options="options.dramas" :disabled="row.saved || !!conflict || working" :required="row.amount !== '' || !!row.dramaId" /></label><label>当日总消耗<input v-model="row.amount" type="number" min="0" max="100000000" step="0.01" :required="!!row.dramaId" /></label><button v-if="!row.saved" type="button" @click="dramas.splice(index,1)">移除</button></div><button type="button" :disabled="dramas.length >= 100" @click="dramas.push(blankDrama())">＋ 添加剧集</button>
-      </fieldset><div class="spend-reconcile"><article><span>账户当日总消耗</span><strong>{{ money(accountSum) }}</strong></article><article><span>剧集消耗合计</span><strong>{{ money(dramaSum) }}</strong></article><article :class="{negative:accountSum !== dramaSum}"><span>差额（账户 − 剧集）</span><strong>{{ money(accountSum - dramaSum) }}</strong></article></div><p class="spend-entry-note">只保存修改过的行。零消耗请填写与前一日相同的累计值。历史累计修正会同步重算下一天差额。保存结果以服务端计算为准。</p><footer :class="{resolving:conflict}"><span>{{ site }} · {{ ownerLabel }} · {{ day }} · 已修改 {{ dirtyCount }} 行</span><button type="button" :disabled="saving" @click="closeEntry">取消</button><button class="spend-save" :disabled="working || !!conflict || !ready || !dirtyCount">{{ saving ? '保存中…' : '保存并刷新看板' }}</button></footer>
+      </fieldset><div class="spend-reconcile"><article><span>账户当日总消耗</span><strong>{{ money(accountSum) }}</strong></article><article><span>剧集消耗合计</span><strong>{{ money(dramaSum) }}</strong></article><article :class="{negative:accountSum !== dramaSum}"><span>差额（账户 − 剧集）</span><strong>{{ money(accountSum - dramaSum) }}</strong></article></div><p class="spend-entry-note">只保存修改过的行。零消耗请填写与前一日相同的累计值。历史累计修正会同步重算下一天差额。保存结果以服务端计算为准。</p><footer :class="{resolving:conflict}">
+        <div v-if="ready" class="spend-live" role="status"><b>已填 {{filled}} · 未填 {{accounts.length-filled}} · 合计 {{money(accountSum)}}</b>
+          <button v-if="issueCount" type="button" :disabled="working" @click="jumpIssue">定位异常（{{issueCount}}）</button>
+        </div><span>{{ site }} · {{ ownerLabel }} · {{ day }} · 已修改 {{ dirtyCount }} 行</span><button type="button" :disabled="saving" @click="closeEntry">取消</button><button class="spend-save" :disabled="working || !!conflict || !ready || !dirtyCount">{{ saving ? '保存中…' : '保存并刷新看板' }}</button></footer>
     </form>
   </dialog></Teleport>
   <StudioDialog v-if="showHistory && canManageHistory" title="管理历史账户 ID" :locked="!!removingAccount"
@@ -265,4 +319,19 @@ onMounted(() => { dialog.value.showModal(); void load() })
  .spend-dialog input{font-size:16px}
  .spend-entry-meta>*{width:100%;min-width:0}
 }
+.spend-dialog .prior-tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-block:10px}
+.prior-tools summary{cursor:pointer;color:var(--entry-accent)}
+.prior-tools details[open]{flex:1 0 100%}
+.prior-tools details div{max-height:180px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.spend-dialog .prior-tools label{flex-direction:row;align-items:center;padding:6px;overflow-wrap:anywhere}
+.spend-dialog .prior-tools input{width:18px;min-height:18px;flex-shrink:0}
+.spend-live{flex:1 0 100%;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:14px}
+.spend-dialog .spend-live button{padding:4px 8px;color:var(--night-danger,#ad3747)}
+.spend-checked,.spend-account-row small.spend-entry-error{grid-column:1/-1;overflow-wrap:anywhere}
+.spend-account-row.warning{outline:1px solid var(--night-danger,#ad3747)}
+.spend-dialog .row-tools{display:flex;flex-wrap:wrap;gap:5px}
+.spend-dialog .row-tools button{padding:6px;font-size:13px}
+.spend-dialog footer{z-index:2}
+.spend-dialog{scroll-padding-block:40px 170px}
+@media(max-width:520px){.spend-dialog footer{gap:5px;padding-block:7px}.spend-dialog footer span{font-size:11px}.spend-dialog .spend-live{font-size:13px}}
 </style>

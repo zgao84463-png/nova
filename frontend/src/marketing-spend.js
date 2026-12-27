@@ -14,6 +14,7 @@ export const dramaDraft = d => ({ ...d, amount: amountInput(d.amountMinor), save
 const different = (value, minor) => value === '' || Number(value) !== Number(minor) / 100
 export function spendChanges(accounts, dramas, original) {
   const edited = accounts.filter(a => {
+    if (a.carried && a.total === '' && !a.correctPrevious) return false
     if (!a.originalAccountId) return !!a.accountId || a.total !== '' || a.previousTotal !== ''
     const before = original.get(rowAccountKey(a))
     return a.accountId !== a.originalAccountId || different(a.total, before.totalMinor) ||
@@ -23,8 +24,9 @@ export function spendChanges(accounts, dramas, original) {
   return {
     accounts: edited.map(a => {
       const before = original.get(rowAccountKey(a))
+      const {carried, ...fields}=a
       return {
-        ...a, expectedTotalMinor: before?.totalMinor ?? before?.baselineMinor ?? null,
+        ...fields, expectedTotalMinor: before?.totalMinor ?? before?.baselineMinor ?? null,
         expectedBaseline: before?.baselineMinor != null, expectedPreviousMinor: before?.previousMinor ?? null
       }
     }),
@@ -84,4 +86,21 @@ export function mergeSpend(entry, changes = { accounts: [], dramas: [] }) {
   if (!accounts.length) accounts.push(blankAccount())
   if (!dramas.length) dramas.push(blankDrama())
   return { accounts, dramas }
+}
+
+// Only the immediately preceding day is eligible. Older values require explicit review.
+export function priorAccounts(known, rows, history) {
+  const seen=new Set(rows.flatMap(row=>[accountKey(row.accountId),rowAccountKey(row)]))
+  const allowed=new Set(history.map(accountKey))
+  return [...known.values()].filter(row=>row.totalMinor==null && row.previousMinor!=null &&
+    allowed.has(accountKey(row.accountId)) && !seen.has(accountKey(row.accountId)))
+}
+export function carryAccounts(rows, selected) {
+  const keep=rows.filter(row=>row.originalAccountId || row.accountId || row.total!=='' || row.previousTotal!=='')
+  const additions=selected.map(row=>({...blankAccount(),accountId:row.accountId,carried:true}))
+  return [...keep,...additions]
+}
+export function dailyDelta(row, previous) {
+  if(!row.accountId || row.total==='' || previous==null) return null
+  return cents(row.total)-previous
 }

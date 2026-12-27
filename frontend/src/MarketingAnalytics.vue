@@ -175,8 +175,14 @@ const moneyFormat = computed(() => new Intl.NumberFormat('en-US', {
 const money = value => moneyFormat.value.format(Number(value || 0) / 100)
 const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 })
 const roi = value => value == null ? '—' : percent.format(value)
-const health = value => ({ PROFIT: '盈利', WATCH: '观望', LOSS: '亏损', NO_SPEND: '暂无可核对数据', TODAY: '今日统计中', FUTURE: '未到期', NO_ACTIVITY: '无当日投放数据', MISSING: '历史消耗未录全', ZERO: '已确认零消耗', NOT_APPLICABLE: '仅对账' }[value] || '—')
+const health = value => ({ PROFIT: '超过目标', WATCH: '接近目标', LOSS: '低于目标区间', NO_SPEND: '暂无可核对数据', TODAY: '今日统计中', FUTURE: '未到期', NO_ACTIVITY: '无当日投放数据', MISSING: '历史消耗未录全', ZERO: '已确认零消耗', NOT_APPLICABLE: '仅对账' }[value] || '—')
 const change = value => value == null ? '—' : `${value > 0 ? '+' : ''}${(value * 100).toFixed(1)}%`
+function performance(row) {
+  if(!row || !['PROFIT','WATCH','LOSS'].includes(row.health) || row.firstRoi==null || row.missingSpendBatches || !rulesReady.value) return ''
+  const rate=Number(row.firstRoi)
+  const gap=Math.round((Number(rules.value.profitRoi)-rate)*10000)/100
+  return (rate>=1?'已覆盖广告费':'尚未覆盖广告费')+' · '+(gap===0?'已达目标':(gap>0?'距目标 ':'超过目标 ')+Math.abs(gap)+' 个百分点')
+}
 const accountOptions = computed(() => [{ value: '', label: '全部账户' }, ...options.value.accounts])
 const dramaOptions = computed(() => [{ value: '', label: '全部剧集' }, ...options.value.dramas])
 const operatorOptions = computed(() => [{ value: '', label: '全部投手' }, { value: 0, label: '未分配' }, ...options.value.operators])
@@ -370,18 +376,19 @@ onMounted(() => {
     <div v-if="rulesFailed" class="marketing-error report-notice" role="alert">阈值暂时无法加载。<button @click="loadRules">重新加载阈值</button></div>
 
     <MarketingSpendEntry v-if="showEntry" :api="api" :operator="operator" :options="options" :initial="entryInitial" @close="showEntry = false" @saved="entrySaved" />
+    <p v-if="data" class="marketing-note"><strong>投手全量 · 全部广告账户</strong>　以下累计和本月数据不随单个广告账户筛选变化。</p>
     <div v-if="data" class="marketing-overview metric-tiles">
       <article :data-metric="metricTone('spend', data.overview?.totalSpendMinor)"><span><Wallet :size="17" aria-hidden="true" />投手总消耗</span><strong>{{ money(data.overview?.totalSpendMinor) }}</strong><small>历次录入消耗之和</small></article>
       <article :data-metric="metricTone('spend', data.overview?.monthSpendMinor)"><span><CreditCard :size="17" aria-hidden="true" />本月总消耗</span><strong>{{ money(data.overview?.monthSpendMinor) }}</strong><small>UTC−7 自然月</small></article>
       <article :data-metric="metricTone('income', data.overview?.totalRecoveryMinor)"><span><ReceiptText :size="17" aria-hidden="true" />总回收</span><strong>{{ money(data.overview?.totalRecoveryMinor) }}</strong><small>主动充值实付累计</small></article>
       <article :data-metric="metricTone('income', data.overview?.monthRecoveryMinor)"><span><CircleDollarSign :size="17" aria-hidden="true" />本月回收</span><strong>{{ money(data.overview?.monthRecoveryMinor) }}</strong><small>UTC−7 本月到账</small></article>
-      <article :data-metric="roiTone(data.overview?.monthRoi)"><span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI（按投手和日期核对）</span><strong>{{ roi(data.overview?.monthRoi) }}</strong><small>已核对 {{ money(data.overview?.monthCheckedRevenueMinor) }} ÷ {{ money(data.overview?.monthCheckedSpendMinor) }}</small></article>
+      <article :data-metric="roiTone(data.overview?.monthRoi)"><span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI（全部账户）</span><strong>{{ roi(data.overview?.monthRoi) }}</strong><small>按投手和日期核对 · {{ money(data.overview?.monthCheckedRevenueMinor) }} ÷ {{ money(data.overview?.monthCheckedSpendMinor) }}</small></article>
     </div>
 
     <StudioDialog v-if="!operator && ruleDraft" title="盈利与异常预警阈值" :locked="saving" :error="rulesError" @close="ruleDraft=null">
       <form class="studio-form" @submit.prevent="saveRules">
         <div class="rule-fields"><label>盈利 ROI 阈值<input v-model="ruleDraft.profitRoi" type="number" min="0" step="0.0001" required /></label><label>观望区间（阈值下方）<input v-model="ruleDraft.watchBand" type="number" min="0" step="0.0001" required /></label><label>零消耗回款预警金额<input v-model="ruleDraft.zeroRevenue" type="number" min="0" step="0.01" required /></label><label>高消耗预警金额<input v-model="ruleDraft.highSpend" type="number" min="0" step="0.01" required /></label><label>异常偏低 ROI<input v-model="ruleDraft.lowRoi" type="number" min="0" step="0.0001" required /></label></div>
-        <p class="marketing-note">金额按当前报表币种的数值比较，不进行汇率换算。按已核对批次计算。高于盈利阈值为盈利，阈值下方观望区间内为观望，其余为亏损。标签只反映广告回报，不代表净利润。</p>
+        <p class="marketing-note">金额按当前报表币种的数值比较，不进行汇率换算。按已核对批次计算。目标下方的观望区间表示接近目标。广告费覆盖线固定为 100%，目标变化不影响实收金额。</p>
         <div class="studio-form-actions">
           <button type="button" class="admin-secondary" :disabled="saving" @click="ruleDraft=null">取消</button>
           <button class="admin-primary" :disabled="saving">保存阈值</button>
@@ -392,17 +399,18 @@ onMounted(() => {
     <template v-if="data">
       <div class="marketing-freshness"><span>报表生成 {{ adminDate(data.generatedAt) }}（UTC−7）<template v-if="data.snapshot"> · 1 分钟内翻页沿用本次结果</template></span><span v-if="data.historyAsOf">历史到账汇总于 {{ adminDate(data.historyAsOf) }} · 今日实时 · 刷新可查最新明细</span><span>手工消耗更新 {{ adminDate(data.freshness?.lastSpendUpdatedAt) }}</span><strong v-if="data.freshness?.missingSpendBatches">{{ data.freshness.missingSpendBatches }} 个已有批次待补录消耗</strong></div>
       <section class="marketing-card selected-metrics">
-        <div class="marketing-section-head"><h3>所选批次概览</h3><span>{{ data.from }}<template v-if="data.to!==data.from"> 至 {{ data.to }}</template> · {{ data.currency }} · UTC−7</span></div>
+        <div class="marketing-section-head"><h3>所选批次概览 · {{applied?.accountId ? '当前广告账户 '+applied.accountId : '全部账户'}}</h3><span>{{ data.from }}<template v-if="data.to!==data.from"> 至 {{ data.to }}</template> · {{ data.currency }} · UTC−7</span></div>
         <div class="marketing-kpis" :class="{ compact: operator }">
           <article :data-metric="metricTone('spend', summary.spendMinor)"><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article>
           <article :data-metric="metricTone('volume', summary.customers)"><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article>
           <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>主动充值到账</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article>
-          <article :data-metric="roiTone(summary.firstRoi, summary.health)"><span>{{ dramaView ? '当日充值 ROI' : '已核对 ROI' }}</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ health(summary.health) }}</small></article>
+          <article :data-metric="roiTone(summary.firstRoi, summary.health)"><span>{{ dramaView ? '当日充值 ROI' : '已核对 ROI' }}</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ performance(summary) || health(summary.health) }}</small></article>
           <article :data-metric="metricTone('income', summary.periodRevenueMinor)"><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article>
           <article><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article>
           <article v-if="!operator" :data-metric="roiTone(summary.totalRoi)"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>已核对批次全生命周期回款</small></article>
           <article v-if="!operator"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article>
         </div>
+        <p v-if="!dramaView && performance(summary)" class="marketing-note">广告费覆盖线为 100%，当前目标 {{ roi(rules.profitRoi) }}。尚未扣除退款、拒付和手续费，不能用作净利润。</p>
         <div v-if="!dramaView && summary.checkedDays != null" class="roi-check" role="status">
           <span v-if="data.dimension === 'OPERATOR'">按投手和日期核对。同一天只录了部分账户时，请切到广告账户维度逐笔核对。</span>
           <span v-else>按投手、广告账户和日期核对。</span>
@@ -456,7 +464,7 @@ onMounted(() => {
               {{ roi(row.firstRoi) }}
             </b>
           </template>
-          <template #cell-health="{row}"><span :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]">{{ health(row.health) }}</span><small v-for="alert in row.alerts" :key="alert" class="marketing-warning">{{ alert }}</small></template>
+          <template #cell-health="{row}"><span :class="['marketing-badge',(row.health || 'NO_SPEND').toLowerCase()]">{{ performance(row) || health(row.health) }}</span><small v-for="alert in row.alerts" :key="alert" class="marketing-warning">{{ alert }}</small></template>
           <template #cell-actions="{row}"><div class="marketing-row-actions"><button v-if="can('marketing.returns')" aria-haspopup="dialog" @click="openBatch(row)">365 天回报</button></div></template>
         </AdminReportTable>
         <AdminPagination :page="page" :size="size" :total="data.total" :busy="readOnly" @update:page="load($event,false,true)" @update:size="load(1,false,true,false,$event)" />
@@ -489,7 +497,7 @@ onMounted(() => {
         <template v-if="payments"><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>订单</th><th>客户</th><th>金额</th><th>类型</th><th>到账时间（UTC−7）</th><th>广告账户</th></tr></thead><tbody><tr v-for="p in payments.items" :key="p.id"><td><button type="button" class="batch-order-link" aria-haspopup="dialog" @click="order=p">{{ p.id }}</button></td><td>{{ p.subject }}</td><td :data-metric="metricTone('income',p.price_minor)">{{ money(p.price_minor) }}</td><td>{{ p.charge_type === 'RENEWAL' ? '续费' : '首单 / 复购' }}</td><td>{{ adminDate(p.paid_at) }}</td><td>{{ p.account_id }}</td></tr><tr v-if="!payments.items.length"><td colspan="6" class="marketing-empty">该批次暂无真实支付</td></tr></tbody></table></div><AdminPagination :page="paymentPage" :size="20" :total="payments.total" :busy="paymentBusy" @update:page="loadPayments($event)" /></template>
         <AdminOrderDetail v-if="order" :order="order" :api="api" :diagnostics-api="operator ? undefined : api" @close="order=null"/>
       </StudioDialog>
-      <footer class="marketing-note marketing-footnote"><p>{{ data.note }}</p><p>{{ data.ledgerNote }} 未关联投流链接的订单计入未分配。新增客户按正式注册来源统计，先以游客结账的客户保留首次结账批次。正式注册人数和实际到账请查看「每日对账」。</p></footer>
+      <footer class="marketing-note marketing-footnote"><p>{{ data.note }}</p><p>{{ data.ledgerNote }} 未关联投流链接的订单计入未分配。新增客户按正式注册来源统计，先以游客结账的客户保留首次结账批次。<template v-if="can('marketing.returns')">正式注册人数和实际到账请查看「每日对账」。</template><template v-else>如需核对逐日回款，请联系管理员申请回款查看权限。</template></p></footer>
     </template>
   </section>
 </template>
