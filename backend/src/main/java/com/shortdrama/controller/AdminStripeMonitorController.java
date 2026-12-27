@@ -58,4 +58,19 @@ public class AdminStripeMonitorController {
         authorize(session, response);
         return R.data(monitor.initial(from, to, currency, stripeOnly, page, size));
     }
+
+    @GetMapping("/records")
+    public R records(HttpSession session, HttpServletResponse response, @RequestParam String from,
+                     @RequestParam String to, @RequestParam String currency, @RequestParam String stage,
+                     @RequestParam(defaultValue="false") boolean stripeOnly,
+                     @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="20") int size) {
+        authorize(session, response);
+        return R.data(monitor.records(from,to,currency,stage,stripeOnly,page,size));
+    }
+
+    @GetMapping("/records/{ref}")
+    public R record(HttpSession session, HttpServletResponse response, @PathVariable String ref, @RequestParam String profile) {
+        authorize(session, response);
+        return R.data(monitor.record(profile,ref));
+    }
 }

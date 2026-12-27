@@ -4,8 +4,9 @@ import { CircleAlert, ChevronDown } from '@lucide/vue'
 import { accountFailures, siteFailures, failureLabel, rate, problem } from './stripe-monitor.js'
 import { adminDate } from './admin-time.js'
 import StripeInitialOrders from './StripeInitialOrders.vue'
+import StripeChargeList from './StripeChargeList.vue'
 
-const props = defineProps({ api:Function, range:Object, charges: Object, events: Array, confirmations: { type: Array, default: () => [] } })
+const props = defineProps({ api:Function, profile:String, test:Boolean, range:Object, charges: Object, events: Array, confirmations: { type: Array, default: () => [] } })
 const drill=ref(false)
 const stage = ref('all'), expanded = ref(false), stripeOnly = ref(false)
 const account = computed(() => !!props.charges)
@@ -40,9 +41,10 @@ const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统
         <label><input v-model="stripeOnly" type="checkbox" @change="expanded=false"/>仅看回调</label>
       </div>
       <p>{{ hint }}</p>
-      <button v-if="!account && stage==='initial' && ranking.total" type="button" class="failure-more"
-        aria-haspopup="dialog" @click="drill=true">逐单查看初始支付详情</button>
-      <StripeInitialOrders v-if="drill" :api="api" :range="range" :stripe-only="stripeOnly" @close="drill=false"/>
+      <button v-if="account ? charges?.rows?.length : ranking.total" type="button" class="failure-more drill-link"
+        aria-haspopup="dialog" @click="drill=true">{{ account ? '查看全部扣款明细' : '逐单查看'+({all:'全部失败',initial:'初始支付',renewal:'续费',other:'其他事件'})[stage]+'详情' }}</button>
+      <StripeChargeList v-if="drill && account" :api="api" :charges="charges" :profile="profile" :test="test" @close="drill=false"/>
+      <StripeInitialOrders v-else-if="drill" :api="api" :range="range" :stripe-only="stripeOnly" :stage="stage" @close="drill=false"/>
       <p v-if="!ranking.total" class="sm-empty">{{ stripeOnly && showSources ? '当前范围没有对应的 Stripe 失败回调' : '当前范围没有符合条件的失败记录' }}</p>
       <template v-else-if="stage==='recent'">
         <div v-for="(row,i) in recent" :key="i" class="recent-row">

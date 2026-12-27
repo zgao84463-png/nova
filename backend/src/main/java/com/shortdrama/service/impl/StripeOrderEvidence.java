@@ -84,12 +84,13 @@ final class StripeOrderEvidence {
         require(id!=null && id.matches("pi_[A-Za-z0-9]+"));
         StripeCollection<Charge> charges = client.v1().charges().list(ChargeListParams.builder()
             .setPaymentIntent(id).setLimit(10L).build());
-        List<Map<String,Object>> failed=new ArrayList<>(), disputes=new ArrayList<>();
+        List<Map<String,Object>> failed=new ArrayList<>(), disputes=new ArrayList<>(), history=new ArrayList<>();
         StripeError last=pi.getLastPaymentError();
         boolean disputed=false;
         for (Charge ch : charges.getData()) {
             check(ch.getLivemode(),ch.getCustomer());
             require(id.equals(ch.getPaymentIntent()));
+            history.add(transaction(ch));
             disputed |= Boolean.TRUE.equals(ch.getDisputed());
             if (!"failed".equals(ch.getStatus())) continue;
             Charge.Outcome outcome=ch.getOutcome();
@@ -108,7 +109,8 @@ final class StripeOrderEvidence {
             failed.add(fields("code",cause,"label",PaymentFailureCodes.name(cause),
                 "networkCode",StripeFailureReasons.token(last.getNetworkDeclineCode()),"type","payment_error"));
         }
-        Map<String,Object> out=fields("payment",id,"status",pi.getStatus(),"failed",failed,
+        Map<String,Object> out=fields("payment",id,"status",pi.getStatus(),"failed",failed,"history",history,
+            "invoice",publicId(invoice,"in"),
             "more",charges.getHasMore(),"disputes",disputes);
         if (disputed || Boolean.TRUE.equals(charges.getHasMore())) {
             try {
@@ -131,11 +133,90 @@ final class StripeOrderEvidence {
         Dispute.PaymentMethodDetails.Card card=d.getPaymentMethodDetails()==null ? null : d.getPaymentMethodDetails().getCard();
         String reason=StripeFailureReasons.token(card==null ? null : card.getNetworkReasonCode());
         if (reason.isEmpty()) reason=StripeFailureReasons.token(d.getNetworkReasonCode());
+        Dispute.EvidenceDetails evidence=d.getEvidenceDetails();
         return fields("status",d.getStatus(),"created",d.getCreated(),
-            "due",d.getEvidenceDetails()==null ? null : d.getEvidenceDetails().getDueBy(),
+            "due",evidence==null ? null : evidence.getDueBy(),
+            "hasEvidence",evidence==null ? null : evidence.getHasEvidence(),
+            "pastDue",evidence==null ? null : evidence.getPastDue(),
+            "submissions",evidence==null ? null : evidence.getSubmissionCount(),
             "amount",d.getAmount(),"currency",d.getCurrency(),"reason",d.getReason(),
             "network",card==null ? null : StripeFailureReasons.token(card.getNetwork()),"networkCode",reason,
             "payment",publicId(d.getPaymentIntent(),"pi"),"dispute",publicId(d.getId(),"du|dp"));
+    }
+
+    /** Allowlisted diagnostic fields only. Never expose evidence text, files, customer or card identifiers. */
+    private static Map<String,Object> transaction(Charge ch) {
+        Charge.Outcome o=ch.getOutcome();
+        Charge.PaymentMethodDetails pm=ch.getPaymentMethodDetails();
+        Charge.PaymentMethodDetails.Card card=pm==null?null:pm.getCard();
+        Charge.PaymentMethodDetails.Card.ThreeDSecure auth=card==null?null:card.getThreeDSecure();
+        String reason=StripeFailureReasons.token(o==null?null:o.getReason());
+        if (reason.isEmpty()) reason=StripeFailureReasons.token(ch.getFailureCode());
+        String network=StripeFailureReasons.token(o==null?null:o.getNetworkDeclineCode());
+        return fields("at",ch.getCreated(),"status",ch.getStatus(),"amount",ch.getAmount(),
+            "captured",ch.getAmountCaptured(),"refunded",ch.getAmountRefunded(),"currency",ch.getCurrency(),
+            "method",pm==null?null:pm.getType(),"brand",card==null?null:card.getBrand(),
+            "wallet",card==null || card.getWallet()==null?null:card.getWallet().getType(),
+            "auth",auth==null?null:auth.getResult(),"authVersion",auth==null?null:auth.getVersion(),
+            "type",o==null?null:o.getType(),"risk",o==null?null:o.getRiskLevel(),
+            "networkStatus",o==null?null:o.getNetworkStatus(),"networkCode",network,
+            "advice",o==null?null:o.getAdviceCode(),"networkAdvice",o==null?null:o.getNetworkAdviceCode(),
+            "reason",reason,"label",PaymentFailureCodes.name(reason));
+    }
+
+    static Map<String,Object> record(StripeClient client, String object, boolean live) throws StripeException {
+        Map<String,Object> result = new LinkedHashMap<>();
+        Charge charge;
+        if (object.matches("(?:du|dp)_[a-zA-Z0-9]+")) {
+            Dispute d=client.v1().disputes().retrieve(object, DisputeRetrieveParams.builder().addExpand("charge").build());
+            require(object.equals(d.getId()) && Boolean.valueOf(live).equals(d.getLivemode()));
+            result.put("dispute",dispute(d));
+            List<Map<String,Object>> movements=new ArrayList<>();
+            if (d.getBalanceTransactions()!=null) for (BalanceTransaction b:d.getBalanceTransactions()) {
+                movements.add(fields("at",b.getCreated(),"currency",b.getCurrency(),"amount",b.getAmount(),
+                    "fee",b.getFee(),"net",b.getNet(),"status",b.getStatus()));
+            }
+            result.put("movements",movements);
+            charge=d.getChargeObject();
+            if (charge==null && publicId(d.getCharge(),"ch")!=null) charge=client.v1().charges().retrieve(d.getCharge());
+            if (charge==null) return result;
+            require(charge.getId()!=null && charge.getId().equals(d.getCharge()) &&
+                (d.getPaymentIntent()==null || d.getPaymentIntent().equals(charge.getPaymentIntent())));
+        } else {
+            require(object.matches("ch_[a-zA-Z0-9]+"));
+            charge=client.v1().charges().retrieve(object);
+            require(object.equals(charge.getId()));
+        }
+        require(Boolean.valueOf(live).equals(charge.getLivemode()));
+        result.put("charge",transaction(charge));
+        String pi=publicId(charge.getPaymentIntent(),"pi");
+        if (pi==null) return result;
+        result.put("payment",pi);
+        try {
+            StripeCollection<InvoicePayment> matches=client.v1().invoicePayments().list(InvoicePaymentListParams.builder()
+                .setLimit(2L).setPayment(InvoicePaymentListParams.Payment.builder()
+                    .setType(InvoicePaymentListParams.Payment.Type.PAYMENT_INTENT).setPaymentIntent(pi).build())
+                .addExpand("data.invoice").build());
+            if (matches.getData().isEmpty()) return result;
+            if (matches.getData().size()!=1 || Boolean.TRUE.equals(matches.getHasMore())) {
+                result.put("invoiceError","ambiguous_invoice");
+                return result;
+            }
+            InvoicePayment payment=matches.getData().get(0);
+            require(Boolean.valueOf(live).equals(payment.getLivemode()) && payment.getPayment()!=null &&
+                pi.equals(payment.getPayment().getPaymentIntent()));
+            Invoice invoice=payment.getInvoiceObject();
+            if (invoice==null && publicId(payment.getInvoice(),"in")!=null)
+                invoice=client.v1().invoices().retrieve(payment.getInvoice());
+            require(invoice!=null && publicId(invoice.getId(),"in")!=null && invoice.getId().equals(payment.getInvoice())
+                && Boolean.valueOf(live).equals(invoice.getLivemode()) && charge.getCustomer()!=null
+                && charge.getCustomer().equals(invoice.getCustomer()));
+            result.put("invoice",fields("id",invoice.getId(),"at",invoice.getCreated(),"type",invoice.getBillingReason(),
+                "currency",invoice.getCurrency(),"status",invoice.getStatus(),"due",invoice.getAmountDue(),"paid",invoice.getAmountPaid()));
+        } catch (StripeException ex) {
+            result.put("invoiceError",StripeMonitorReader.problem(ex));
+        }
+        return result;
     }
 
     private static String publicId(String id,String prefix) {

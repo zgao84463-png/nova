@@ -28,6 +28,7 @@ class StripeMonitorReaderTest {
     private final ExecutorService handlers = Executors.newFixedThreadPool(8);
     private final CountDownLatch chargeReady = new CountDownLatch(3), releaseCharges = new CountDownLatch(1);
     private boolean holdCharges, failOlder, clean;
+    private volatile boolean wrongInvoiceCustomer;
     private final String demoKey = "rk_test_" + UUID.randomUUID().toString().replace("-", "");
     private final Credentials demo = new Credentials("primary","acct_monitor",demoKey,"","");
     private final ObjectMapper json = new ObjectMapper();
@@ -43,7 +44,17 @@ class StripeMonitorReaderTest {
             int status = 200;
             String body;
             String payment="{\"object\":\"payment_intent\",\"livemode\":false,\"id\":\"pi_matched\",\"customer\":\"cus_correct\",\"status\":\"succeeded\",\"latest_charge\":\"ch_ok\",\"last_payment_error\":{\"charge\":\"ch_declined\",\"decline_code\":\"generic_decline\"}}";
+            String charge="{\"object\":\"charge\",\"id\":\"ch_previous\",\"payment_intent\":\"pi_matched\",\"customer\":\"cus_correct\",\"livemode\":false,\"amount\":1400,\"amount_captured\":1400,\"currency\":\"usd\",\"status\":\"succeeded\",\"payment_method_details\":{\"type\":\"card\",\"card\":{\"brand\":\"visa\",\"last4\":\"4321\",\"three_d_secure\":{\"result\":\"authenticated\",\"version\":\"2.2.0\"}}},\"metadata\":{\"extra\":\"private\"}}";
             switch (path) {
+                case "/v1/charges/ch_previous":body=charge;break;
+                case "/v1/disputes/du_case":
+                    body="{\"id\":\"du_case\",\"object\":\"dispute\",\"livemode\":false,\"payment_intent\":\"pi_matched\",\"reason\":\"duplicate\",\"charge\":"+charge+
+                        ",\"evidence_details\":{\"has_evidence\":true,\"submission_count\":0},\"balance_transactions\":[{\"object\":\"balance_transaction\",\"currency\":\"usd\",\"amount\":-1400,\"net\":-1500,\"fee\":100}]}";
+                    break;
+                case "/v1/invoices/in_correct":
+                    body="{\"object\":\"invoice\",\"id\":\"in_correct\",\"livemode\":false,\"customer\":\"cus_correct\",\"billing_reason\":\"subscription_cycle\",\"amount_paid\":1400,\"status\":\"paid\"}";
+                    if (wrongInvoiceCustomer) body=body.replace("cus_correct","cus_different");
+                    break;
                 case "/v1/invoice_payments":body=list(path,"{\"object\":\"invoice_payment\",\"id\":\"inpay_ok\",\"invoice\":\"in_correct\",\"livemode\":false,\"status\":\"paid\",\"payment\":{\"type\":\"payment_intent\",\"payment_intent\":"+payment+"}}").replace("\"has_more\":true","\"has_more\":false");break;
                 case "/v1/payment_intents/pi_matched":body=payment;break;
                 case "/v1/checkout/sessions/cs_test_valid":body="{\"object\":\"checkout.session\",\"livemode\":false,\"id\":\"cs_test_valid\",\"customer\":\"cus_correct\",\"client_reference_id\":\"order\",\"payment_intent\":null}";break;
@@ -52,7 +63,7 @@ class StripeMonitorReaderTest {
                 case "/v1/charges": body=list(path,"{\"id\":\"ch_private\",\"object\":\"charge\",\"status\":\"succeeded\",\"currency\":\"usd\",\"amount_captured\":105,\"payment_intent\":\"pi_private\",\"created\":102,\"metadata\":{\"order\":\"privateOrder\"}}"); break;
                 case "/v1/refunds": status=403;body="{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"privateError\"}}";break;
                 case "/v1/events": body=list(path,"{\"object\":\"event\",\"type\":\"invoice.payment_failed\",\"pending_webhooks\":2,\"data\":{\"object\":{\"id\":\"privateObject\"}}}");break;
-                case "/v1/disputes": body=list(path,"{\"object\":\"dispute\",\"status\":\"needs_response\",\"evidence_details\":{\"due_by\":1711111111}}");break;
+                case "/v1/disputes": body=list(path,"{\"object\":\"dispute\",\"id\":\"du_case\",\"status\":\"needs_response\",\"evidence_details\":{\"due_by\":1711111111}}");break;
                 case "/v1/payouts": status=429;body="{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"privateError\"}}";break;
                 default: status=404;body="{}";
             }
@@ -103,6 +114,28 @@ class StripeMonitorReaderTest {
         return "{\"object\":\"list\",\"url\":\""+url+"\",\"data\":["+data+"],\"has_more\":true}";
     }
     @AfterEach void stop(){ releaseCharges.countDown(); reader.shutdown();server.stop(0);handlers.shutdownNow(); }
+
+    @Test void detailHandlesAreAccountBoundAndNoRawProviderObjectsAreReturned() throws Exception {
+        com.fasterxml.jackson.databind.JsonNode summary = json.valueToTree(reader.read(demo,"test"));
+        String charge=summary.at("/charges/rows/1/detailRef").asText();
+        String dispute=summary.at("/disputes/rows/0/detailRef").asText();
+        assertTrue(charge.matches("[a-f0-9]{32}") && dispute.matches("[a-f0-9]{32}"));
+        int calls=requests.size();
+        assertEquals("expired_record",reader.record(demo,"test","ch_previous").get("error"));
+        Credentials other=new Credentials("other","acct_monitor",demo.secret,"","");
+        assertEquals("expired_record",reader.record(other,"test",charge).get("error"));
+        assertEquals("expired_record",reader.record(new Credentials("primary","acct_monitor",demo.secret+"updated","",""),"test",dispute).get("error"));
+        assertEquals(calls,requests.size());
+        Map<String,Object> result=reader.record(demo,"test",dispute);
+        String safe=json.writeValueAsString(result);
+        assertTrue(safe.contains("duplicate") && safe.contains("authenticated") && safe.contains("subscription_cycle"),safe);
+        assertTrue(safe.contains("\"net\":-1500") && safe.contains("\"hasEvidence\":true"));
+        assertFalse(safe.contains("private") || safe.contains("4321") || safe.contains("cus_correct") || safe.contains(demo.secret));
+        assertSame(result,reader.record(demo,"test",dispute));
+        wrongInvoiceCustomer=true;
+        assertEquals(Collections.singletonMap("error","order_mismatch"),reader.record(demo,"test",charge));
+        assertTrue(requests.stream().allMatch(s->s.startsWith("GET /v1/")));
+    }
 
     @Test void invoiceReportDistinguishesDeclineFromLaterChargeback() throws Exception {
         StripeOrderEvidence invoice = new StripeOrderEvidence("site","order","cus_correct","","in_correct","",false);

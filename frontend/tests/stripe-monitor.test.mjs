@@ -2,6 +2,30 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { accountFailures, accountReport, amounts, dailyReport, disputeReason, money, problem, rate, siteFailures, stripeLink } from '../src/stripe-monitor.js'
 import { adminReadTimeout } from '../src/admin-read.js'
+import { evidenceStatus, orderTimeline } from '../src/stripe-details.js'
+
+test('evidence on file is distinct from evidence actually submitted',()=>{
+  assert.equal(evidenceStatus({hasEvidence:true,submissions:0}),'已备材料，未提交')
+  assert.equal(evidenceStatus({hasEvidence:false,submissions:0}),'暂未提供材料')
+  assert.equal(evidenceStatus({hasEvidence:true,submissions:2}),'已提交 2 次')
+  assert.equal(evidenceStatus({}),'未提供举证状态')
+  assert.equal(stripeLink('invoices','in_Bill123'),'https://dashboard.stripe.com/invoices/in_Bill123')
+  assert.equal(stripeLink('invoices','in_Bill123_secret_xyz'),'')
+})
+
+test('timeline normalizes seconds and ISO timestamps and keeps selected evidence visible',()=>{
+  const timeline=orderTimeline({
+    order:{createdAt:'2026-01-01T00:00:00Z',paidAt:'2026-01-01T00:04:00Z',status:'PAID',title:'套餐',currency:'USD',amount:450},
+    local:[{at:'2026-01-01T00:01:00Z',source:'BROWSER',stage:'CONFIRM',reason:'银行卡被拒',selected:true}],
+    provider:{history:[{at:1767225720,status:'failed',currency:'USD',amount:450,reason:'rule',method:'card'}],
+      disputes:[{created:1767312000,reason:'duplicate',amount:450,currency:'USD'}]}
+  })
+  assert.deepEqual(timeline.map(e=>e.title),['持卡人提出争议','本站确认到账','Stripe 扣款失败','付款确认 · 浏览器上报 · 未核验','本站创建订单'])
+  assert.equal(timeline[3].selected,true)
+  assert.equal(timeline[0].time,'2026-01-01 17:00:00')
+  assert.match(timeline[2].note,/自定义规则/)
+  assert.deepEqual(orderTimeline({provider:{unlinked:true}}),[])
+})
 
 test('a dedicated-key error does not prompt a change to the checkout account', () => {
   assert.match(problem('monitor_credential'), /独立监控密钥配置不可用/)

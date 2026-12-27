@@ -33,6 +33,10 @@ public class StripeMonitorReader {
         .maximumSize(32).expireAfterWrite(5, TimeUnit.MINUTES).build();
     private final Cache<String,Map<String,Object>> orderReports = Caffeine.newBuilder()
         .maximumSize(128).expireAfterWrite(60, TimeUnit.SECONDS).build();
+    // Only IDs returned in a verified, short-lived snapshot may be opened. A client
+    // can never choose an arbitrary Stripe path, charge or dispute to retrieve.
+    private final Cache<String,String> references = Caffeine.newBuilder()
+        .maximumSize(16000).expireAfterWrite(10, TimeUnit.MINUTES).build();
     // Coordinators may wait for SDK requests; never put both jobs on the same bounded pool.
     private final ExecutorService coordinators = new ThreadPoolExecutor(2,2,0,TimeUnit.SECONDS,
         new SynchronousQueue<>(), task -> {
@@ -102,7 +106,7 @@ public class StripeMonitorReader {
         coordinators.execute(() -> {
             try {
                 Map<String,Object> result = authorized(binding, original, dedicated, (client, verified) ->
-                    snapshot(client, dedicated == null ? original.account : dedicated.account, verified, load, dedicated != null));
+                    snapshot(client, dedicated == null ? original.account : dedicated.account, verified, load, dedicated != null, binding));
                 if (!result.containsKey("error") && result.values().stream().noneMatch(
                     v -> v instanceof Map && ((Map<?,?>)v).containsKey("error"))) recent.put(binding, result);
                 else recent.invalidate(binding);
@@ -121,6 +125,21 @@ public class StripeMonitorReader {
     }
 
     Map<String,Object> order(Credentials original, String env, StripeOrderEvidence reference) {
+        return readDetails(original, env, reference, null);
+    }
+
+    Map<String,Object> record(Credentials original, String env, String handle) {
+        return readDetails(original, env, null, handle);
+    }
+
+    private String remember(String binding, String id) {
+        if (id == null || !id.matches("(?:ch|du|dp)_[A-Za-z0-9]+")) return null;
+        String handle = UUID.randomUUID().toString().replace("-", "");
+        references.put(binding + "/" + handle, id);
+        return handle;
+    }
+
+    private Map<String,Object> readDetails(Credentials original, String env, StripeOrderEvidence reference, String handle) {
         if (original.secret == null || !original.secret.matches("[sr]k_" + env + "_[a-zA-Z0-9]{20,}"))
             return fields("error", "unconfigured");
         Credentials dedicated;
@@ -130,13 +149,16 @@ public class StripeMonitorReader {
             return fields("error", "monitor_credential");
         }
         String binding = scope(original, env, dedicated);
-        return orderReports.get(binding + "/" + fingerprint(reference.scope()), ignored ->
+        String object = reference == null ? references.getIfPresent(binding + "/" + handle) : null;
+        if (reference == null && object == null) return fields("error", "expired_record");
+        String cacheKey = reference == null ? "record:" + object : "order:" + reference.scope();
+        return orderReports.get(binding + "/" + fingerprint(cacheKey), ignored ->
             authorized(binding, original, dedicated, (client, verified) -> {
                 try {
                     if (dedicated == null && original.account != null && original.account.startsWith("acct_")
                         && !original.account.equals(client.v1().accounts().retrieveCurrent().getId()))
                         return fields("error", "mismatch");
-                    return reference.read(client);
+                    return reference == null ? StripeOrderEvidence.record(client, object, "live".equals(env)) : reference.read(client);
                 } catch (StripeException ex) {
                     return fields("error", problem(ex));
                 } catch (IllegalArgumentException ex) {
@@ -189,7 +211,7 @@ public class StripeMonitorReader {
         }
     }
 
-    private Map<String,Object> snapshot(StripeClient client, String accountId, Account verified, Load load, boolean dedicated) {
+    private Map<String,Object> snapshot(StripeClient client, String accountId, Account verified, Load load, boolean dedicated, String binding) {
         Instant now = Instant.now();
         long since = now.getEpochSecond() - 86400L;
         Map<String,Callable<Map<String,Object>>> calls = new LinkedHashMap<>();
@@ -207,7 +229,11 @@ public class StripeMonitorReader {
             p -> fields("status", p.getStatus(), "arrival", p.getArrivalDate(), "amount", p.getAmount(),
                 "currency", p.getCurrency(), "failure", p.getFailureCode())));
         calls.put("disputes", () -> page(client.v1().disputes().list(DisputeListParams.builder().setLimit(100L).build()),
-            StripeOrderEvidence::dispute));
+            d -> {
+                Map<String,Object> row = StripeOrderEvidence.dispute(d);
+                row.put("detailRef", remember(binding, d.getId()));
+                return row;
+            }));
         calls.put("events", () -> page(client.v1().events().list(EventListParams.builder().setLimit(100L)
             .setDeliverySuccess(false).setCreated(EventListParams.Created.builder().setGte(since).build()).build()),
             e -> fields("type", e.getType(), "created", e.getCreated(), "pending", e.getPendingWebhooks())));
@@ -238,7 +264,7 @@ public class StripeMonitorReader {
                     load.preview.complete(early);
                 }
             }
-            result.put("charges", combineCharges(chargeParts));
+            result.put("charges", combineCharges(chargeParts, binding));
         } catch (RejectedExecutionException ex) {
             return fields("error","busy");
         } catch (InterruptedException ex) {
@@ -292,7 +318,7 @@ public class StripeMonitorReader {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String,Object> combineCharges(List<Map<String,Object>> parts) {
+    private Map<String,Object> combineCharges(List<Map<String,Object>> parts, String binding) {
         AttemptSummary attempts = new AttemptSummary();
         List<Map<String,Object>> rows = new ArrayList<>();
         boolean more = false;
@@ -301,32 +327,38 @@ public class StripeMonitorReader {
             if (window.containsKey("error")) return window;
             for (Attempt attempt : (List<Attempt>) window.get("items")) {
                 if (rows.size() == 1000) { more = true; break; }
-                rows.add(attempts.observe(attempt));
+                Map<String,Object> row = attempts.observe(attempt);
+                row.put("detailRef", remember(binding, attempt.chargeId));
+                row.put("amount", attempt.amount);
+                row.put("type", attempt.type);
+                rows.add(row);
             }
         }
         return fields("rows", rows, "more", more, "attempts", attempts.totals(), "reasons", attempts.reasons);
     }
 
     private static final class Attempt {
-        final String id, status, currency, failure;
-        final Long captured;
+        final String id, chargeId, status, currency, failure, type;
+        final Long captured, amount;
         final long created;
 
         Attempt(Charge charge) {
             id = charge.getPaymentIntent();
+            chargeId = charge.getId();
+            amount = charge.getAmount();
             status = charge.getStatus();
             currency = charge.getCurrency();
             captured = charge.getAmountCaptured();
             created = Objects.requireNonNull(charge.getCreated());
             Charge.Outcome outcome = charge.getOutcome();
+            type = outcome==null ? null : StripeFailureReasons.token(outcome.getType());
             String code = StripeFailureReasons.token(outcome == null ? null : outcome.getReason());
             if (code.isEmpty()) code = StripeFailureReasons.token(charge.getFailureCode());
             failure = "failed".equals(status) ? (code.isEmpty() ? "unknown" : code) : null;
         }
     }
 
-    // Only keep identifiers during this projection. Neither the DTO nor the 60-second cache
-    // contains a charge ID, PaymentIntent ID, customer, raw outcome, or provider error text.
+    // Attempt grouping only uses PaymentIntent IDs in memory, not in the response.
     static final class AttemptSummary {
         private final Map<String,Long> firstFailure = new HashMap<>();
         private final Map<String,Long> lastSuccess = new HashMap<>();

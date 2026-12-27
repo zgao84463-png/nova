@@ -5,13 +5,14 @@ import { isDemoAdmin } from './admin-routing.js'
 import { adminDate } from './admin-time.js'
 import { label } from './dispute-review.js'
 import { disputeReason, stripeLink, failureLabel, money, problem } from './stripe-monitor.js'
+import { evidenceStatus, orderTimeline } from './stripe-details.js'
 
 const props = defineProps({ api:Function, orderId:String, failureId:[Number,String], mode:String })
 const visible = computed(() => !!props.api && !isDemoAdmin() && /^[a-f0-9]{32}$/.test(props.orderId || '') &&
   ['stripe','stripe_test'].includes(props.mode))
 const result=ref(null), error=ref(''), loading=ref(false), refresh=ref(0)
 const provider=computed(()=>result.value?.provider)
-const sources={STRIPE:'Stripe 回调',BROWSER:'浏览器上报 · 未核验',BACKEND:'服务端记录'}
+const timeline=computed(()=>orderTimeline(result.value))
 const types={issuer_declined:'发卡行拒绝',blocked:'Stripe 拦截',invalid:'支付信息无效',payment_error:'支付错误'}
 const link=(kind,id)=>stripeLink(kind,id,props.mode==='stripe_test')
 watch([visible,()=>props.orderId,()=>props.failureId,()=>props.mode,refresh],async ([show,id,record],_,cleanup)=>{
@@ -38,7 +39,9 @@ watch([visible,()=>props.orderId,()=>props.failureId,()=>props.mode,refresh],asy
   <section v-if="visible" class="order-proof" :aria-busy="loading">
     <header><h3><ShieldAlert :size="16"/>拒付与扣款失败原因</h3>
       <a v-if="link('payments',provider?.payment)" :href="link('payments',provider.payment)" target="_blank" rel="noopener noreferrer">原付款 <ArrowUpRight :size="14"/></a>
+      <a v-if="link('invoices',provider?.invoice)" :href="link('invoices',provider.invoice)" target="_blank" rel="noopener noreferrer">关联账单 <ArrowUpRight :size="14"/></a>
     </header>
+    <p v-if="result?.renewal">本期续费 · {{ result.order?.status==='PAID'?'本站已确认到账':'本站未匹配到本期入账订单' }}</p>
     <p v-if="loading" role="status">正在向 Stripe 核对本笔交易…</p>
     <p v-else-if="error || provider?.error" role="alert">{{ error || problem(provider.error) }}
       <button type="button" class="admin-secondary" @click="refresh++">重试读取</button></p>
@@ -47,6 +50,7 @@ watch([visible,()=>props.orderId,()=>props.failureId,()=>props.mode,refresh],asy
       <div v-for="(d,i) in provider.disputes" :key="d.dispute || i" class="proof-entry">
         <strong>付款后争议 · {{ disputeReason(d.reason) }}</strong>（{{ d.reason }}）
         <p>{{ label(d.status,true) }} · {{ money(d.amount,d.currency) }} · {{ label(d.network,true) }} · 卡组织原因码 {{ d.networkCode || '未提供' }}</p>
+        <p>{{ evidenceStatus(d) }}</p>
         <p v-if="d.due">举证截止 {{ adminDate(d.due*1000) }} UTC−7</p>
         <a v-if="link('disputes',d.dispute)" :href="link('disputes',d.dispute)" target="_blank" rel="noopener noreferrer">Stripe 争议详情 <ArrowUpRight :size="14"/></a>
       </div>
@@ -60,12 +64,16 @@ watch([visible,()=>props.orderId,()=>props.failureId,()=>props.mode,refresh],asy
       <p v-if="!provider.disputes?.length && !provider.failed?.length && !provider.disputeError">本笔关联交易暂未查到拒付或失败记录。</p>
       <p v-if="provider.more || provider.moreDisputes">仅显示最近 10 笔扣款或争议，完整明细请查原付款。</p>
     </template>
-    <details v-if="result?.local?.length" :open="!!provider?.unlinked || !!provider?.error">
-      <summary>本站记录（最近 {{ result.local.length }} 条）</summary>
-      <div v-for="(f,i) in result.local" :key="i" class="proof-entry">
-        {{ f.reason || '未提供原因' }}
-        <p>{{ sources[f.source] || '本站' }} · {{ adminDate(f.at) }} UTC−7</p>
-      </div>
+    <details v-if="timeline.length" :open="!!provider?.unlinked || !!provider?.error || !!failureId">
+      <summary>交易时间线 · {{ timeline.length }} 条</summary>
+      <p>时间从新到旧 · UTC−7。同一次支付可能同时有上报、扣款与回调。</p>
+      <ol class="proof-timeline">
+        <li v-for="(event,i) in timeline" :key="i" :class="[event.tone,{'chosen':event.selected}]">
+          <div><strong>{{ event.title }}</strong><small v-if="event.selected">所选记录</small></div>
+          <time>{{ event.time }}</time><p>{{ event.note }}</p>
+        </li>
+      </ol>
+      <p v-if="result.moreLocal">最多展示 20 条相关本站记录，保留所选记录。</p>
     </details>
   </section>
 </template>
@@ -82,4 +90,14 @@ watch([visible,()=>props.orderId,()=>props.failureId,()=>props.mode,refresh],asy
 .order-proof details{margin-top:10px}
 .proof-entry{padding:11px 0 2px;margin-top:10px;border-top:1px solid var(--ui-line)}
 .proof-entry strong{color:var(--ui-danger)}
+.proof-timeline{list-style:none;margin:14px 0 0 5px;padding:0;border-left:1px solid var(--ui-line)}
+.proof-timeline li{position:relative;padding:0 0 15px 17px}
+.proof-timeline li:last-child{padding-bottom:0}
+.proof-timeline li:before{content:'';position:absolute;top:6px;left:-5px;width:9px;height:9px;border-radius:50%;background:var(--ui-muted)}
+.proof-timeline li.success:before{background:var(--ui-teal)}
+.proof-timeline li.failed:before{background:var(--ui-danger)}
+.proof-timeline li.chosen:before{background:var(--ui-accent)}
+.proof-timeline small{margin-left:7px;background:var(--ui-tint);color:var(--ui-accent);padding:2px 5px;border-radius:5px}
+.proof-timeline time{color:var(--ui-muted);font-size:12px}
+.proof-timeline p{margin:1px 0 0}
 </style>

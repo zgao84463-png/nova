@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
               <p>仅在已读取的 24 小时记录内关联。同一订单可能有多个支付意图。缺少关联编号的失败单列，不推算为不同用户。实扣与退款分别按各自创建时间统计。</p>
             </details>
           </article>
-          <StripeFailurePanel :key="profile" :charges="snapshot.charges"/>
+          <StripeFailurePanel :key="profile" :charges="snapshot.charges" :api="api" :profile="profile" :test="data.environment==='test'"/>
         </div>
         <div class="sm-thirds">
           <article class="sm-panel">
@@ -238,7 +238,7 @@ onBeforeUnmount(() => {
               <span :class="{bad:p.status==='failed',good:p.status==='paid'}">{{ status[p.status] || p.status }}</span>
             </div>
           </article>
-          <StripeDisputeList :key="profile" :disputes="snapshot.disputes" :pending="account.pending" :updated="updated" :test="data.environment==='test'" @review="$emit('navigate','disputes')" />
+          <StripeDisputeList :key="profile" :api="api" :profile="profile" :disputes="snapshot.disputes" :pending="account.pending" :updated="updated" :test="data.environment==='test'" @review="$emit('navigate','disputes')" />
         </div>
         <p class="sm-caption">60 秒内复用账户快照。刷新期间可先显示 5 分钟内的上次结果，金额按原币种列出。完整流水以 Stripe 为准。</p>
       </template>

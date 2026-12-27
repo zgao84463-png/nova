@@ -151,22 +151,40 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
     @Override
     @Transactional(readOnly=true)
     public Map<String,Object> initial(String from, String to, String currency, boolean stripeOnly, int page, int size) {
+        return records(from,to,currency,"initial",stripeOnly,page,size);
+    }
+
+    @Override
+    @Transactional(readOnly=true)
+    public Map<String,Object> records(String from, String to, String currency, String stage, boolean stripeOnly, int page, int size) {
         LocalDate[] days = range(from,to,currency);
         if (page<1 || page>100000 || !Arrays.asList(10,20,50,100).contains(size))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"分页参数无效");
         LocalDateTime low=AdminTime.utcStart(days[0]), high=AdminTime.utcStart(days[1].plusDays(1));
+        String filter;
+        switch (stage) {
+            case "initial": filter="f.stage='INITIAL'"; break;
+            case "renewal": filter="f.stage='RENEWAL'"; break;
+            case "other": filter="f.stage NOT IN ('INITIAL','RENEWAL')"; break;
+            case "all": filter="1=1"; break;
+            default: throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"未知支付阶段");
+        }
+        boolean browser=!stripeOnly && ("initial".equals(stage) || "all".equals(stage));
         String sql=" FROM nova_payment_failure f LEFT JOIN nova_payment_order o ON o.id=f.order_id AND o.mode=? " +
             "WHERE f.environment=? AND f.happened_at>=? AND f.happened_at<? AND " +
-            "((f.source='STRIPE' AND f.stage='INITIAL' AND COALESCE(NULLIF(f.currency,''),o.currency)=?)" +
-            (stripeOnly ? "" : " OR (o.currency=? AND " + CONFIRMATION + ")") + ")";
+            "((f.source='STRIPE' AND " + filter + " AND COALESCE(NULLIF(f.currency,''),o.currency)=?)" +
+            (browser ? " OR (o.currency=? AND " + CONFIRMATION + ")" : "") + ")";
         List<Object> args=new ArrayList<>(Arrays.asList(config.mode(),environment(),low,high,currency));
-        if (!stripeOnly) Collections.addAll(args,currency,low,high);
-        Map<String,Object> out=jdbc.queryForMap("SELECT COUNT(*) AS total, COUNT(DISTINCT o.id) AS orders"+sql,args.toArray());
+        if (browser) Collections.addAll(args,currency,low,high);
+        Map<String,Object> out=jdbc.queryForMap("SELECT COUNT(*) AS total, COUNT(DISTINCT o.id) AS orders," +
+            "COUNT(DISTINCT CASE WHEN f.stage='RENEWAL' THEN NULLIF(f.invoice_id,'') END) AS invoices"+sql,args.toArray());
         int pages=(int)Math.ceil(((Number)out.get("total")).doubleValue()/size);
         page=Math.min(page,Math.max(1,pages));
         Collections.addAll(args,size,(page-1)*size);
         List<Map<String,Object>> items=jdbc.queryForList(
-            "SELECT o.id AS orderId,o.status,o.price_minor AS amount,o.mode,f.id AS failureId,f.happened_at AS atTime," +
+            "SELECT o.id AS orderId,o.status,o.mode,f.id AS failureId,f.happened_at AS atTime,f.stage," +
+            "CASE WHEN f.stage='RENEWAL' THEN f.amount_minor ELSE COALESCE(f.amount_minor,o.price_minor) END AS amount," +
+            "f.attempt_count AS attemptCount,f.next_retry_at AS nextRetryAt," +
             "f.source,f.code,f.decline_code,f.message" + sql + " ORDER BY f.happened_at DESC,f.id DESC LIMIT ? OFFSET ?",args.toArray());
         for (Map<String,Object> item : items) {
             String code=StripeFailureReasons.token(item.remove("code")), decline=StripeFailureReasons.token(item.remove("decline_code"));
@@ -174,27 +192,57 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
             item.put("reason","BROWSER".equals(item.get("source")) ? PaymentFailureCodes.browserReason(code,decline,message)
                 : PaymentFailureCodes.label(code,decline));
         }
-        out.put("items",AdminTime.utcRows(items,"atTime"));
+        out.put("items",AdminTime.utcRows(items,"atTime","nextRetryAt"));
         out.put("page",page);
         out.put("size",size);
         return out;
     }
 
-    @Override
-    public Map<String,Object> order(String id, Long failure) {
-        if (!id.matches("[a-f0-9]{32}") || (failure!=null && failure<1))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "订单或记录编号无效");
-        String env=environment();
-        List<Map<String,Object>> rows=jdbc.queryForList(
-            "SELECT o.id,o.provider_ref,c.session_id,c.customer_id,i.id AS paid_invoice, " +
+    private static final String ORDER_SCOPE =
+            "SELECT o.id,o.provider_ref,o.title,o.status,o.price_minor,o.currency,o.created_at,o.paid_at," +
+            "c.session_id,c.customer_id,i.id AS paid_invoice, " +
             "COALESCE(a.profile_id,original.profile_id,legacy.id,'base') AS profile_id " +
             "FROM nova_payment_order o LEFT JOIN nova_stripe_invoice i ON i.order_id=o.id " +
             "LEFT JOIN nova_stripe_subscription s ON s.id=i.subscription_id AND s.environment=? " +
             "LEFT JOIN nova_stripe_checkout c ON c.order_id=COALESCE(s.order_id,o.id) AND c.environment=? " +
             "LEFT JOIN nova_stripe_order_account a ON a.order_id=o.id " +
             "LEFT JOIN nova_stripe_order_account original ON original.order_id=c.order_id " +
-            "LEFT JOIN nova_stripe_account_profile legacy ON legacy.is_legacy=TRUE AND legacy.environment=? " +
-            "WHERE o.id=? AND o.mode=?",env,env,env,id,config.mode());
+            "LEFT JOIN nova_stripe_account_profile legacy ON legacy.is_legacy=TRUE AND legacy.environment=? ";
+
+    private static Map<String,Object> orderSummary(Map<String,Object> row) {
+        return StripeMonitorReader.fields("id",row.get("id"),"title",row.get("title"),"amount",row.get("price_minor"),
+            "currency",row.get("currency"),"status",row.get("status"),"createdAt",AdminTime.isoUtc(row.get("created_at")),
+            "paidAt",AdminTime.isoUtc(row.get("paid_at")));
+    }
+
+    @Override
+    public Map<String,Object> record(String profile,String ref) {
+        if (!ref.matches("[a-f0-9]{32}") || !profile.matches("base|[a-f0-9]{32}"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请选择当前账户列表中的记录");
+        String env=environment();
+        Map<String,Object> remote=reader.record(accounts.monitorCredentials(profile),env,ref);
+        Map<String,Object> result=new LinkedHashMap<>(remote);
+        if (remote.containsKey("error")) return result;
+        String payment=Objects.toString(remote.get("payment"),"");
+        Object info=remote.get("invoice");
+        String invoice=info instanceof Map ? Objects.toString(((Map<?,?>)info).get("id"),"") : "";
+        if (payment.isEmpty() && invoice.isEmpty()) return result;
+        // Credentials are shared, order identities are not. Resolve only in the request's site
+        // after fetching the cached provider projection, and never cache a site join across sites.
+        List<Map<String,Object>> matches=jdbc.queryForList(ORDER_SCOPE+
+            "WHERE o.mode=? AND o.provider_ref<>'' AND o.provider_ref IN (?,?) LIMIT 2",
+            env,env,env,config.mode(),invoice,payment);
+        if (matches.size()==1 && profile.equals(matches.get(0).get("profile_id")))
+            result.put("siteOrder",orderSummary(matches.get(0)));
+        return result;
+    }
+
+    @Override
+    public Map<String,Object> order(String id, Long failure) {
+        if (!id.matches("[a-f0-9]{32}") || (failure!=null && failure<1))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"订单或记录编号无效");
+        String env=environment();
+        List<Map<String,Object>> rows=jdbc.queryForList(ORDER_SCOPE+"WHERE o.id=? AND o.mode=?",env,env,env,id,config.mode());
         if (rows.size()!=1) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"本站当前环境没有此订单");
         Map<String,Object> row=rows.get(0);
         String receipt=Objects.toString(row.get("provider_ref"),"");
@@ -204,29 +252,45 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
         String customer=Objects.toString(row.get("customer_id"),"");
         // Renewal failures can be logged against the original checkout. For an exact
         // receipt, include only failures for that invoice, never subsequent renewals.
-        String select="SELECT source,stage,code,decline_code,message,happened_at,payment_intent_id,invoice_id " +
+        String select="SELECT id,source,stage,code,decline_code,message,happened_at,payment_intent_id,invoice_id,attempt_count,next_retry_at " +
             "FROM nova_payment_failure WHERE environment=? ";
         List<Map<String,Object>> history = failure==null
             ? jdbc.queryForList(select+"AND ((order_id=? AND stage<>'RENEWAL') OR (?<>'' AND invoice_id=?)) " +
-                "ORDER BY happened_at DESC,id DESC LIMIT 10",env,id,invoice,invoice)
+                "ORDER BY happened_at DESC,id DESC LIMIT 21",env,id,invoice,invoice)
             : jdbc.queryForList(select+"AND order_id=? AND id=?",env,id,failure);
         if (failure!=null && history.isEmpty())
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"失败记录不属于此订单");
+        boolean renewal=false;
+        if (failure!=null) {
+            Map<String,Object> selected=history.get(0);
+            renewal="RENEWAL".equals(selected.get("stage"));
+            boolean callback="STRIPE".equals(selected.get("source"));
+            intent=callback ? StripeFailureReasons.token(selected.get("payment_intent_id")) : "";
+            invoice=callback ? StripeFailureReasons.token(selected.get("invoice_id")) : "";
+            if (renewal) session="";
+            // Preserve the selected attempt even when it is older than the most recent twenty.
+            history=new ArrayList<>(history);
+            if (renewal && !invoice.isEmpty()) {
+                history.addAll(jdbc.queryForList(select+"AND order_id=? AND id<>? AND stage='RENEWAL' AND invoice_id=? "+
+                    "ORDER BY happened_at DESC,id DESC LIMIT 20", env,id,failure,invoice));
+            } else if (!renewal) {
+                history.addAll(jdbc.queryForList(select+"AND order_id=? AND id<>? AND stage<>'RENEWAL' "+
+                    "ORDER BY happened_at DESC,id DESC LIMIT 20",env,id,failure));
+            }
+        }
         List<Map<String,Object>> local=new ArrayList<>();
         for (Map<String,Object> f:history) {
+            if (local.size()==20) break;
             String source=Objects.toString(f.get("source"),"");
             String code=StripeFailureReasons.token(f.get("code")), decline=StripeFailureReasons.token(f.get("decline_code"));
             boolean browser="BROWSER".equals(source);
             String label=browser ? PaymentFailureCodes.browserReason(code,decline,Objects.toString(f.get("message"),""))
                 : PaymentFailureCodes.label(code,decline);
             local.add(StripeMonitorReader.fields("source",source,"stage",f.get("stage"),"reason",label,
+                "selected",failure!=null && ((Number)f.get("id")).longValue()==failure,
+                "attempt",f.get("attempt_count"),"retryAt",AdminTime.isoUtc(f.get("next_retry_at")),
                 "at",AdminTime.isoUtc(f.get("happened_at"))));
-            if (failure!=null) {
-                // A clicked attempt must not accidentally display an unrelated paid invoice.
-                intent="STRIPE".equals(source) ? StripeFailureReasons.token(f.get("payment_intent_id")) : "";
-                invoice="STRIPE".equals(source) ? StripeFailureReasons.token(f.get("invoice_id")) : "";
-                if ("RENEWAL".equals(f.get("stage"))) session="";
-            } else if (intent.isEmpty() && invoice.isEmpty() && "STRIPE".equals(source)
+            if (failure==null && intent.isEmpty() && invoice.isEmpty() && "STRIPE".equals(source)
                       && "INITIAL".equals(f.get("stage"))) {
                 intent=StripeFailureReasons.token(f.get("payment_intent_id"));
                 invoice=StripeFailureReasons.token(f.get("invoice_id"));
@@ -234,6 +298,17 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
         }
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("local",local);
+        result.put("moreLocal",history.size()>20);
+        result.put("renewal",renewal);
+        if (!renewal) result.put("order",orderSummary(row));
+        else if (!invoice.isEmpty()) {
+            List<Map<String,Object>> receipts=jdbc.queryForList(ORDER_SCOPE+
+                "WHERE o.mode=? AND o.provider_ref=? AND i.id=? AND i.billing_reason IN ('subscription_cycle','subscription_update')",
+                env,env,env,config.mode(),invoice,invoice);
+            if (receipts.size()==1 && Objects.equals(receipts.get(0).get("profile_id"),row.get("profile_id"))
+                && customer.equals(receipts.get(0).get("customer_id")))
+                result.put("order",orderSummary(receipts.get(0)));
+        }
         if (customer.isEmpty() || (session.isEmpty() && invoice.isEmpty() && intent.isEmpty()))
             result.put("provider",Collections.singletonMap("unlinked",true));
         else {

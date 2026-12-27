@@ -46,10 +46,56 @@ class StripeMonitorIntegrationTest {
     @Test void deniesVisitorsAndOperatorsBeforeAnyAccountRead() throws Exception {
         MockHttpSession operator = new MockHttpSession();
         operator.setAttribute("NOVA_OPERATOR_ID",123L);
-        for (String route:new String[]{"account","account?preview=true","site","orders/"+id(),"initial?from=2024-02-29&to=2024-02-29&currency=USD"}) {
+        for (String route:new String[]{"account","account?preview=true","site","orders/"+id(),"initial?from=2024-02-29&to=2024-02-29&currency=USD",
+            "records?from=2024-02-29&to=2024-02-29&currency=USD&stage=all","records/"+id()+"?profile=base"}) {
             mvc.perform(get(URL+route)).andExpect(status().isForbidden());
             mvc.perform(get(URL+route).session(operator)).andExpect(status().isForbidden());
         }
+    }
+
+    @Test void renewalDetailsNeverShowOriginalPaidOrderAsSettlementForAnUnpaidCycle() throws Exception {
+        String first=order("stripe_test","USD","INITIAL",start,start);
+        linkCheckout(first);
+        failure(first,"test","insufficient_funds");
+        failure(first,"test","generic_decline");
+        failure(first,"test","card_declined");
+        jdbc.update("UPDATE nova_payment_failure SET stage='RENEWAL',invoice_id=IF(decline_code='card_declined','in_b','in_a'),"+
+            "amount_minor=1899,attempt_count=3 WHERE order_id=?",first);
+        browser(first,"paymentFailed");
+        Long chosen=jdbc.queryForObject("SELECT MIN(id) FROM nova_payment_failure WHERE order_id=?",Long.class,first);
+        String url=URL+"records?from=2024-02-29&to=2024-02-29&currency=USD&stage=";
+        mvc.perform(get(url+"renewal").session(admin())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.orders").value(1)).andExpect(jsonPath("$.data.total").value(3))
+            .andExpect(jsonPath("$.data.invoices").value(2))
+            .andExpect(jsonPath("$.data.items[0].amount").value(1899))
+            .andExpect(jsonPath("$.data.items[0].attemptCount").value(3))
+            .andExpect(content().string(not(containsString("private"))));
+        mvc.perform(get(url+"all").session(admin())).andExpect(jsonPath("$.data.total").value(4));
+        mvc.perform(get(url+"other").session(admin())).andExpect(jsonPath("$.data.total").value(0));
+        mvc.perform(get(url+"unknown").session(admin())).andExpect(status().isBadRequest());
+        mvc.perform(get(URL+"orders/"+first+"?failure="+chosen).session(admin()))
+            .andExpect(jsonPath("$.data.renewal").value(true))
+            .andExpect(jsonPath("$.data.order").doesNotExist())
+            .andExpect(jsonPath("$.data.local.length()").value(2))
+            .andExpect(jsonPath("$.data.local[0].selected").value(true))
+            .andExpect(jsonPath("$.data.local[1].selected").value(false))
+            .andExpect(jsonPath("$.data.local[0].attempt").value(3));
+        mvc.perform(get(URL+"records/ch_arbitrary?profile=base").session(admin())).andExpect(status().isBadRequest());
+    }
+
+    @Test void clickingAnOldConfirmationKeepsItInTheLimitedTimeline() throws Exception {
+        String first=order("stripe_test","USD","INITIAL",start,start.plusHours(1));
+        linkCheckout(first);
+        for (int i=0;i<24;i++) browser(first,"paymentFailed");
+        Long chosen=jdbc.queryForObject("SELECT MIN(id) FROM nova_payment_failure WHERE order_id=?",Long.class,first);
+        mvc.perform(get(URL+"orders/"+first+"?failure="+chosen).session(admin()))
+            .andExpect(jsonPath("$.data.local.length()").value(20))
+            .andExpect(jsonPath("$.data.moreLocal").value(true))
+            .andExpect(jsonPath("$.data.local[0].selected").value(true))
+            .andExpect(jsonPath("$.data.order.id").value(first))
+            .andExpect(jsonPath("$.data.order.status").value("PAID"))
+            .andExpect(jsonPath("$.data.order.paidAt").value("2024-02-29T08:00:00Z"))
+            .andExpect(content().string(not(containsString("private"))));
     }
     private void browser(String order, String code) {
         jdbc.update("INSERT INTO nova_payment_failure(dedupe_key,order_id,environment,source,stage,event_type,code," +

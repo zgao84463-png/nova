@@ -5,7 +5,8 @@ export function disputeReason(reason) {
 }
 
 export function stripeLink(kind,id,test=false) {
-  const valid = kind==='payments' ? /^pi_[a-zA-Z0-9]+$/ : kind==='disputes' ? /^(?:dp|du)_[a-zA-Z0-9]+$/ : null
+  const valid = kind==='payments' ? /^pi_[a-zA-Z0-9]+$/ : kind==='disputes' ? /^(?:dp|du)_[a-zA-Z0-9]+$/ :
+    kind==='invoices' ? /^in_[a-zA-Z0-9]+$/ : null
   if (!valid || !valid.test(id || '')) return ''
   return 'https://dashboard.stripe.com/' + (test ? 'test/' : '') + kind + '/' + id
 }
@@ -106,6 +107,8 @@ export const problem = code => ({
   permission: '缺少读取权限', authentication: '密钥验证失败', limited: '读取频率受限', timeout: '读取超时',
   unconfigured: '未配置当前环境的 Stripe 密钥', mismatch: '密钥与所选账户不匹配',
   order_mismatch: '支付记录和订单归属不一致，已停止显示该笔 Stripe 数据',
+  expired_record: '该记录的查看凭证已失效，请刷新账户后重新选择',
+  ambiguous_invoice: '存在多条账单关联，未自动选择',
   monitor_credential: '独立监控密钥配置不可用，请检查服务器加密配置。收款配置未变更。',
   monitor_identity: '暂时无法确认监控密钥与收款账户一致，请稍后刷新或检查账户读取权限。',
   busy: '读取任务繁忙，请稍后再试', interrupted: '读取中断'
