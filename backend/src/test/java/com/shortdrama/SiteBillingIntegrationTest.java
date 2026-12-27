@@ -95,4 +95,44 @@ class SiteBillingIntegrationTest {
         assertThrows(ResponseStatusException.class,()->sites.save(NOVA,id(GLOWS,"site-test"),plan(199)));
         assertEquals(999,row(GLOWS,"site-test").get("price_minor"));
     }
+
+    @Test void duplicateCreationAndStaleEditNeverOverwriteExistingTerms() throws Exception {
+        String key="new-plan-"+UUID.randomUUID().toString().substring(0,8);
+        String path="/api/admin/billing/products/"+key;
+        mvc.perform(put(path).session(admin()).with(csrf()).contentType("application/json").content(json.writeValueAsString(plan(520)))).andExpect(status().isOk());
+        mvc.perform(put(path).session(admin()).with(csrf()).contentType("application/json").content(json.writeValueAsString(plan(1000)))).andExpect(status().isConflict());
+        assertEquals(520,row(NOVA,key).get("price_minor"));
+        mvc.perform(put(path).param("site",GLOWS).session(admin()).with(csrf()).contentType("application/json").content(json.writeValueAsString(plan(750)))).andExpect(status().isOk());
+        assertEquals(750,row(GLOWS,key).get("price_minor"));
+        mvc.perform(put(path).param("edit","true").session(admin()).with(csrf()).contentType("application/json").content(json.writeValueAsString(plan(999)))).andExpect(status().isOk());
+        assertEquals(999,row(NOVA,key).get("price_minor"));
+        sites.delete(NOVA,key);
+        mvc.perform(put(path).param("edit","true").session(admin()).with(csrf()).contentType("application/json").content(json.writeValueAsString(plan(123)))).andExpect(status().isNotFound());
+        assertEquals(750,row(GLOWS,key).get("price_minor"));
+    }
+    @Test void delistDoesNotValidateOrOverwriteOtherFieldsAndOneTimeHasNoCycle() throws Exception {
+        String key="legacy-week";
+        sites.create(NOVA,key,plan(520));
+        jdbc.update("UPDATE nova_billing_product SET interval_count=0,title='Changed' WHERE id=?",key);
+        String path="/api/admin/billing/products/"+key+"/enabled";
+        mvc.perform(put(path).session(admin()).with(csrf()).contentType("application/json").content("{\"enabled\":false}")).andExpect(status().isOk());
+        assertFalse(jdbc.queryForObject("SELECT enabled FROM nova_billing_product WHERE id=?",Boolean.class,key));
+        assertEquals("Changed",row(NOVA,key).get("title"));
+        mvc.perform(put(path).session(admin()).with(csrf()).contentType("application/json").content("{\"enabled\":true}")).andExpect(status().isBadRequest());
+        BillingService.Product once=plan(789);once.checkoutType="ONE_TIME";once.intervalCount=0;once.billingInterval=null;once.enabled=false;
+        sites.edit(NOVA,key,once);
+        sites.setEnabled(NOVA,key,true);
+        assertEquals(0,row(NOVA,key).get("interval_count"));
+        assertEquals(789,row(NOVA,key).get("initial_price_minor"));
+        once.checkoutType="SUBSCRIPTION";
+        assertThrows(ResponseStatusException.class,()->sites.edit(NOVA,key,once));
+    }
+    @Test void pricingIsBoundToReadDrama() throws Exception {
+        int id=jdbc.queryForObject("SELECT MIN(id) FROM nova_drama",Integer.class);
+        String path="/api/admin/billing/pricing/"+id;
+        mvc.perform(get(path).session(admin())).andExpect(status().isOk()).andExpect(jsonPath("$.data.dramaId").value(id));
+        mvc.perform(put(path).session(admin()).with(csrf()).contentType("application/json").content("{\"dramaId\":"+(id+1)+",\"freeEpisodes\":1,\"coinPrice\":120}")).andExpect(status().isConflict());
+        mvc.perform(put(path).session(admin()).with(csrf()).contentType("application/json").content("{\"dramaId\":"+id+",\"freeEpisodes\":2,\"coinPrice\":650}")).andExpect(status().isOk());
+        assertEquals(650,billing.pricing(id).get("coinPrice"));
+    }
 }

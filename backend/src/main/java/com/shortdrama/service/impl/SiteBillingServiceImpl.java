@@ -42,5 +42,32 @@ public class SiteBillingServiceImpl implements SiteBillingService {
         String id=physical(site,key);billing.saveProduct(id,value);
         jdbc.update("UPDATE nova_billing_product SET site_key=?,site_product_key=? WHERE id=?",site,key,id);
     }
+    @Transactional public void create(String site,String key,BillingService.Product value) {
+        workspace(site);
+        String id=BillingSites.productId(site,key);
+        // 先由主键裁决并行创建。不能先查空行再 upsert。
+        billing.createProduct(id,value);
+        jdbc.update("UPDATE nova_billing_product SET site_key=?,site_product_key=? WHERE id=?",site,key,id);
+    }
+    private Map<String,Object> active(String site,String key) {
+        workspace(site);
+        List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM nova_billing_product WHERE id=? AND site_key=? AND site_product_key=? AND deleted=FALSE FOR UPDATE",
+            BillingSites.productId(site,key),site,key);
+        if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"本站套餐不存在或已删除，请刷新");
+        return rows.get(0);
+    }
+    @Transactional public void edit(String site,String key,BillingService.Product value) {
+        billing.saveProduct(active(site,key).get("id").toString(),value);
+    }
+    @Transactional public void setEnabled(String site,String key,boolean enabled) {
+        Map<String,Object> row=active(site,key);
+        if(enabled && !"ONE_TIME".equals(row.get("checkout_type"))) {
+            int count=((Number)row.get("interval_count")).intValue();
+            String unit=String.valueOf(row.get("billing_interval"));
+            if(!BillingService.Product.validCycle(unit,count))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"上架前请先编辑套餐，补齐有效的扣款周期");
+        }
+        jdbc.update("UPDATE nova_billing_product SET enabled=? WHERE id=?",enabled,row.get("id"));
+    }
     @Transactional public void delete(String site,String key) { billing.deleteProduct(physical(site,key)); }
 }

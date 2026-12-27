@@ -37,6 +37,8 @@ public interface BillingService {
 
     Map<String, Object> adminOrders(int page, String query, int size);
 
+    void createProduct(String id,Product value);
+
     void saveProduct(String id, Product value);
 
     void deleteProduct(String id);
@@ -46,6 +48,10 @@ public interface BillingService {
     List<Map<String, Object>> adminProducts();
 
     public static class Product {
+        public static boolean validCycle(String unit,int count) {
+            int max="day".equals(unit)?365:"week".equals(unit)?52:"month".equals(unit)?12:"year".equals(unit)?1:0;
+            return count>=1 && count<=max;
+        }
         public String priceDisplayMode;
         public String priceDisplayStyle;
         public Integer firstRenewalDays,secondRenewalDays;

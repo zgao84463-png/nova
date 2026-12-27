@@ -481,7 +481,7 @@ class BillingIntegrationTest {
         String user=subject(),order=create(user,id);Map<String,Object> snapshot=billing.order(user,order);
         for(String mode:Arrays.asList("DAILY","FULL","AUTO")){
             p.priceDisplayMode=mode;p.priceDisplayStyle="FULL".equals(mode)?"STANDARD":"COIN";
-            mvc.perform(put("/api/admin/billing/products/"+id).session(admin()).with(csrf()).contentType("application/json").content(json.writeValueAsString(p))).andExpect(status().isOk());
+            mvc.perform(put("/api/admin/billing/products/"+id).param("edit","true").session(admin()).with(csrf()).contentType("application/json").content(json.writeValueAsString(p))).andExpect(status().isOk());
             Map<String,Object> product=jdbc.queryForMap("SELECT * FROM nova_billing_product WHERE id=?",id);
             assertEquals(p.priceDisplayStyle,product.get("price_display_style"));assertEquals(mode,product.get("price_display_mode"));assertEquals(4999,product.get("price_minor"));assertEquals(4999,product.get("initial_price_minor"));
             assertEquals("month",product.get("billing_interval"));assertEquals(3,product.get("interval_count"));assertEquals(2160,product.get("duration_hours"));

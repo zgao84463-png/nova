@@ -377,7 +377,12 @@ public class BillingServiceImpl implements BillingService {
     /** Validate independent first/renewal amounts and optional introductory renewal phases. */
     @Override
     @Transactional
-    public void saveProduct(String id,Product value) {
+    public void saveProduct(String id,Product value) { writeProduct(id,value,false); }
+    @Override
+    @Transactional
+    public void createProduct(String id,Product value) { writeProduct(id,value,true); }
+
+    private void writeProduct(String id,Product value,boolean createOnly) {
         if(value!=null && value.priceDisplayStyle!=null && !Arrays.asList("STANDARD","COIN").contains(value.priceDisplayStyle))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"价格展示样式无效");
         if(value!=null && value.priceDisplayMode!=null && (!Arrays.asList("AUTO","FULL","DAILY").contains(value.priceDisplayMode)
@@ -392,7 +397,8 @@ public class BillingServiceImpl implements BillingService {
             || !Arrays.asList("","day","week","month","year").contains(value.displayPriceUnit)
             || value.displayPriceMinor==null && !"".equals(value.displayPriceUnit)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"展示金额无效；请填写金额并选择展示单位，或全部留空沿用原展示");
-        if(value==null||!Arrays.asList("DEFAULT","SUBSCRIPTION","ONE_TIME").contains(value.checkoutType)||!Arrays.asList("day","week","month","year").contains(value.billingInterval)||value.intervalCount<1||value.intervalCount>("day".equals(value.billingInterval)?365:"week".equals(value.billingInterval)?52:"month".equals(value.billingInterval)?12:1))
+        boolean once=value!=null && "ONE_TIME".equals(value.checkoutType);
+        if(value==null||!Arrays.asList("DEFAULT","SUBSCRIPTION","ONE_TIME").contains(value.checkoutType)||(!once && !Product.validCycle(value.billingInterval,value.intervalCount)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"计费周期无效；请自定义不超过一年的周期");
         if("TIME".equals(value.kind)&&value.durationHours<1)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请单独设置 VIP 权益时长，不能用扣款周期代替");
@@ -401,10 +407,16 @@ public class BillingServiceImpl implements BillingService {
         if(!id.matches("[a-z0-9-]{3,40}") || value.title==null || value.title.trim().isEmpty() || value.title.length()>80 || value.priceMinor<1 || value.priceMinor>1000000 || value.sortOrder<0 || value.sortOrder>10000 ||
             !("COINS".equals(value.kind) && value.coins>0 && value.coins<=1000000 && value.bonusCoins>=0 && value.bonusCoins<value.coins && value.durationHours==0 && !value.offerOnly || "TIME".equals(value.kind) && value.coins==0 && value.bonusCoins==0 && value.durationHours>0 && value.durationHours<=8760))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"套餐参数无效");
-        if(!jdbc.queryForList("SELECT id FROM nova_billing_product WHERE id=? AND deleted=TRUE FOR UPDATE",id).isEmpty())
+        if(!createOnly && !jdbc.queryForList("SELECT id FROM nova_billing_product WHERE id=? AND deleted=TRUE FOR UPDATE",id).isEmpty())
             throw new ResponseStatusException(HttpStatus.CONFLICT,"该套餐已删除，请使用新的套餐编号");
-        jdbc.update("INSERT INTO nova_billing_product(id,site_product_key,title,kind,price_minor,coins,bonus_coins,duration_hours,enabled,offer_only,sort_order,display_stage) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE title=VALUES(title),kind=VALUES(kind),price_minor=VALUES(price_minor),coins=VALUES(coins),bonus_coins=VALUES(bonus_coins),duration_hours=VALUES(duration_hours),enabled=VALUES(enabled),offer_only=VALUES(offer_only),sort_order=VALUES(sort_order),display_stage=VALUES(display_stage)",id,id,value.title.trim(),value.kind,value.priceMinor,value.coins,value.bonusCoins,value.durationHours,value.enabled,value.offerOnly,value.sortOrder,value.displayStage);
-        jdbc.update("UPDATE nova_billing_product SET checkout_type=?,billing_interval=?,interval_count=? WHERE id=?",value.checkoutType,value.billingInterval,value.intervalCount,id);
+        String insert="INSERT INTO nova_billing_product(id,site_product_key,title,kind,price_minor,coins,bonus_coins,duration_hours,enabled,offer_only,sort_order,display_stage) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)";
+        if(!createOnly)insert+=" ON DUPLICATE KEY UPDATE title=VALUES(title),kind=VALUES(kind),price_minor=VALUES(price_minor),coins=VALUES(coins),bonus_coins=VALUES(bonus_coins),duration_hours=VALUES(duration_hours),enabled=VALUES(enabled),offer_only=VALUES(offer_only),sort_order=VALUES(sort_order),display_stage=VALUES(display_stage)";
+        try {
+            jdbc.update(insert,id,id,value.title.trim(),value.kind,value.priceMinor,value.coins,value.bonusCoins,value.durationHours,value.enabled,value.offerOnly,value.sortOrder,value.displayStage);
+        } catch(org.springframework.dao.DuplicateKeyException conflict) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"本站已有此套餐编号或该编号已停用，请更换编号。原套餐未改动");
+        }
+        jdbc.update("UPDATE nova_billing_product SET checkout_type=?,billing_interval=?,interval_count=? WHERE id=?",value.checkoutType,once?"day":value.billingInterval,once?0:value.intervalCount,id);
         jdbc.update("UPDATE nova_billing_product SET display_price_minor=?,display_price_unit=? WHERE id=?",value.displayPriceMinor,value.displayPriceUnit,id);
         jdbc.update("UPDATE nova_billing_product SET initial_price_minor=? WHERE id=?",value.initialPriceMinor,id);
         jdbc.update("UPDATE nova_billing_product SET first_renewal_days=?,second_renewal_days=? WHERE id=?",value.firstRenewalDays,value.secondRenewalDays,id);
