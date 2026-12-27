@@ -47,10 +47,68 @@ class StripeMonitorIntegrationTest {
         MockHttpSession operator = new MockHttpSession();
         operator.setAttribute("NOVA_OPERATOR_ID",123L);
         for (String route:new String[]{"account","account?preview=true","site","orders/"+id(),"initial?from=2024-02-29&to=2024-02-29&currency=USD",
-            "records?from=2024-02-29&to=2024-02-29&currency=USD&stage=all","records/"+id()+"?profile=base"}) {
+            "records?from=2024-02-29&to=2024-02-29&currency=USD&stage=all",
+            "records?from=2024-02-29&to=2024-02-29&currency=USD&stage=renewal&view=repeated","records/"+id()+"?profile=base"}) {
             mvc.perform(get(URL+route)).andExpect(status().isForbidden());
             mvc.perform(get(URL+route).session(operator)).andExpect(status().isForbidden());
         }
+    }
+
+    private long renewalEvent(String order,String invoice,LocalDateTime at,String currency,String code) {
+        String key=id();
+        jdbc.update("INSERT INTO nova_payment_failure(dedupe_key,order_id,environment,source,stage,event_type,code,decline_code,"+
+            "message,reason,advice,invoice_id,currency,happened_at,created_at) VALUES (?,?,'test','STRIPE','RENEWAL',"+
+            "'invoice.payment_failed','card_declined',?,'privateMessage','privateReason','privateAdvice',?,?,?,?)",
+            key,order,code,invoice,currency,at,at);
+        return jdbc.queryForObject("SELECT id FROM nova_payment_failure WHERE dedupe_key=?",Long.class,key);
+    }
+
+    @Test void invoiceViewUsesNewestScopedEventAndNeverMergesUnknownOrCaseDistinctInvoices() throws Exception {
+        String order=order("stripe_test","USD","INITIAL",start,start);
+        renewalEvent(order,"in_Cycle",start.plusHours(2),"USD","card_declined");
+        long latest=renewalEvent(order,"in_Cycle",start.plusHours(2),"USD","insufficient_funds");
+        renewalEvent(order,"in_Cycle",start,"USD","generic_decline"); // arrived late
+        renewalEvent(order,"in_cycle",start.plusHours(1),"USD","generic_decline");
+        renewalEvent(order,"in_Cycle",start.plusHours(2),"JPY","another_currency");
+        renewalEvent(order,"in_Cycle",start.plusDays(1),"USD","outside");
+        renewalEvent(order,"",start,"USD","missing");
+        renewalEvent(order,"",start,"USD","missing");
+        renewalEvent(order,"bad-ref",start,"USD","invalid");
+        String url=URL+"records?from=2024-02-29&to=2024-02-29&currency=USD&stage=renewal";
+        mvc.perform(get(url).session(admin())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(7)).andExpect(jsonPath("$.data.invoices").value(2));
+        mvc.perform(get(url+"&view=invoices").session(admin())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(2)).andExpect(jsonPath("$.data.events").value(4))
+            .andExpect(jsonPath("$.data.items[0].eventCount").value(3))
+            .andExpect(jsonPath("$.data.items[0].failureId").value(latest))
+            .andExpect(jsonPath("$.data.items[0].firstAt").value(AdminTime.isoUtc(start)))
+            .andExpect(jsonPath("$.data.items[0].atTime").value(AdminTime.isoUtc(start.plusHours(2))))
+            .andExpect(jsonPath("$.data.items[1].eventCount").value(1))
+            .andExpect(content().string(not(containsString("private"))))
+            .andExpect(content().string(not(containsString("in_Cycle"))));
+        mvc.perform(get(url+"&view=repeated").session(admin())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(1)).andExpect(jsonPath("$.data.events").value(3))
+            .andExpect(jsonPath("$.data.items.length()").value(1)).andExpect(jsonPath("$.data.items[0].failureId").value(latest));
+        mvc.perform(get(URL+"orders/"+order+"?failure="+latest).session(admin()))
+            .andExpect(jsonPath("$.data.local.length()").value(4)); // same invoice and currency, across the full timeline
+        mvc.perform(get(url+"&view=invalid").session(admin())).andExpect(status().isBadRequest());
+        mvc.perform(get(url.replace("stage=renewal","stage=initial")+"&view=invoices").session(admin()))
+            .andExpect(status().isBadRequest());
+    }
+
+    @Test void invoicePagesAreStableAndDoNotSplitATiedInvoice() throws Exception {
+        String oid=order("stripe_test","USD","INITIAL",start,start);
+        for(int i=10;i<22;i++) renewalEvent(oid,"in_"+i,start,"USD","card_declined");
+        long last=renewalEvent(oid,"in_21",start,"USD","generic_decline");
+        String url=URL+"records?from=2024-02-29&to=2024-02-29&currency=USD&stage=renewal&size=10";
+        mvc.perform(get(url+"&view=invoices&page=100").session(admin())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.page").value(2)).andExpect(jsonPath("$.data.total").value(12))
+            .andExpect(jsonPath("$.data.items.length()").value(2)).andExpect(jsonPath("$.data.items[1].failureId").value(last));
+        mvc.perform(get(url+"&view=repeated&page=2").session(admin())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.page").value(1)).andExpect(jsonPath("$.data.items[0].eventCount").value(2));
+        mvc.perform(get(url.replace("currency=USD","currency=EUR")+"&view=invoices").session(admin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0))
+            .andExpect(jsonPath("$.data.events").value(0)).andExpect(jsonPath("$.data.items").isEmpty());
     }
 
     @Test void renewalDetailsNeverShowOriginalPaidOrderAsSettlementForAnUnpaidCycle() throws Exception {

@@ -265,10 +265,12 @@ public class StripeMonitorReader {
         calls.put("access", () -> access(verified == null ? client.v1().accounts().retrieveCurrent() : verified, accountId));
         calls.put("balance", () -> balance(client.v1().balance().retrieve()));
         // Inclusive, non-overlapping seconds. Each list retains Stripe's newest-first cursor order.
-        long end = now.getEpochSecond();
-        calls.put("charges0", () -> chargeWindow(client, end - 28799, end));
-        calls.put("charges1", () -> chargeWindow(client, end - 57599, end - 28800));
-        calls.put("charges2", () -> chargeWindow(client, since, end - 57600));
+        // Four six-hour windows leave two of the existing six workers for the preview.
+        for (int i = 0; i < 4; i++) {
+            long end = now.getEpochSecond() - i * 21600L;
+            long start = i == 3 ? since : end - 21599L;
+            calls.put("charges" + i, () -> chargeWindow(client, start, end));
+        }
         calls.put("refunds", () -> recent(client.v1().refunds().list(RefundListParams.builder().setLimit(100L)
             .setCreated(RefundListParams.Created.builder().setGte(since).setLte(now.getEpochSecond()).build()).build()), 500,
             r -> fields("status", r.getStatus(), "amount", r.getAmount(), "currency", r.getCurrency(), "created", r.getCreated())));
@@ -381,7 +383,8 @@ public class StripeMonitorReader {
                 rows.add(row);
             }
         }
-        return fields("rows", rows, "more", more, "attempts", attempts.totals(), "reasons", attempts.reasons);
+        Map<String,Object> totals = attempts.totals();
+        return fields("rows", rows, "more", more, "attempts", totals, "reasons", attempts.reasons);
     }
 
     private static final class Attempt {
@@ -407,7 +410,7 @@ public class StripeMonitorReader {
 
     // Attempt grouping only uses PaymentIntent IDs in memory, not in the response.
     static final class AttemptSummary {
-        private final Map<String,Long> firstFailure = new HashMap<>();
+        private final Map<String,List<Map<String,Object>>> failures = new HashMap<>();
         private final Map<String,Long> lastSuccess = new HashMap<>();
         private final Map<String,String> reasons = new LinkedHashMap<>();
         private int linkedFailures, unlinkedFailures;
@@ -421,28 +424,43 @@ public class StripeMonitorReader {
             boolean linked = id != null && id.matches("pi_[a-zA-Z0-9]+");
             long created = attempt.created;
             String failure = attempt.failure;
+            Map<String,Object> row = fields("status", attempt.status, "captured", attempt.captured,
+                "currency", attempt.currency, "created", created, "failure", failure);
             if ("failed".equals(attempt.status)) {
                 if (linked) {
                     linkedFailures++;
-                    firstFailure.merge(id, created, Math::min);
+                    failures.computeIfAbsent(id, ignored -> new ArrayList<>()).add(row);
                 } else {
                     unlinkedFailures++;
+                    row.put("failureIndex", 0);
                 }
                 reasons.putIfAbsent(failure, Objects.toString(PaymentFailureCodes.name(failure), PaymentFailureCodes.UNKNOWN));
             } else if (linked && "succeeded".equals(attempt.status)) {
                 lastSuccess.merge(id, created, Math::max);
             }
-            return fields("status", attempt.status, "captured", attempt.captured,
-                "currency", attempt.currency, "created", created, "failure", failure);
+            return row;
         }
 
         Map<String,Object> totals() {
             int recovered = 0;
-            for (Map.Entry<String,Long> entry : firstFailure.entrySet()) {
+            for (Map.Entry<String,List<Map<String,Object>>> entry : failures.entrySet()) {
                 Long success = lastSuccess.get(entry.getKey());
-                if (success != null && success >= entry.getValue()) recovered++;
+                List<Map<String,Object>> group = entry.getValue();
+                // Keep the processor's newest-first order when times tie. Only expose
+                // the position in this window, never the grouping key or customer.
+                group.sort(Comparator.comparingLong(row -> -(Long)row.get("created")));
+                for (int i = 0; i < group.size(); i++) {
+                    Map<String,Object> row = group.get(i);
+                    int index = group.size() - i;
+                    row.put("failureIndex", index);
+                    row.put("failureCount", group.size());
+                    if (success != null && success >= (Long)row.get("created")) {
+                        row.put("recoveredAt", success);
+                        if (index == 1) recovered++;
+                    }
+                }
             }
-            return fields("failedIntents", firstFailure.size(), "repeatFailures", linkedFailures - firstFailure.size(),
+            return fields("failedIntents", failures.size(), "repeatFailures", linkedFailures - failures.size(),
                 "unlinkedFailures", unlinkedFailures, "recovered", recovered);
         }
     }

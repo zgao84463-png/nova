@@ -1,4 +1,5 @@
 import { label as disputeLabel, isOpen } from './dispute-review.js'
+import { adminDate } from './admin-time.js'
 
 export function disputeReason(reason) {
   return ({ fraudulent:'涉嫌欺诈', duplicate:'重复扣款', subscription_canceled:'取消订阅后仍收费' })[reason] || disputeLabel(reason,true)
@@ -81,6 +82,60 @@ export function accountFailures(charges) {
     groups.set(code, item)
   }
   return ranked([...groups.values()])
+}
+
+// Stripe's inclusive time limits are in seconds. The chart and its drilldown
+// use the same boundaries, including the last second of the snapshot.
+export function chargeHours(snapshot) {
+  const end = Math.floor(Date.parse(snapshot?.generatedAt)/1000)
+  if (!Number.isFinite(end)) return []
+  const first = end-86400
+  const hours = Array.from({length:24},(_,index)=>{
+    const from=first+index*3600, date=adminDate(from*1000)
+    return {from, until:index===23 ? end : from+3599, day:date.slice(0,10), label:date.slice(11,16),
+      paid:0, failed:0, count:0, observed:!snapshot.charges.more}
+  })
+  let oldest=24
+  for (const row of snapshot.charges.rows) {
+    if (!Number.isFinite(row.created) || row.created<first || row.created>end) continue
+    const index=Math.min(23,Math.floor((row.created-first)/3600))
+    const hour=hours[index]
+    oldest=Math.min(oldest,index)
+    hour.count++
+    if (row.status==='succeeded') hour.paid++
+    if (row.status==='failed') hour.failed++
+  }
+  for (let i=oldest; i<24; i++) hours[i].observed=true
+  return hours
+}
+export const chargesInHour=(rows,hour)=>hour ? rows.filter(row=>row.created>=hour.from && row.created<=hour.until) : rows
+
+export const declineSources = {issuer_declined:'发卡行拒绝',blocked:'Stripe 拦截',other:'其他结果'}
+export const attemptFilters = {
+  failedIntents:'首次失败（按意图）', recovered:'失败后成功',
+  repeatFailures:'重复失败', unlinkedFailures:'无法关联支付意图'
+}
+export const declineSource = row => ['issuer_declined','blocked'].includes(row.type) ? row.type : 'other'
+export function failureSources(rows) {
+  const totals = { issuer_declined:0, blocked:0, other:0 }
+  for (const r of rows || []) if (r.status==='failed') totals[declineSource(r)]++
+  return Object.entries(totals).filter(([,n]) => n>0)
+}
+
+// The server numbers failures in the current snapshot only. No PaymentIntent ID
+// needs to be sent to the browser to drill from a counter to its exact members.
+export function filterCharges(rows, {stage, source, reason, metric}) {
+  return rows.filter(r => {
+    if (stage!=='failed') return stage==='all' || r.status===stage
+    if (r.status!=='failed' || (reason && reason!==r.failure) || (source && source!==declineSource(r))) return false
+    switch(metric) {
+      case 'failedIntents': return r.failureIndex===1
+      case 'repeatFailures': return r.failureIndex>1
+      case 'unlinkedFailures': return r.failureIndex===0
+      case 'recovered': return r.failureIndex===1 && r.recoveredAt!=null
+      default: return true
+    }
+  })
 }
 
 export function siteFailures(rows, stage = 'all', confirmations = []) {

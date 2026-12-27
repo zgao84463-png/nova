@@ -1,15 +1,20 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { CircleAlert, ChevronDown } from '@lucide/vue'
-import { accountFailures, siteFailures, failureLabel, rate, problem } from './stripe-monitor.js'
+import { CircleAlert, ChevronDown, ChevronRight } from '@lucide/vue'
+import { accountFailures, siteFailures, failureLabel, rate, problem, declineSources, failureSources } from './stripe-monitor.js'
 import { adminDate } from './admin-time.js'
 import StripeInitialOrders from './StripeInitialOrders.vue'
-import StripeChargeList from './StripeChargeList.vue'
 
-const props = defineProps({ api:Function, profile:String, test:Boolean, range:Object, charges: Object, events: Array, confirmations: { type: Array, default: () => [] } })
+const props = defineProps({ api:Function, range:Object, charges: Object, events: Array, confirmations: { type: Array, default: () => [] } })
+const emit=defineEmits(['charges','inspecting'])
 const drill=ref(false)
+function inspectEvents(open) {
+  drill.value=open
+  emit('inspecting',open)
+}
 const stage = ref('all'), expanded = ref(false), stripeOnly = ref(false)
 const account = computed(() => !!props.charges)
+const sources = computed(() => failureSources(props.charges?.rows))
 const tabs = computed(() => account.value
   ? [['all','按原因'],['recent','最近失败']]
   : [['all','全部'],['initial','初始支付'],['renewal','续费'],['other','其他']])
@@ -40,22 +45,38 @@ const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统
         <span>Stripe 回调 {{ ranking.stripe }} 次<template v-if="!stripeOnly"> · 浏览器确认 {{ ranking.browser }} 次</template></span>
         <label><input v-model="stripeOnly" type="checkbox" @change="expanded=false"/>仅看回调</label>
       </div>
-      <p>{{ hint }}</p>
-      <button v-if="account ? charges?.rows?.length : ranking.total" type="button" class="failure-more drill-link"
-        aria-haspopup="dialog" @click="drill=true">{{ account ? '查看全部扣款明细' : '逐单查看'+({all:'全部失败',initial:'初始支付',renewal:'续费',other:'其他事件'})[stage]+'详情' }}</button>
-      <StripeChargeList v-if="drill && account" :api="api" :charges="charges" :profile="profile" :test="test" @close="drill=false"/>
-      <StripeInitialOrders v-else-if="drill" :api="api" :range="range" :stripe-only="stripeOnly" :stage="stage" @close="drill=false"/>
+      <div class="failure-hint">
+        <p>{{ hint }}</p>
+        <button v-if="account && charges.rows?.length" type="button" class="failure-more drill-link" aria-haspopup="dialog"
+          @click="emit('charges',{stage:'all'})">查看全部扣款明细<ChevronRight :size="14"/></button>
+      </div>
+      <div v-if="account && sources.length" class="failure-sources" aria-label="按失败来源查看">
+        <button v-for="[key,count] of sources" :key="key" :class="key" type="button" aria-haspopup="dialog"
+          @click="emit('charges',{source:key})">
+          <span>{{ declineSources[key] }}</span><strong>{{ count }} 次</strong><ChevronRight :size="14"/>
+        </button>
+      </div>
+      <button v-if="!account && ranking.total" type="button" class="failure-more drill-link"
+        aria-haspopup="dialog" @click="inspectEvents(true)">逐单查看{{ ({all:'全部失败',initial:'初始支付',renewal:'续费',other:'其他事件'})[stage] }}详情</button>
+      <StripeInitialOrders v-if="drill" :api="api" :range="range" :stripe-only="stripeOnly && showSources" :stage="stage" @close="inspectEvents(false)"/>
       <p v-if="!ranking.total" class="sm-empty">{{ stripeOnly && showSources ? '当前范围没有对应的 Stripe 失败回调' : '当前范围没有符合条件的失败记录' }}</p>
       <template v-else-if="stage==='recent'">
-        <div v-for="(row,i) in recent" :key="i" class="recent-row">
+        <button v-for="(row,i) in recent" :key="row.detailRef || i" type="button" class="recent-row" aria-haspopup="dialog"
+          @click="emit('charges',{reason:row.failure,focus:row.detailRef})">
           <span>{{ failureLabel(row.failure, charges.reasons?.[row.failure]) }}<small>{{ row.failure || 'unknown' }}</small></span>
-          <time>{{ date(row.created*1000) }}</time>
-        </div>
+          <time>{{ date(row.created*1000) }} <ChevronRight :size="13"/></time>
+        </button>
         <p>显示最近 {{ recent.length }} 笔 · UTC−7</p>
       </template>
       <template v-else>
         <div v-for="item in visible" :key="(item.browser?'browser:':'stripe:')+item.code" class="failure-item">
-          <div class="reason-head"><strong>{{ item.label || '其他原因' }}</strong><span>{{ item.count }} 次 · {{ rate(item.count, ranking.total) }}</span></div>
+          <div class="reason-head">
+            <button v-if="account" type="button" class="reason-link" aria-haspopup="dialog"
+              :aria-label="'查看'+(item.label||item.code)+'的 '+item.count+' 次失败'" @click="emit('charges',{reason:item.code})">
+              {{ item.label || '其他原因' }}<ChevronRight :size="14"/>
+            </button>
+            <strong v-else>{{ item.label || '其他原因' }}</strong><span>{{ item.count }} 次 · {{ rate(item.count, ranking.total) }}</span>
+          </div>
           <div class="failure-track"><span :style="{width:(100*item.count/ranking.total)+'%'}"></span></div>
           <div class="reason-head"><small><em v-if="item.browser">浏览器上报</em>{{ item.code || '未提供失败码' }}</small><small>最近 {{ date(item.last) }}</small></div>
           <small v-if="item.counts && stage==='all'">初始支付 {{ item.counts.initial }} · 续费 {{ item.counts.renewal }} · 其他 {{ item.counts.other }}</small>
@@ -74,6 +95,21 @@ const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统
 
 <style scoped>
 .failure-panel{min-width:0}
+.failure-hint{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 8px;margin:10px 0}
+.failure-hint p,.failure-hint .drill-link{margin:0}
+.failure-sources{display:flex;gap:7px;flex-wrap:wrap}
+.failure-sources button{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 2px;flex:1 1 84px;min-width:0;border:1px solid var(--ui-line);background:var(--ui-wash);border-radius:9px;padding:7px 8px;text-align:left;cursor:pointer;color:var(--ui-ink);font-size:12px}
+.failure-sources button span{grid-column:1/-1}
+.failure-sources strong{font-size:16px;font-weight:650;grid-column:1;color:var(--ui-accent)}
+.failure-sources .blocked strong{color:var(--ui-warning)}
+.failure-sources .issuer_declined strong{color:var(--ui-danger)}
+.failure-sources svg{grid-column:2;grid-row:2;color:var(--ui-muted)}
+.failure-sources button:hover,.failure-sources button:focus-visible{border-color:var(--ui-accent)}
+.reason-link,button.recent-row{background:transparent;border:0;cursor:pointer;text-align:left;color:var(--ui-ink);padding:0;font:inherit;font-size:13px}
+.reason-link{font-weight:650}
+.reason-link svg,button.recent-row svg{vertical-align:middle;color:var(--ui-accent)}
+button.recent-row{width:100%;padding:8px 0;border-bottom:1px solid var(--ui-line)}
+.reason-link:hover,button.recent-row:hover{color:var(--ui-accent)}
 .failure-origin,.failure-origin label{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
 .failure-origin{font-size:13px;justify-content:space-between;margin-top:12px}
 .failure-origin input{width:15px;height:15px;margin:0;accent-color:var(--ui-accent)}

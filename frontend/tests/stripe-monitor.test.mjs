@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accountFailures, accountReport, amounts, dailyReport, disputeReason, money, problem, rate, siteFailures, stripeLink } from '../src/stripe-monitor.js'
+import { accountFailures, accountReport, failureSources, filterCharges, chargeHours, chargesInHour, amounts, dailyReport, disputeReason, money, problem, rate, siteFailures, stripeLink } from '../src/stripe-monitor.js'
 import { adminReadTimeout } from '../src/admin-read.js'
 import { canRetryRead, evidenceStatus, orderTimeline } from '../src/stripe-details.js'
 
@@ -166,4 +166,69 @@ test('only monitor reads inherit the timeout',()=>{
   assert.equal(adminReadTimeout('/api/admin/stripe-monitor/site','GET'),20000)
   assert.equal(adminReadTimeout('/api/admin/stripe-monitor/site','POST'),0)
   assert.equal(adminReadTimeout('/api/admin/billing/stripe/accounts','GET'),0)
+})
+
+test('failure sources reconcile with the failure total and never guess an issuer for missing outcomes',()=>{
+  const rows=[
+    {status:'failed',type:'issuer_declined',failure:'card_declined'},
+    {status:'failed',type:'blocked',failure:'rule'},
+    {status:'failed',type:'blocked',failure:'previously_declined_do_not_retry'},
+    {status:'failed',type:'invalid'}, {status:'failed'},
+    {status:'succeeded',type:'authorized'}, {status:'pending'}
+  ]
+  const groups=failureSources(rows)
+  assert.deepEqual(groups,[['issuer_declined',1],['blocked',2],['other',2]])
+  assert.equal(groups.reduce((n,[,v])=>n+v,0),accountFailures({rows}).total)
+  for (const [source,n] of groups) assert.equal(filterCharges(rows,{stage:'failed',source}).length,n)
+  assert.deepEqual(filterCharges(rows,{stage:'failed',source:'blocked',reason:'rule'}),[rows[1]])
+  assert.deepEqual(filterCharges(rows,{stage:'failed',source:'issuer_declined',reason:'rule'}),[])
+  assert.deepEqual(filterCharges(rows,{stage:'pending',source:'blocked'}),[rows[6]])
+  assert.equal(filterCharges(rows,{stage:'all',metric:'failedIntents'}).length,7)
+  assert.deepEqual(failureSources(),[])
+})
+
+test('attempt counts open their exact rows even with repeats, unlinked failures and a later success',()=>{
+  const rows=[
+    {status:'failed',failureIndex:3,failureCount:3,type:'blocked',failure:'rule'},
+    {status:'succeeded'},
+    {status:'failed',failureIndex:2,failureCount:3,type:'issuer_declined',failure:'generic_decline',recoveredAt:21},
+    {status:'failed',failureIndex:1,failureCount:3,type:'issuer_declined',failure:'generic_decline',recoveredAt:21},
+    {status:'failed',failureIndex:1,failureCount:1,type:'blocked',failure:'rule'},
+    {status:'failed',failureIndex:0}
+  ]
+  const pick=(metric,more={})=>filterCharges(rows,{stage:'failed',metric,...more})
+  assert.deepEqual(pick('recovered'),[rows[3]])
+  assert.deepEqual(pick('failedIntents'),[rows[3],rows[4]])
+  assert.deepEqual(pick('repeatFailures'),[rows[0],rows[2]])
+  assert.deepEqual(pick('unlinkedFailures'),[rows[5]])
+  assert.deepEqual(pick('repeatFailures',{reason:'rule',source:'blocked'}),[rows[0]])
+  assert.equal(pick('repeatFailures').length+pick('failedIntents').length+pick('unlinkedFailures').length,5)
+  assert.equal(pick('').length,5)
+})
+
+test('UTC-7 hourly drilldowns partition the snapshot without losing the exact boundary seconds',()=>{
+  const end=Date.parse('2026-12-27T07:05:10Z')/1000, first=end-86400
+  const rows=[
+    {created:first,status:'failed'}, {created:first+3599,status:'succeeded'},
+    {created:first+3600,status:'pending'}, {created:end-1,status:'failed'}, {created:end,status:'succeeded'}
+  ]
+  const hours=chargeHours({generatedAt:'2026-12-27T07:05:10.982Z',charges:{rows}})
+  assert.equal(hours.length,24)
+  assert.deepEqual([hours[0].day,hours[0].label],['2026-12-26','00:05'])
+  assert.equal(hours[0].count,2)
+  assert.equal(hours[1].count,1)
+  assert.equal(hours[23].count,2)
+  assert.deepEqual(hours.flatMap(h=>chargesInHour(rows,h)),rows)
+  assert.equal(hours.reduce((v,h)=>v+h.failed,0),2)
+  assert.equal(hours.reduce((v,h)=>v+h.paid,0),2)
+  assert.equal(chargesInHour(rows,null),rows)
+  assert.deepEqual(chargeHours({generatedAt:'invalid'}),[])
+})
+test('truncated windows distinguish uncovered hours from hours with zero attempts',()=>{
+  const generatedAt='2026-12-27T07:05:10.982Z'
+  const hours=chargeHours({generatedAt,charges:{more:true,rows:[{created:Math.floor(Date.parse(generatedAt)/1000)-7200,status:'failed'}]}})
+  assert.equal(hours[21].observed,false)
+  assert.equal(hours[22].observed,true)
+  assert.equal(hours[23].count,0)
+  assert.equal(hours[23].observed,true)
 })

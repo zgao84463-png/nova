@@ -2,30 +2,21 @@
 import { computed, ref } from 'vue'
 import { Bar } from 'vue-chartjs'
 import { Chart, CategoryScale, LinearScale, BarElement, Tooltip } from 'chart.js'
-import { money, rate } from './stripe-monitor.js'
-import { adminDay } from './admin-time.js'
+import { chargeHours, money, rate } from './stripe-monitor.js'
 
 Chart.register(CategoryScale, LinearScale, BarElement, Tooltip)
 const props = defineProps({ rows: Array, night: Boolean, currency: String, snapshot: Object })
 const metric = ref('volume')
-const byHour = computed(() => {
-  const now = Date.parse(props.snapshot.generatedAt)
-  const first = now - 86400000
-  const rows = Array.from({ length: 24 }, (_, i) => {
-    const instant = new Date(first + i * 3600000)
-    return { label: new Date(+instant - 7 * 3600000).toISOString().slice(11,16),
-      day: adminDay(instant), paid: 0, failed: 0, observed: !props.snapshot.charges.more }
-  })
-  let oldest = 24
-  for (const item of props.snapshot.charges.rows) {
-    const i = Math.max(0, Math.min(23, Math.floor((item.created * 1000 - first) / 3600000)))
-    oldest = Math.min(oldest, i)
-    if (item.status === 'succeeded') rows[i].paid++
-    if (item.status === 'failed') rows[i].failed++
-  }
-  for (let i = oldest; i < 24; i++) rows[i].observed = true
-  return rows
-})
+const emit = defineEmits(['hour'])
+const byHour = computed(() => chargeHours(props.snapshot))
+function chooseHour(index) {
+  const hour=byHour.value[index]
+  if (hour?.count) emit('hour',hour)
+}
+function selectHour(event) {
+  if (event.target.value!=='') chooseHour(Number(event.target.value))
+  event.target.value=''
+}
 const isVolume = computed(() => metric.value === 'volume')
 const chart = computed(() => {
   const account = !!props.snapshot
@@ -47,6 +38,12 @@ const options = computed(() => {
   const volume = !props.snapshot && isVolume.value
   return {
     responsive: true, maintainAspectRatio: false, animation: false, interaction: { intersect: false, mode: 'index' },
+    onClick: (event,points) => {
+      if (props.snapshot && points.length) chooseHour(points[0].index)
+    },
+    onHover: (event,points,chart) => {
+      if (props.snapshot) chart.canvas.style.cursor=byHour.value[points[0]?.index]?.count ? 'pointer' : 'default'
+    },
     scales: {
       x: { stacked: true, grid: { display: false }, ticks: { color, maxTicksLimit: 7, maxRotation: 0 } },
       y: { stacked: true, beginAtZero: true, suggestedMax: 1, border: { display: false },
@@ -74,14 +71,20 @@ const options = computed(() => {
 <template>
   <div class="trend-head">
     <h3>{{ snapshot ? '近 24 小时扣款' : '本站交易趋势' }}</h3>
-    <div v-if="!snapshot" class="switcher">
+    <select v-if="snapshot" class="hour-picker" aria-label="按小时查看扣款明细" @change="selectHour">
+      <option value="">按小时查看明细</option>
+      <option v-for="(hour,i) in byHour" :key="hour.from" :value="i" :disabled="!hour.count">
+        {{ hour.day.slice(5) }} {{ hour.label }} 起 · {{ hour.observed ? '成功 '+hour.paid+' / 失败 '+hour.failed : '未覆盖' }}
+      </option>
+    </select>
+    <div v-else class="switcher">
       <button type="button" :aria-pressed="isVolume" @click="metric='volume'">收款额</button>
       <button type="button" :aria-pressed="!isVolume" @click="metric='submissions'">主动支付单</button>
     </div>
   </div>
   <div class="legends">
     <span v-for="ds in chart.datasets" :key="ds.label"><i :style="{background:ds.backgroundColor}"></i>{{ ds.label }}</span>
-    <span>{{ snapshot ? '每小时 · UTC−7' : isVolume ? currency + ' · 付款日' : '创建日' }}</span>
+    <span>{{ snapshot ? '点选柱形查看 · UTC−7' : isVolume ? currency + ' · 付款日' : '创建日' }}</span>
   </div>
   <div class="trend-bars">
     <Bar :data="chart" :options="options" :aria-label="snapshot ? '按小时统计扣款成功和失败笔数' : '按日统计本站交易'" />
@@ -91,6 +94,9 @@ const options = computed(() => {
 <style scoped>
 .trend-head,.legends,.legends span,.switcher{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .trend-head{justify-content:space-between}
+.hour-picker{min-width:0;width:138px;max-width:100%;cursor:pointer;color:var(--ui-accent);background:var(--ui-wash);border:1px solid var(--ui-line);border-radius:7px;font-size:13px;padding:6px}
+.hour-picker option{color:var(--ui-ink);background:var(--ui-paper)}
+.hour-picker option:disabled{color:var(--ui-muted)}
 h3{margin:0;font-size:16px;color:var(--ui-ink)}
 .legends{margin:16px 0;font-size:13px;color:var(--ui-muted);gap:14px}
 .legends i{width:10px;height:10px;border-radius:3px}

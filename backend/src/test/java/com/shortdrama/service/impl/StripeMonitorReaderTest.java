@@ -26,7 +26,7 @@ class StripeMonitorReaderTest {
     private final Credentials monitor = new Credentials("a","acct_monitor","rk_live_"+UUID.randomUUID().toString().replace("-",""),"","");
     private volatile String otherAccountFor="";
     private final ExecutorService handlers = Executors.newFixedThreadPool(8);
-    private final CountDownLatch chargeReady = new CountDownLatch(3), releaseCharges = new CountDownLatch(1);
+    private final CountDownLatch chargeReady = new CountDownLatch(4), releaseCharges = new CountDownLatch(1);
     private boolean holdCharges, failOlder, clean;
     private volatile boolean wrongInvoiceCustomer;
     private volatile String failingPath="";
@@ -169,7 +169,7 @@ class StripeMonitorReaderTest {
         Map<String,Object> result=reader.read(original,"live");
         assertEquals(true,result.get("dedicated"));
         assertEquals(Collections.singletonList("/v1/account"),new ArrayList<>(originalPaths));
-        assertEquals(11,requests.size());
+        assertEquals(12,requests.size());
         assertTrue(requests.stream().allMatch(path -> path.startsWith("GET /v1/")));
         String response=json.writeValueAsString(result);
         assertFalse(response.contains(original.secret) || response.contains(monitor.secret) || response.contains("acct_"));
@@ -178,7 +178,7 @@ class StripeMonitorReaderTest {
         when(keys.load(original,"live")).thenReturn(rotated);
         assertNotSame(result,reader.read(original,"live"));
         assertEquals(2,originalPaths.size());
-        assertEquals(22,requests.size());
+        assertEquals(24,requests.size());
     }
     @Test void wrongDedicatedOrLegacyIdentityStopsBeforeReadingAnyFinancialData() {
         when(keys.load(original,"live")).thenReturn(monitor);
@@ -202,7 +202,7 @@ class StripeMonitorReaderTest {
     @Test void sdkOnlyReadsAndWhitelistsFieldsEvenOnPartialDenials() throws Exception {
         Map<String,Object> result=reader.read(demo,"test");
         String payload=json.writeValueAsString(result);
-        assertEquals(10, requests.size(),requests.toString());
+        assertEquals(11, requests.size(),requests.toString());
         assertTrue(requests.stream().anyMatch(s -> s.contains("starting_after=ch_private") && s.contains("created[gte]")));
         assertTrue(payload.contains("card_declined"));
         assertTrue(payload.contains("\"recovered\":1"));
@@ -227,12 +227,12 @@ class StripeMonitorReaderTest {
         Map<String,Object> first=reader.read(demo,"test");
         assertSame(first,reader.read(demo,"test"));
         assertEquals("unconfigured",reader.read(demo,"live").get("error"));
-        assertEquals(10, requests.size());
+        assertEquals(11, requests.size());
         reader.read(new Credentials(demo.profile,demo.account,demoKey+"new","",""),"test");
-        assertEquals(20,requests.size());
+        assertEquals(22,requests.size());
         assertEquals(Collections.singletonMap("error","mismatch"),
             reader.read(new Credentials("other","acct_wrong",demoKey,"",""),"test"));
-        assertTrue(requests.size()>=21);
+        assertTrue(requests.size()>=23);
     }
 
     @Test void previewIsReadyBeforePagingAndConcurrentTabsShareOneLoad() throws Exception {
@@ -252,7 +252,7 @@ class StripeMonitorReaderTest {
         assertTrue(done.containsKey("charges"));
         assertFalse(done.containsKey("partial"));
         assertSame(done,reader.read(original,"live",true));
-        assertEquals(11,requests.size());
+        assertEquals(12,requests.size());
         List<long[]> windows=new ArrayList<>();
         for (String url : requests) if (url.startsWith("GET /v1/charges?") && !url.contains("starting_after=")) {
             Matcher a=Pattern.compile("created\\[gte\\]=(\\d+)").matcher(url), b=Pattern.compile("created\\[lte\\]=(\\d+)").matcher(url);
@@ -260,9 +260,10 @@ class StripeMonitorReaderTest {
             windows.add(new long[]{Long.parseLong(a.group(1)),Long.parseLong(b.group(1))});
         }
         windows.sort(Comparator.comparingLong(x -> x[0]));
-        assertEquals(3,windows.size());
+        assertEquals(4,windows.size());
+        for (int i=0;i<4;i++) assertEquals(i==0 ? 21600L : 21599L,windows.get(i)[1]-windows.get(i)[0]);
         for(int i=1;i<3;i++)assertEquals(windows.get(i-1)[1]+1,windows.get(i)[0]);
-        assertEquals(86400,windows.get(2)[1]-windows.get(0)[0]);
+        assertEquals(86400,windows.get(3)[1]-windows.get(0)[0]);
     }
 
     @Test void oneMissingTimeWindowNeverRendersAsACompleteTotal() {
@@ -393,6 +394,30 @@ class StripeMonitorReaderTest {
         c.setCreated(time);
         c.setStatus(status);
         return c;
+    }
+
+    @Test void perChargePositionsReconcileWithTheSummaryAndDoNotDiscloseIntentIds() throws Exception {
+        StripeMonitorReader.AttemptSummary summary = new StripeMonitorReader.AttemptSummary();
+        Map<String,Object> latest=summary.observe(charge("pi_group",40,"failed"));
+        summary.observe(charge("pi_group",30,"succeeded"));
+        Map<String,Object> tied=summary.observe(charge("pi_group",20,"failed"));
+        Map<String,Object> first=summary.observe(charge("pi_group",20,"failed"));
+        Map<String,Object> other=summary.observe(charge("pi_second",10,"failed"));
+        Map<String,Object> missing=summary.observe(charge(null,10,"failed"));
+        Map<String,Object> totals=summary.totals();
+        assertEquals(2,totals.get("failedIntents"));
+        assertEquals(2,totals.get("repeatFailures"));
+        assertEquals(1,totals.get("recovered"));
+        assertEquals(1,totals.get("unlinkedFailures"));
+        assertEquals(3,latest.get("failureIndex"));
+        assertEquals(2,tied.get("failureIndex"));
+        assertEquals(1,first.get("failureIndex"));
+        assertEquals(3,first.get("failureCount"));
+        assertEquals(1,other.get("failureCount"));
+        assertEquals(0,missing.get("failureIndex"));
+        assertEquals(30L,first.get("recoveredAt"));
+        assertFalse(latest.containsKey("recoveredAt") || other.containsKey("recoveredAt"));
+        assertFalse(json.writeValueAsString(Arrays.asList(latest,tied,first,other,missing,totals)).contains("pi_"));
     }
 
     @Test void separatesRepeatedFailuresFromSubsequentSuccessWithoutReturningIds() throws Exception {

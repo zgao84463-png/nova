@@ -4,6 +4,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { Activity, ArrowUpRight, Banknote, BellRing, CalendarClock, ChevronRight, CircleAlert, CircleCheck, CreditCard, Landmark, RefreshCw, RotateCcw, ShieldAlert, Wallet, Webhook } from '@lucide/vue'
 import AdminDateRange from './AdminDateRange.vue'
 import StripeFailurePanel from './StripeFailurePanel.vue'
+import StripeChargeList from './StripeChargeList.vue'
 import StripeDisputeList from './StripeDisputeList.vue'
 import StripeTrend from './StripeTrend.vue'
 import { adminDate, adminDay, adminRange } from './admin-time.js'
@@ -14,6 +15,11 @@ defineEmits(['navigate'])
 const view = ref('account'), profile = ref(''), profiles = ref([]), currency = ref('USD'), currencies = ref(['USD'])
 const range = ref(adminRange(7)), today = ref(adminDay()), followToday = ref(true), auto = ref(true)
 const data = ref(null), busy = ref(false), error = ref(''), stale = ref(false)
+const chargeSelection=ref(null), inspectingEvents=ref(false)
+const attemptTiles=[
+  ['failedIntents','发生失败的支付意图','笔'],['recovered','其中后续成功','笔','income'],
+  ['repeatFailures','重复失败','次','warning'],['unlinkedFailures','无法关联','次']
+]
 const snapshot = computed(() => data.value?.snapshot)
 const account = computed(() => snapshot.value && !snapshot.value.error ? accountReport(snapshot.value) : null)
 const report = computed(() => data.value && view.value === 'site' ? dailyReport(data.value) : null)
@@ -52,6 +58,13 @@ const clipped = computed(() => [['charges','扣款'],['refunds','退款'],['even
   .filter(([key]) => snapshot.value?.[key]?.more)
   .map(([key,name]) => name + '仅取最近 ' + snapshot.value[key].rows.length + ' 条').join('，'))
 const attempts = computed(() => snapshot.value?.charges?.attempts)
+function openCharges(filters) {
+  // Keep this dialog on the exact snapshot the operator clicked, even when
+  // an in-flight refresh completes in the background.
+  if (snapshot.value?.charges?.rows?.length) {
+    chargeSelection.value={ filters, charges:snapshot.value.charges }
+  }
+}
 const blockedRetries = computed(() => account.value?.failed?.filter(row => row.failure === 'previously_declined_do_not_retry').length || 0)
 const failedRefunds = computed(() => snapshot.value?.refunds?.rows?.filter(r => r.status === 'failed').length)
 const enabled = state => state == null ? '未知' : state ? '正常' : '暂停'
@@ -60,7 +73,12 @@ async function load(reset = false) {
   request?.abort()
   const controller = new AbortController()
   request = controller
-  if (reset || data.value?.snapshot?.partial) { data.value = null; stale.value = false }
+  if (reset || data.value?.snapshot?.partial) {
+    chargeSelection.value=null
+    inspectingEvents.value=false
+    data.value = null
+    stale.value = false
+  }
   busy.value = true
   error.value = ''
   lastRead = Date.now()
@@ -108,7 +126,7 @@ function tick() {
   if (document.hidden) return
   today.value = adminDay()
   if (updated.value && Date.now() - Date.parse(updated.value) > 360000) stale.value = true
-  if (auto.value && !busy.value && Date.now() - lastRead >= 300000) load()
+  if (auto.value && !busy.value && !chargeSelection.value && !inspectingEvents.value && Date.now() - lastRead >= 300000) load()
 }
 onMounted(() => {
   load()
@@ -201,15 +219,17 @@ onBeforeUnmount(() => {
         <div class="sm-grid">
           <article class="sm-panel">
             <div v-if="snapshot.charges.error || !snapshot.charges.rows.length" class="sm-empty">近 24 小时{{ snapshot.charges.error ? '扣款数据不可用' : '没有扣款' }}</div>
-            <StripeTrend v-else :snapshot="snapshot" :night="night"/>
+            <StripeTrend v-else :snapshot="snapshot" :night="night" @hour="hour=>openCharges({hour})"/>
             <div v-if="attempts" class="sm-attempts">
-              <div><small>发生失败的支付意图</small><strong>{{ attempts.failedIntents }} 笔</strong></div>
-              <div><small>其中后续成功</small><strong :data-metric="metricTone('income',attempts.recovered)">{{ attempts.recovered }} 笔</strong></div>
-              <div><small>重复失败</small><strong :data-metric="metricTone('warning',attempts.repeatFailures)">{{ attempts.repeatFailures }} 次</strong></div>
-              <div><small>无法关联</small><strong>{{ attempts.unlinkedFailures }} 次</strong></div>
+              <button v-for="[key,label,unit,tone] in attemptTiles" :key="key" type="button" aria-haspopup="dialog"
+                :disabled="!attempts[key]" @click="openCharges({metric:key})">
+                <small>{{ label }}</small>
+                <strong :data-metric="tone ? metricTone(tone,attempts[key]) : undefined">{{ attempts[key] }} {{ unit }}<ChevronRight v-if="attempts[key]" :size="14"/></strong>
+              </button>
             </div>
             <p v-if="blockedRetries" class="sm-blocked">
-              Stripe 因重试过多拦截了 {{ blockedRetries }} 次扣款。该原因考虑此前的尝试，与本页按支付意图计算的重复失败次数口径不同。
+              <button type="button" aria-haspopup="dialog" @click="openCharges({reason:'previously_declined_do_not_retry'})">Stripe 因重试过多拦截了 {{ blockedRetries }} 次扣款 <ChevronRight :size="14"/></button>
+              限制可能涉及更早的尝试，与窗口内的重复失败分开统计。
               <a href="https://support.stripe.com/questions/payment-blocked-due-to-excessive-retries" target="_blank" rel="noopener noreferrer">查看拦截说明 <ArrowUpRight :size="14"/></a>
             </p>
             <details class="sm-definition">
@@ -218,7 +238,9 @@ onBeforeUnmount(() => {
               <p>仅在已读取的 24 小时记录内关联。同一订单可能有多个支付意图。缺少关联编号的失败单列，不推算为不同用户。实扣与退款分别按各自创建时间统计。</p>
             </details>
           </article>
-          <StripeFailurePanel :key="profile" :charges="snapshot.charges" :api="api" :profile="profile" :test="data.environment==='test'"/>
+          <StripeFailurePanel :key="profile" :charges="snapshot.charges" @charges="openCharges"/>
+          <StripeChargeList v-if="chargeSelection" :api="api" :charges="chargeSelection.charges" :profile="profile"
+            :test="data.environment==='test'" :selection="chargeSelection.filters" @close="chargeSelection=null"/>
         </div>
         <div class="sm-thirds">
           <article class="sm-panel">
@@ -275,7 +297,7 @@ onBeforeUnmount(() => {
               </table>
             </div>
           </article>
-          <StripeFailurePanel :api="api" :range="data" :events="data.failures" :confirmations="data.confirmations" />
+          <StripeFailurePanel :api="api" :range="data" :events="data.failures" :confirmations="data.confirmations" @inspecting="inspectingEvents=$event"/>
         </div>
       </template>
     </template>
@@ -346,7 +368,14 @@ onBeforeUnmount(() => {
 .sm-grants p,.sm-definition p{margin:8px 0 0}
 .sm-grants ul{margin:8px 0;padding-left:20px}
 .sm-grants a{color:var(--ui-accent);display:inline-flex;gap:4px;align-items:center}
-.sm-attempts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:12px;margin-top:16px;background:var(--ui-wash);border-radius:9px}
+.sm-blocked button{background:transparent;border:0;color:inherit;font:inherit;font-weight:600;padding:2px 0;cursor:pointer;display:inline-flex;align-items:center}
+.sm-blocked button:hover{text-decoration:underline}
+.sm-attempts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:5px;margin-top:16px;background:var(--ui-wash);border-radius:9px}
+.sm-attempts button{border:0;background:transparent;border-radius:7px;padding:8px;text-align:left;color:var(--ui-ink);font:inherit;min-width:0}
+.sm-attempts button:enabled{cursor:pointer}
+.sm-attempts button:disabled{opacity:1}
+.sm-attempts button:enabled:hover,.sm-attempts button:focus-visible{background:var(--ui-paper);box-shadow:var(--ui-shadow)}
+.sm-attempts svg{color:var(--ui-accent);vertical-align:middle;margin-left:4px}
 .sm-attempts small{font-size:12px}
 .sm-attempts strong{display:block;margin-top:4px;font-size:17px}
 @media(max-width:1240px){.sm-attempts{grid-template-columns:repeat(2,minmax(0,1fr))}}
