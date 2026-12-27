@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accountFailures, accountReport, failureSources, filterCharges, chargeHours, chargesInHour, amounts, dailyReport, disputeReason, money, problem, rate, siteFailures, stripeLink } from '../src/stripe-monitor.js'
+import { accountFailures, accountReport, failureSources, filterCharges, chargeHours, chargesInHour, amounts, dailyReport, disputeReason, money, problem, rate, siteFailures, stripeLink, intentOutcomes } from '../src/stripe-monitor.js'
 import { adminReadTimeout } from '../src/admin-read.js'
 import { canRetryRead, evidenceStatus, orderTimeline } from '../src/stripe-details.js'
 
@@ -229,6 +229,76 @@ test('truncated windows distinguish uncovered hours from hours with zero attempt
   const hours=chargeHours({generatedAt,charges:{more:true,rows:[{created:Math.floor(Date.parse(generatedAt)/1000)-7200,status:'failed'}]}})
   assert.equal(hours[21].observed,false)
   assert.equal(hours[22].observed,true)
+  assert.deepEqual(hours.filter(h=>h.partial),[hours[22]])
   assert.equal(hours[23].count,0)
   assert.equal(hours[23].observed,true)
+})
+
+test('outcomes use the first failure even if later attempts change source and reason',()=>{
+  const rows=[
+    {status:'failed',created:90,failure:'rule',type:'blocked',failureIndex:2,failureCount:2},
+    {status:'succeeded',created:80},
+    {status:'failed',created:80,failure:'rule',failureIndex:1,recoveredAt:80},
+    {status:'failed',created:70,failure:'funds',type:'issuer_declined',failureIndex:1,failureCount:2,recoveredAt:80},
+    {status:'failed',created:65,failure:'funds',failureIndex:0},
+    {status:'failed',created:50,failure:'funds',failureIndex:1},
+    {status:'failed',created:45,failure:'funds',failureIndex:1}
+  ]
+  const report=intentOutcomes({rows,reasons:{funds:'余额不足'}})
+  assert.deepEqual(report,{
+    total:4,recovered:2,unrecovered:2,unlinked:1,sameSecond:1,
+    items:[
+      {code:'funds',label:'余额不足',count:3,recovered:1,unrecovered:2},
+      {code:'rule',label:'命中 Stripe 自定义规则',count:1,recovered:1,unrecovered:0}
+    ]
+  })
+  for (const item of report.items) {
+    for (const metric of ['failedIntents','recovered','unrecovered']) {
+      const matches=filterCharges(rows,{stage:'failed',reason:item.code,metric})
+      assert.equal(matches.length,metric==='failedIntents'?item.count:item[metric])
+      assert.ok(matches.every(r=>r.failureIndex===1))
+    }
+  }
+  assert.deepEqual(filterCharges(rows,{stage:'failed',metric:'unrecovered',source:'blocked'}),[])
+  assert.deepEqual(filterCharges(rows,{stage:'failed',metric:'recovered',source:'issuer_declined'}),[rows[3]])
+})
+
+test('missing reasons share one bucket for ranking, outcomes and drilldown',()=>{
+  const rows=[null,'','unknown',undefined].map((failure,i)=>({status:'failed',created:i+1,failure,failureIndex:1}))
+  const charges={rows:[...rows,{status:'pending'},{status:'succeeded'}]}
+  assert.equal(accountFailures(charges).items[0].count,4)
+  assert.equal(intentOutcomes(charges).items[0].unrecovered,4)
+  assert.deepEqual(filterCharges(charges.rows,{stage:'failed',reason:'unknown'}),rows)
+})
+
+test('missing and unlinked attempts cannot be inferred to be unrecovered',()=>{
+  const rows=[{status:'failed',failureIndex:0},{status:'failed'},{status:'pending'}]
+  assert.deepEqual(intentOutcomes({rows}),{total:0,recovered:0,unrecovered:0,unlinked:1,sameSecond:0,items:[]})
+  assert.deepEqual(filterCharges(rows,{stage:'failed',metric:'unrecovered'}),[])
+  assert.equal(intentOutcomes({error:'timeout'}).total,0)
+})
+
+test('hourly sources add up and preserve pending-only buckets and cross-hour recovery',()=>{
+  const generatedAt='2026-12-27T07:05:10Z', end=Date.parse(generatedAt)/1000
+  const rows=[
+    {created:end,status:'succeeded'},
+    {created:end-3601,status:'failed',type:'issuer_declined',failureIndex:1,recoveredAt:end},
+    {created:end-3602,status:'failed',type:'blocked',failureIndex:2},
+    {created:end-3603,status:'failed',type:'invalid',failureIndex:1},
+    {created:end-3604,status:'failed',failureIndex:0},
+    {created:end-86400,status:'pending'}
+  ]
+  const hours=chargeHours({generatedAt,charges:{rows}})
+  assert.equal(hours[0].pending,1)
+  assert.equal(hours.some(h=>h.partial),false)
+  assert.deepEqual(hours[22].sources,{issuer_declined:1,blocked:1,other:2})
+  for (const h of hours) {
+    assert.equal(h.paid+h.failed+h.pending,h.count)
+    assert.equal(Object.values(h.sources).reduce((a,b)=>a+b,0),h.failed)
+    for(const [source,n] of Object.entries(h.sources))
+      assert.equal(filterCharges(chargesInHour(rows,h),{stage:'failed',source}).length,n)
+  }
+  const seen=filterCharges(rows,{stage:'failed',metric:'recovered'})
+  assert.deepEqual(chargesInHour(seen,hours[22]),[rows[1]])
+  assert.deepEqual(chargesInHour(seen,hours[23]),[])
 })

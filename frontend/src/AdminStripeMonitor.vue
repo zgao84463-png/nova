@@ -62,7 +62,8 @@ function openCharges(filters) {
   // Keep this dialog on the exact snapshot the operator clicked, even when
   // an in-flight refresh completes in the background.
   if (snapshot.value?.charges?.rows?.length) {
-    chargeSelection.value={ filters, charges:snapshot.value.charges }
+    chargeSelection.value={ filters, charges:snapshot.value.charges, generatedAt:snapshot.value.generatedAt,
+      profile:data.value.profile, test:data.value.environment==='test' }
   }
 }
 const blockedRetries = computed(() => account.value?.failed?.filter(row => row.failure === 'previously_declined_do_not_retry').length || 0)
@@ -83,9 +84,10 @@ async function load(reset = false) {
   error.value = ''
   lastRead = Date.now()
   today.value = adminDay()
-  if (followToday.value) range.value = adminRange(7)
   const accountView = view.value === 'account'
-  const params = accountView ? {profile:profile.value, preview:'true'} : {...range.value, currency:currency.value}
+  const period = followToday.value ? adminRange(7) : range.value
+  if (!accountView && !data.value) range.value = period
+  const params = accountView ? {profile:profile.value, preview:'true'} : {...period, currency:currency.value}
   try {
     let next = await props.api('/api/admin/stripe-monitor/' + view.value + '?' + new URLSearchParams(params), {signal:controller.signal})
     if (controller.signal.aborted) return
@@ -104,6 +106,7 @@ async function load(reset = false) {
         throw new Error('账户或环境已变更，请刷新')
       }
     }
+    if (!accountView) range.value = {from:next.from, to:next.to}
     data.value = next
     stale.value = false
     if (next.profiles) { profiles.value = next.profiles; profile.value = next.profile }
@@ -219,7 +222,7 @@ onBeforeUnmount(() => {
         <div class="sm-grid">
           <article class="sm-panel">
             <div v-if="snapshot.charges.error || !snapshot.charges.rows.length" class="sm-empty">近 24 小时{{ snapshot.charges.error ? '扣款数据不可用' : '没有扣款' }}</div>
-            <StripeTrend v-else :snapshot="snapshot" :night="night" @hour="hour=>openCharges({hour})"/>
+            <StripeTrend v-else :snapshot="snapshot" :night="night" @hour="openCharges"/>
             <div v-if="attempts" class="sm-attempts">
               <button v-for="[key,label,unit,tone] in attemptTiles" :key="key" type="button" aria-haspopup="dialog"
                 :disabled="!attempts[key]" @click="openCharges({metric:key})">
@@ -239,8 +242,8 @@ onBeforeUnmount(() => {
             </details>
           </article>
           <StripeFailurePanel :key="profile" :charges="snapshot.charges" @charges="openCharges"/>
-          <StripeChargeList v-if="chargeSelection" :api="api" :charges="chargeSelection.charges" :profile="profile"
-            :test="data.environment==='test'" :selection="chargeSelection.filters" @close="chargeSelection=null"/>
+          <StripeChargeList v-if="chargeSelection" :api="api" :charges="chargeSelection.charges" :profile="chargeSelection.profile"
+            :generated-at="chargeSelection.generatedAt" :test="chargeSelection.test" :selection="chargeSelection.filters" @close="chargeSelection=null"/>
         </div>
         <div class="sm-thirds">
           <article class="sm-panel">

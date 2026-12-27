@@ -8,6 +8,8 @@ import { adminDate } from './admin-time.js'
 import { money } from './stripe-monitor.js'
 
 const props = defineProps({ api:Function, range:Object, stripeOnly:Boolean, stage:{type:String,default:'initial'} })
+// An in-flight dashboard refresh can finish after this dialog opens at midnight.
+const {from, to, currency} = props.range
 const heading=computed(()=>({initial:'初始支付失败明细',all:'全部失败明细',renewal:'续费失败明细',other:'其他事件明细'})[props.stage])
 defineEmits(['close'])
 const result=ref(null), selected=ref(null), busy=ref(false), error=ref('')
@@ -20,15 +22,16 @@ function changeView(next) {
   result.value=null
   load(1,size)
 }
-let request
+let request, lastPage, lastSize
 async function load(page=1, size=result.value?.size || 20) {
   request?.abort()
+  lastPage=page
+  lastSize=size
   const owner=request=new AbortController()
   busy.value=true
   error.value=''
   selected.value=null
   try {
-    const {from,to,currency}=props.range
     const query=new URLSearchParams({from,to,currency,stripeOnly:props.stripeOnly,page,size,stage:props.stage,view:view.value})
     const endpoint=props.stage==='initial'?'initial':'records'
     const next=await props.api('/api/admin/stripe-monitor/'+endpoint+'?'+query,{signal:owner.signal})
@@ -46,7 +49,7 @@ onBeforeUnmount(()=>request?.abort())
 </script>
 <template>
   <StudioDialog :title="heading" size="wide" stable :error="error" @close="$emit('close')"
-    :subtitle="range.from+' 至 '+range.to+' · UTC−7 · '+range.currency+(stripeOnly?' · 仅看回调':'')">
+    :subtitle="from+' 至 '+to+' · UTC−7 · '+currency+(stripeOnly?' · 仅看回调':'')">
     <div v-if="stage==='renewal'" class="invoice-views" role="group" aria-label="续费查看方式">
       <button v-for="[key,label] in [['events','逐条事件'],['invoices','按账单合并'],['repeated','仅多次失败']]" :key="key"
         type="button" :aria-pressed="view===key" @click="changeView(key)">{{ label }}</button>
@@ -58,7 +61,7 @@ onBeforeUnmount(()=>request?.abort())
       <small v-else>{{ stage==='renewal' ? '续费按当期账单核对。原订阅已支付，不代表本期续费已到账。' : '仅在展开该笔详情时向 Stripe 核对。后续付款成功的订单也会保留失败记录。' }}</small>
     </div>
     <p v-if="busy" role="status">正在读取失败记录…</p>
-    <button v-else-if="error" class="admin-secondary" type="button" @click="load()">重试</button>
+    <button v-else-if="error" class="admin-secondary" type="button" @click="load(lastPage,lastSize)">重试</button>
     <p v-if="result && !result.total">当前筛选范围内没有记录。</p>
     <div v-for="item in result?.items" :key="item.failureId" class="initial-order">
       <div class="initial-line">
@@ -66,7 +69,7 @@ onBeforeUnmount(()=>request?.abort())
           <span v-if="grouped" class="event-count">{{ item.eventCount }} 条失败</span>
           <small v-if="grouped && item.eventCount>1">首次 {{ adminDate(item.firstAt) }}</small>
           <small>{{ grouped?'最近':item.source==='BROWSER'?'浏览器上报 · 未核验':'Stripe 回调' }} · {{ adminDate(item.atTime) }}</small></div>
-        <div><span>{{ money(item.amount,range.currency) }} · {{ item.stage==='RENEWAL' ? '续费账单' : item.status==='PAID'?'已支付':'未支付' }}</span>
+        <div><span>{{ money(item.amount,currency) }} · {{ item.stage==='RENEWAL' ? '续费账单' : item.status==='PAID'?'已支付':'未支付' }}</span>
           <small v-if="item.attemptCount">账单尝试次数 {{ item.attemptCount }}</small>
           <small v-if="item.nextRetryAt">当时计划重试 {{ adminDate(item.nextRetryAt) }}</small>
           <small>{{ item.orderId || '未关联订单' }}</small></div>

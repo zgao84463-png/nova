@@ -1,7 +1,8 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { CircleAlert, ChevronDown, ChevronRight } from '@lucide/vue'
-import { accountFailures, siteFailures, failureLabel, rate, problem, declineSources, failureSources } from './stripe-monitor.js'
+import { accountFailures, siteFailures, failureLabel, rate, problem, declineSources, failureSources, chargeReason, intentOutcomes } from './stripe-monitor.js'
+import { metricTone } from './admin-metrics.js'
 import { adminDate } from './admin-time.js'
 import StripeInitialOrders from './StripeInitialOrders.vue'
 
@@ -16,26 +17,38 @@ const stage = ref('all'), expanded = ref(false), stripeOnly = ref(false)
 const account = computed(() => !!props.charges)
 const sources = computed(() => failureSources(props.charges?.rows))
 const tabs = computed(() => account.value
-  ? [['all','按原因'],['recent','最近失败']]
+  ? [['all','按原因'],['outcomes','失败后结果'],['recent','最近失败']]
   : [['all','全部'],['initial','初始支付'],['renewal','续费'],['other','其他']])
 const ranking = computed(() => account.value ? accountFailures(props.charges) :
   siteFailures(props.events, stage.value, stripeOnly.value ? [] : props.confirmations))
+const outcomes = computed(() => stage.value === 'outcomes' ? intentOutcomes(props.charges) : null)
+const outcomeColumns = [
+  ['count','意图数','failedIntents','volume'],
+  ['recovered','后续成功','recovered','income'],
+  ['unrecovered','未见成功','unrecovered','warning']
+]
 const formErrors = computed(() => props.confirmations.filter(row => Number(row.formError)))
 const formCount = computed(() => formErrors.value.reduce((n,row) => n+Number(row.events),0))
 const showSources = computed(() => !account.value && ['initial','all'].includes(stage.value))
 const recent = computed(() => props.charges?.rows?.filter(row => row.status === 'failed').slice(0,5) || [])
 const limit = computed(() => account.value ? 4 : 8)
-const visible = computed(() => expanded.value ? ranking.value.items : ranking.value.items.slice(0,limit.value))
+const reasons = computed(() => (outcomes.value || ranking.value).items)
+const visible = computed(() => expanded.value ? reasons.value : reasons.value.slice(0,limit.value))
+const outcomeRows = computed(() => [
+  { label:'全部原因', count:outcomes.value.total, recovered:outcomes.value.recovered, unrecovered:outcomes.value.unrecovered },
+  ...visible.value
+])
 const date = value => value ? adminDate(value).slice(5,16) : '—'
 const title = computed(() => account.value ? '扣款失败' : 'Stripe 失败事件')
-const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统计' :
+const hint = computed(() => outcomes.value ? '近 24 小时 · 每个支付意图仅计一次' :
+  account.value ? '近 24 小时 · 按扣款尝试统计' :
   stage.value === 'other' ? '含结账超时、支付取消等事件' :
   ranking.value.browser ? '浏览器上报未核验。相同订单已有初始失败回调时，只统计回调。' : '按本站收到的回调统计，同一订单可有多次失败')
 </script>
 
 <template>
   <article class="sm-panel failure-panel">
-    <h3><CircleAlert :size="17"/>{{ title }} <b :data-metric="ranking.total ? 'danger' : 'muted'">{{ charges?.error ? '—' : ranking.total }}</b></h3>
+    <h3><CircleAlert :size="17"/>{{ title }} <b :data-metric="ranking.total ? 'danger' : 'muted'">{{ charges?.error ? '—' : ranking.total }}<template v-if="outcomes && !charges?.error"> 次</template></b></h3>
     <p v-if="charges?.error" class="sm-empty">{{ problem(charges.error) }}</p>
     <template v-else>
       <div class="failure-tabs" :aria-label="title + '分类'" role="group">
@@ -50,7 +63,7 @@ const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统
         <button v-if="account && charges.rows?.length" type="button" class="failure-more drill-link" aria-haspopup="dialog"
           @click="emit('charges',{stage:'all'})">查看全部扣款明细<ChevronRight :size="14"/></button>
       </div>
-      <div v-if="account && sources.length" class="failure-sources" aria-label="按失败来源查看">
+      <div v-if="account && !outcomes && sources.length" class="failure-sources" aria-label="按失败来源查看">
         <button v-for="[key,count] of sources" :key="key" :class="key" type="button" aria-haspopup="dialog"
           @click="emit('charges',{source:key})">
           <span>{{ declineSources[key] }}</span><strong>{{ count }} 次</strong><ChevronRight :size="14"/>
@@ -60,10 +73,35 @@ const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统
         aria-haspopup="dialog" @click="inspectEvents(true)">逐单查看{{ ({all:'全部失败',initial:'初始支付',renewal:'续费',other:'其他事件'})[stage] }}详情</button>
       <StripeInitialOrders v-if="drill" :api="api" :range="range" :stripe-only="stripeOnly && showSources" :stage="stage" @close="inspectEvents(false)"/>
       <p v-if="!ranking.total" class="sm-empty">{{ stripeOnly && showSources ? '当前范围没有对应的 Stripe 失败回调' : '当前范围没有符合条件的失败记录' }}</p>
+      <template v-else-if="outcomes">
+        <template v-if="outcomes.total">
+          <div class="outcome-rate">失败后成功占比 <strong :data-metric="metricTone('rate',outcomes.recovered)">{{ rate(outcomes.recovered,outcomes.total) }}</strong></div>
+          <table class="outcome-table" aria-label="按首次失败原因统计支付意图">
+            <thead><tr>
+              <th scope="col">首次失败原因</th>
+              <th v-for="[key,label] in outcomeColumns" :key="key" scope="col">{{ label }}</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="item in outcomeRows" :key="item.code || ''">
+                <th scope="row">{{ item.label || item.code }}<small v-if="item.code">{{ item.code }}</small></th>
+                <td v-for="[key,label,metric,tone] in outcomeColumns" :key="key">
+                  <button type="button" aria-haspopup="dialog" :disabled="!item[key]" :data-metric="metricTone(tone,item[key])"
+                    :aria-label="(item.label || item.code)+' · '+label+' '+item[key]+' 笔'"
+                    @click="emit('charges',item.code ? {metric,reason:item.code} : {metric})">{{ item[key] }}</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p>仅统计已读记录。未见成功的支付意图仍可能在此后成功。<template v-if="outcomes.sameSecond">后续成功含 {{ outcomes.sameSecond }} 笔同秒记录，无法确定先后。</template></p>
+        </template>
+        <p v-else class="sm-empty">没有可关联支付意图的失败记录</p>
+        <button v-if="outcomes.unlinked" type="button" class="failure-more" aria-haspopup="dialog"
+          @click="emit('charges',{metric:'unlinkedFailures'})">另有 {{ outcomes.unlinked }} 次失败无法关联支付意图<ChevronRight :size="14"/></button>
+      </template>
       <template v-else-if="stage==='recent'">
         <button v-for="(row,i) in recent" :key="row.detailRef || i" type="button" class="recent-row" aria-haspopup="dialog"
-          @click="emit('charges',{reason:row.failure,focus:row.detailRef})">
-          <span>{{ failureLabel(row.failure, charges.reasons?.[row.failure]) }}<small>{{ row.failure || 'unknown' }}</small></span>
+          @click="emit('charges',{reason:chargeReason(row),focus:row.detailRef})">
+          <span>{{ failureLabel(chargeReason(row), charges.reasons?.[chargeReason(row)]) }}<small>{{ chargeReason(row) }}</small></span>
           <time>{{ date(row.created*1000) }} <ChevronRight :size="13"/></time>
         </button>
         <p>显示最近 {{ recent.length }} 笔 · UTC−7</p>
@@ -81,10 +119,10 @@ const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统
           <div class="reason-head"><small><em v-if="item.browser">浏览器上报</em>{{ item.code || '未提供失败码' }}</small><small>最近 {{ date(item.last) }}</small></div>
           <small v-if="item.counts && stage==='all'">初始支付 {{ item.counts.initial }} · 续费 {{ item.counts.renewal }} · 其他 {{ item.counts.other }}</small>
         </div>
-        <button v-if="ranking.items.length > limit" type="button" class="failure-more" :aria-expanded="expanded" @click="expanded=!expanded">
-          {{ expanded ? '收起' : '展开全部 ' + ranking.items.length + ' 种原因' }}<ChevronDown :size="15"/>
-        </button>
       </template>
+      <button v-if="stage!=='recent' && reasons.length > limit" type="button" class="failure-more" :aria-expanded="expanded" @click="expanded=!expanded">
+        {{ expanded ? '收起' : '展开全部 ' + reasons.length + ' 种原因' }}<ChevronDown :size="15"/>
+      </button>
       <details v-if="showSources && !stripeOnly && formCount" class="validation-reports">
         <summary>另有 {{ formCount }} 次表单校验错误，未计入失败次数</summary>
         <div v-for="f in formErrors" :key="f.failureCode" class="recent-row"><span>{{ f.reason }}</span><span>{{ f.events }} 次</span></div>
@@ -105,6 +143,18 @@ const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统
 .failure-sources .issuer_declined strong{color:var(--ui-danger)}
 .failure-sources svg{grid-column:2;grid-row:2;color:var(--ui-muted)}
 .failure-sources button:hover,.failure-sources button:focus-visible{border-color:var(--ui-accent)}
+.outcome-rate{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--ui-wash);border-radius:9px;font-size:13px}
+.outcome-rate strong{font-size:18px;color:var(--metric-ink)}
+.outcome-table{width:100%;border-collapse:collapse;margin-top:6px;font-size:13px;font-variant-numeric:tabular-nums}
+.outcome-table th,.outcome-table td{text-align:center;padding:8px 2px;border-bottom:1px solid var(--ui-line)}
+.outcome-table th{font-weight:550}
+.outcome-table th:first-child{text-align:left;overflow-wrap:anywhere}
+.outcome-table small{display:block;font-weight:400}
+.outcome-table thead th{font-size:12px;color:var(--ui-muted)}
+.outcome-table thead th:not(:first-child){white-space:nowrap}
+.outcome-table button{font:inherit;font-weight:650;border:0;min-width:36px;min-height:32px;padding:3px 6px;border-radius:7px;background:var(--metric-soft);color:var(--metric-ink)}
+.outcome-table button:disabled{opacity:1;background:transparent}
+.outcome-table button:enabled:hover{text-decoration:underline}
 .reason-link,button.recent-row{background:transparent;border:0;cursor:pointer;text-align:left;color:var(--ui-ink);padding:0;font:inherit;font-size:13px}
 .reason-link{font-weight:650}
 .reason-link svg,button.recent-row svg{vertical-align:middle;color:var(--ui-accent)}

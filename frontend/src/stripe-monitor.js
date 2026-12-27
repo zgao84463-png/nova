@@ -70,11 +70,13 @@ export function failureLabel(code, label) {
   return typeof label === 'string' && label ? label : '未提供明确原因'
 }
 
+export const chargeReason = row => row.failure || 'unknown'
+
 export function accountFailures(charges) {
   const groups = new Map()
   for (const row of charges?.rows || []) {
     if (row.status !== 'failed') continue
-    const code = row.failure || 'unknown'
+    const code = chargeReason(row)
     const reason = charges.reasons?.[code]
     const item = groups.get(code) || { code, label: failureLabel(code, reason), count: 0, last: 0 }
     item.count++
@@ -82,6 +84,25 @@ export function accountFailures(charges) {
     groups.set(code, item)
   }
   return ranked([...groups.values()])
+}
+
+// Attribute each intent to the first failure in this snapshot, even if the
+// reasons on later attempts changed. Use the same predicates as the drilldown.
+export function intentOutcomes(charges) {
+  const rows = charges?.rows || []
+  const pick = metric => filterCharges(rows, {stage:'failed', metric})
+  const first = pick('failedIntents')
+  const recovered = pick('recovered')
+  const byReason = new Map(accountFailures({rows:recovered}).items.map(r => [r.code, r.count]))
+  const items = accountFailures({rows:first, reasons:charges?.reasons}).items.map(({code,label,count}) => {
+    const seen = byReason.get(code) || 0
+    return {code, label, count, recovered:seen, unrecovered:count-seen}
+  }).sort((a,b) => b.unrecovered - a.unrecovered)
+  return {
+    total:first.length, recovered:recovered.length, unrecovered:first.length-recovered.length,
+    unlinked:pick('unlinkedFailures').length, sameSecond:recovered.filter(r => r.recoveredAt===r.created).length,
+    items
+  }
 }
 
 // Stripe's inclusive time limits are in seconds. The chart and its drilldown
@@ -93,7 +114,8 @@ export function chargeHours(snapshot) {
   const hours = Array.from({length:24},(_,index)=>{
     const from=first+index*3600, date=adminDate(from*1000)
     return {from, until:index===23 ? end : from+3599, day:date.slice(0,10), label:date.slice(11,16),
-      paid:0, failed:0, count:0, observed:!snapshot.charges.more}
+      paid:0, failed:0, pending:0, count:0, observed:!snapshot.charges.more, partial:false,
+      sources:{issuer_declined:0,blocked:0,other:0}}
   })
   let oldest=24
   for (const row of snapshot.charges.rows) {
@@ -103,16 +125,21 @@ export function chargeHours(snapshot) {
     oldest=Math.min(oldest,index)
     hour.count++
     if (row.status==='succeeded') hour.paid++
-    if (row.status==='failed') hour.failed++
+    if (row.status==='pending') hour.pending++
+    if (row.status==='failed') {
+      hour.failed++
+      hour.sources[declineSource(row)]++
+    }
   }
   for (let i=oldest; i<24; i++) hours[i].observed=true
+  if (snapshot.charges.more && hours[oldest]) hours[oldest].partial=true
   return hours
 }
 export const chargesInHour=(rows,hour)=>hour ? rows.filter(row=>row.created>=hour.from && row.created<=hour.until) : rows
 
 export const declineSources = {issuer_declined:'发卡行拒绝',blocked:'Stripe 拦截',other:'其他结果'}
 export const attemptFilters = {
-  failedIntents:'首次失败（按意图）', recovered:'失败后成功',
+  failedIntents:'首次失败（按意图）', recovered:'失败后成功', unrecovered:'未见成功（按意图）',
   repeatFailures:'重复失败', unlinkedFailures:'无法关联支付意图'
 }
 export const declineSource = row => ['issuer_declined','blocked'].includes(row.type) ? row.type : 'other'
@@ -127,12 +154,13 @@ export function failureSources(rows) {
 export function filterCharges(rows, {stage, source, reason, metric}) {
   return rows.filter(r => {
     if (stage!=='failed') return stage==='all' || r.status===stage
-    if (r.status!=='failed' || (reason && reason!==r.failure) || (source && source!==declineSource(r))) return false
+    if (r.status!=='failed' || (reason && reason!==chargeReason(r)) || (source && source!==declineSource(r))) return false
     switch(metric) {
       case 'failedIntents': return r.failureIndex===1
       case 'repeatFailures': return r.failureIndex>1
       case 'unlinkedFailures': return r.failureIndex===0
       case 'recovered': return r.failureIndex===1 && r.recoveredAt!=null
+      case 'unrecovered': return r.failureIndex===1 && r.recoveredAt==null
       default: return true
     }
   })
