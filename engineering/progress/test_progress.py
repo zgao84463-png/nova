@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 
 ROOT = Path(__file__).resolve().parent
 BACKEND = ROOT.parents[1] / "backend/src/main"
@@ -264,6 +265,71 @@ class Progress(unittest.TestCase):
             query("START TRANSACTION;" + save("guest", 10, 2, 1) + "ROLLBACK;", site)
         self.assertEqual(self.snapshot(), before)
 
+    def test_mvc_release(self):
+        if not options.mvc_jar:
+            self.skipTest("Pass --mvc-jar and --spring-test to exercise the running version")
+        self.assertEqual(os.name, "nt", "This JDBC probe needs a Windows named pipe")
+        self.assertTrue(options.spring_test and options.spring_test.is_file())
+        self.stage("prepare")
+        self.stage("activate")
+        for schema in self.sites:
+            query(
+                f"""
+                ALTER TABLE nova_user
+                  ADD COLUMN display_name VARCHAR(255),
+                  ADD COLUMN email VARCHAR(255),
+                  ADD COLUMN avatar VARCHAR(255),
+                  ADD COLUMN status VARCHAR(20) DEFAULT 'ACTIVE',
+                  ADD COLUMN account_kind VARCHAR(20);
+                CREATE TABLE nova_guest_identity(
+                  token_hash CHAR(64) PRIMARY KEY, subject VARCHAR(255) NOT NULL,
+                  expires_at DATETIME NOT NULL, claimed BOOLEAN NOT NULL DEFAULT 0
+                ) ENGINE=InnoDB;
+                CREATE OR REPLACE VIEW nova_episode AS
+                  SELECT e.id, l.id drama_id, e.number, 'Fixture' title,
+                         '/fixture.mp4' video_url, 1 sample
+                  FROM nova_catalog_local l JOIN {self.a}.nova_shared_episode e
+                    ON l.shared_id=e.drama_id;
+            """,
+                schema,
+            )
+        with tempfile.TemporaryDirectory(prefix="progress_mvc_") as temp:
+            folder = Path(temp)
+            # Load only compiled classes, dependencies and the mapper from a trusted Boot JAR.
+            with zipfile.ZipFile(options.mvc_jar) as archive:
+                for path in archive.namelist():
+                    if (
+                        re.fullmatch(r"BOOT-INF/lib/[\w.+-]+\.jar", path)
+                        or re.fullmatch(r"BOOT-INF/classes/com/shortdrama/[\w/$]+\.class", path)
+                        or path == "BOOT-INF/classes/mapper/LibraryDao.xml"
+                    ):
+                        archive.extract(path, folder)
+            classpath = os.pathsep.join(
+                [".", "BOOT-INF/classes", "BOOT-INF/lib/*", str(options.spring_test.resolve())]
+            )
+            commands = [
+                [
+                    "javac",
+                    "-encoding",
+                    "UTF-8",
+                    "-cp",
+                    classpath,
+                    "-d",
+                    ".",
+                    str(ROOT / "ProgressMvcProbe.java"),
+                ],
+                ["java", "-cp", classpath, "ProgressMvcProbe", options.socket, self.a, self.b],
+            ]
+            for command in commands:
+                result = subprocess.run(command, cwd=folder, capture_output=True, timeout=75)
+                self.assertEqual(
+                    result.returncode,
+                    0,
+                    (result.stderr or result.stdout).decode("utf8", "replace")[-1900:],
+                )
+            self.assertIn(b"PASS MVC primary", result.stdout)
+            self.assertIn(b"PASS MVC secondary", result.stdout)
+
     def test_native_backup_and_release(self):
         with tempfile.TemporaryDirectory(prefix="progress_sql_") as temp:
             root = Path(temp).resolve()
@@ -333,6 +399,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--socket", required=True, help="Local test-only socket or Windows pipe name"
     )
+    parser.add_argument("--mvc-jar", type=Path)
+    parser.add_argument("--spring-test", type=Path)
     options, tests = parser.parse_known_args()
     MYSQL[:] = [
         "mysql",
