@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { CircleAlert, ChevronDown } from '@lucide/vue'
-import { accountFailures, siteFailures, rate, problem } from './stripe-monitor.js'
+import { accountFailures, siteFailures, failureLabel, rate, problem } from './stripe-monitor.js'
 import { adminDate } from './admin-time.js'
 
 const props = defineProps({ charges: Object, events: Array })
@@ -32,7 +32,7 @@ const hint = computed(() => account.value ? '近 24 小时 · 按扣款尝试统
       <p v-if="!ranking.total" class="sm-empty">当前范围没有失败记录</p>
       <template v-else-if="stage==='recent'">
         <div v-for="(row,i) in recent" :key="i" class="recent-row">
-          <span>{{ charges.reasons?.[row.failure] || '未分类' }}<small>{{ row.failure || 'unknown' }}</small></span>
+          <span>{{ failureLabel(row.failure, charges.reasons?.[row.failure]) }}<small>{{ row.failure || 'unknown' }}</small></span>
           <time>{{ date(row.created*1000) }}</time>
         </div>
         <p>显示最近 {{ recent.length }} 笔 · UTC−7</p>

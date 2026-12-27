@@ -77,6 +77,19 @@ test('only actual 403 resource denials prompt a read-access request',()=>{
   assert.equal(report.errors.length,4)
 })
 
+test('Stripe outcome classifications supplement the shared issuer dictionary without inferring a bank decision',()=>{
+  const block = 'previously_declined_do_not_retry'
+  const report=accountFailures({ rows:[
+    {status:'failed',failure:block,created:91},{status:'failed',failure:'rule',created:92},
+    {status:'failed',failure:'expired_card',created:93}
+  ],reasons:{[block]:'未知原因',rule:'未知原因',expired_card:'银行卡已过期'} })
+  const labels = Object.fromEntries(report.items.map(r=>[r.code,r.label]))
+  assert.equal(labels[block],'重试过多，Stripe 已拦截')
+  assert.equal(labels.rule,'命中 Stripe 自定义规则')
+  assert.equal(labels.expired_card,'银行卡已过期')
+  assert.equal(siteFailures([{failureCode:block,events:1,initialEvents:1}]).items[0].label,labels[block])
+})
+
 test('only monitor reads inherit the timeout',()=>{
   assert.equal(adminReadTimeout('/api/admin/stripe-monitor/account?profile=base','GET'),20000)
   assert.equal(adminReadTimeout('/api/admin/stripe-monitor/site','GET'),20000)

@@ -51,6 +51,7 @@ const clipped = computed(() => [['charges','扣款'],['refunds','退款'],['even
   .filter(([key]) => snapshot.value?.[key]?.more)
   .map(([key,name]) => name + '仅取最近 ' + snapshot.value[key].rows.length + ' 条').join('，'))
 const attempts = computed(() => snapshot.value?.charges?.attempts)
+const blockedRetries = computed(() => account.value?.failed?.filter(row => row.failure === 'previously_declined_do_not_retry').length || 0)
 const failedRefunds = computed(() => snapshot.value?.refunds.rows?.filter(r => r.status === 'failed').length)
 const enabled = state => state == null ? '未知' : state ? '正常' : '暂停'
 let request, timer, lastRead = 0
@@ -178,6 +179,10 @@ onBeforeUnmount(() => {
               <div><small>重复失败</small><strong :data-metric="metricTone('warning',attempts.repeatFailures)">{{ attempts.repeatFailures }} 次</strong></div>
               <div><small>无法关联</small><strong>{{ attempts.unlinkedFailures }} 次</strong></div>
             </div>
+            <p v-if="blockedRetries" class="sm-blocked">
+              Stripe 因重试过多拦截了 {{ blockedRetries }} 次扣款。该原因考虑此前的尝试，与本页按支付意图计算的重复失败次数口径不同。
+              <a href="https://support.stripe.com/questions/payment-blocked-due-to-excessive-retries" target="_blank" rel="noopener noreferrer">查看拦截说明 <ArrowUpRight :size="14"/></a>
+            </p>
             <details class="sm-definition">
               <summary>成功率和重复失败怎么算</summary>
               <p>成功率按成功与失败的扣款尝试计算。一个支付意图（PaymentIntent）失败三次再成功，计为一个失败过的支付意图、两次重复失败和一次后续成功。</p>
@@ -316,6 +321,8 @@ onBeforeUnmount(() => {
 .sm-grants{padding:10px 15px;background:var(--ui-paper);border:1px solid var(--ui-line);border-radius:10px}
 .sm-grants summary,.sm-definition summary{color:var(--ui-accent);cursor:pointer;font-weight:600;list-style:revert}
 .sm-definition{margin-top:12px}
+.sm-blocked{color:var(--ui-warning);font-size:13px;margin:12px 0 0}
+.sm-blocked a{color:var(--ui-accent);display:inline-flex;align-items:center;gap:4px}
 .sm-grants p,.sm-definition p{margin:8px 0 0}
 .sm-grants ul{margin:8px 0;padding-left:20px}
 .sm-grants a{color:var(--ui-accent);display:inline-flex;gap:4px;align-items:center}

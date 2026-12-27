@@ -48,13 +48,21 @@ export const stripeAccess = {
   payouts: 'Payouts', disputes: 'Disputes', events: 'Events'
 }
 
+// Charge.outcome.reason can be more specific than the issuer's decline_code.
+// A matched custom rule alone doesn't identify a particular rule or issuer decision.
+export function failureLabel(code, label) {
+  if (code === 'previously_declined_do_not_retry') return '重试过多，Stripe 已拦截'
+  if (code === 'rule') return '命中 Stripe 自定义规则'
+  return typeof label === 'string' && label ? label : '未提供明确原因'
+}
+
 export function accountFailures(charges) {
   const groups = new Map()
   for (const row of charges?.rows || []) {
     if (row.status !== 'failed') continue
     const code = row.failure || 'unknown'
     const reason = charges.reasons?.[code]
-    const item = groups.get(code) || { code, label: typeof reason === 'string' ? reason : '', count: 0, last: 0 }
+    const item = groups.get(code) || { code, label: failureLabel(code, reason), count: 0, last: 0 }
     item.count++
     item.last = Math.max(item.last, row.created * 1000)
     groups.set(code, item)
@@ -67,7 +75,7 @@ export function siteFailures(rows, stage = 'all') {
     const initial = Number(row.initialEvents || 0), renewal = Number(row.renewalEvents || 0)
     const counts = { all: Number(row.events), initial, renewal, other: Number(row.events) - initial - renewal }
     const time = stage === 'all' ? row.lastAt : row[stage + 'At']
-    return { code: row.failureCode, label: row.reason, count: counts[stage], last: time, counts }
+    return { code: row.failureCode, label: failureLabel(row.failureCode, row.reason), count: counts[stage], last: time, counts }
   }))
 }
 
