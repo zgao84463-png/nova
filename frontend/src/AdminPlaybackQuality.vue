@@ -4,13 +4,18 @@ import PlaybackFunnel from './PlaybackFunnel.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { CircleCheck, CircleAlert, ListFilter, RefreshCw, MonitorPlay, ChartColumn, Activity, CirclePlay, Timer, Gauge, Radio, ShieldAlert, Cloud } from '@lucide/vue'
 const props = defineProps({ api: Function, site: String })
-const emit = defineEmits(['alerts'])
+const emit = defineEmits(['alerts','locateLink'])
 const dims = {channel:'渠道',device:'设备',country:'国家 / 地区',drama:'剧目 ID',link:'推广链接 ID',operator:'投手'}
 const periods = {15:'15 分钟',60:'1 小时',1440:'24 小时',10080:'7 天'}
 const minutes = ref(60), group = ref('channel'), filters = ref({}), data = ref(null)
 const busy = ref(false), error = ref(''), page = ref(1)
 const filterOpen = ref(false)
 const conversion = ref(null)
+function locateLink(row) {
+  if (busy.value || !data.value || group.value!=='link' || !row.linkName || row.linkDeleted) return
+  const {windowEnd,from,to}=data.value
+  emit('locateLink',{linkId:String(row.label), minutes:minutes.value, windowEnd, from, to, name:row.linkName, visits:row.visits, plays:row.plays})
+}
 function openConversion(row) {
   if (!data.value || busy.value) return
   const values = { ...filters.value, minutes: minutes.value, windowEnd: data.value.windowEnd }
@@ -133,7 +138,14 @@ onUnmounted(()=>{
             <thead><tr><th>{{ kind==='groups'?dims[group]:'开始时间' }}</th><th>到访</th><th>帧样本</th><th v-for="[name] in metrics" :key="name">{{ name }}</th></tr></thead>
             <tbody>
               <tr v-for="row in kind==='groups'?rows:[...data.trend].reverse()" :key="row.label">
-                <th scope="row"><button v-if="kind==='groups'" class="quality-drill" :disabled="busy" :aria-label="row.label+' · 查看转化'" @click="openConversion(row)">{{ row.label }} ↗</button><template v-else>{{ row.label }}</template></th><td>{{ row.visits }}</td><td>{{ row.frames }}</td>
+                <th scope="row">
+                  <template v-if="kind==='groups' && group==='link'">
+                    <strong>{{row.linkName || '无可用链接'}}</strong>
+                    <small>{{row.operatorName || '未分配'}} · {{row.trafficSuffix ? '…'+row.trafficSuffix : '无投流 ID'}}</small>
+                    <button v-if="row.linkName && !row.linkDeleted" type="button" class="quality-drill" :disabled="busy" @click="locateLink(row)">定位链接 #{{row.label}}</button>
+                    <small v-else-if="row.linkDeleted">链接已删除</small>
+                  </template>
+                  <button v-if="kind==='groups'" class="quality-drill" :disabled="busy" :aria-label="row.label+' · 查看转化'" @click="openConversion(row)">{{ group==='link' ? '查看转化' : row.label }} ↗</button><template v-else>{{ row.label }}</template></th><td>{{ row.visits }}</td><td>{{ row.frames }}</td>
                 <td v-for="item in presentMetrics(row)" :key="item.key" :title="item.detail">
                   <span :data-metric="item.tone" :class="{ 'metric-tag': item.flag }">
                     {{ item.value }}<em v-if="item.flag">{{ item.flag }}</em>
@@ -242,4 +254,6 @@ onUnmounted(()=>{
   .quality-panel .quality-line :is(.quality-toggle,.quality-refresh) {padding-inline:6px}
 }
 .quality-panel summary{cursor:pointer;font-weight:600;color:var(--ui-accent)}
+.quality-scroll th[scope=row] :is(strong,small){display:block;max-width:220px;overflow-wrap:anywhere;white-space:normal}
+.quality-scroll .quality-drill+.quality-drill{margin-inline-start:8px}
 </style>

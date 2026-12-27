@@ -35,3 +35,11 @@ test('query errors do not present as an empty result',async()=>{
   assert.match(html,/查询失败/)
   assert.doesNotMatch(html,/没有匹配的订单/)
 })
+
+test('pending verification is separate from terminal, expired and paid outcomes',async()=>{
+  const html=await render([{id:'pending',status:'PENDING',result:'REQUIRES_ACTION',failure_records:1,failure_verified:'需验证'}])
+  assert.match(html,/待验证/)
+  assert.match(html,/未计入最终失败/)
+  assert.match(html,/value="EXPIRED"/)
+  assert.doesNotMatch(html,/>失败<\/span>/)
+})

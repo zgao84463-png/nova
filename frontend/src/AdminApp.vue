@@ -247,6 +247,12 @@ watch([activePanel,user,panels], () => {
     if (delta < 0 || delta + current.offsetHeight > nav.clientHeight) nav.scrollTop += delta - 30
   }
 }, { flush:'post' })
+const qualityLink = ref(null)
+function locateQualityLink(record) {
+  if (isOperator.value || activePanel.value!=='quality')return
+  qualityLink.value={...record,site:selectedSite.value}
+  selectPanel('traffic')
+}
 const uploadDramaId = ref(null)
 function uploadForDrama() {
   if (!currentDrama.value) return
@@ -256,10 +262,11 @@ function uploadForDrama() {
 }
 function selectPanel(id) {
   if(!panels.value.some(p=>p.id===id))return
-  if (activePanel.value === 'my-traffic' && id === 'watch' && trafficReview.last?.scope === preferenceScope.value) {
+  if (activePanel.value === 'my-traffic' && ['watch','manager-analysis'].includes(id) && trafficReview.last?.scope === preferenceScope.value) {
     const { from, to, dramaId } = trafficReview.last.filters
     trafficReview.watch = { from, to, dramaId }
-  } else if (id !== 'watch') trafficReview.watch = null
+  } else if (!['watch','manager-analysis'].includes(id)) trafficReview.watch = null
+  if (id !== 'traffic') qualityLink.value = null
   if (id !== 'orders') sourceOrder.value = null
   if (id !== 'upload' || activePanel.value !== id) uploadDramaId.value = null
   if (activePanel.value !== id) window.scrollTo({top:0,behavior:'instant'})
@@ -407,6 +414,7 @@ watch([user,needsCatalog], ([current]) => {
   if (current) { ensureCatalog(); return }
   trafficReview.last = trafficReview.watch = null
   uploadDramaId.value = null
+  qualityLink.value = null
   sourceOrder.value = null
   permissionCheck = null
   permissions.value = []
@@ -894,10 +902,10 @@ onUnmounted(() => {
         :key="selectedSite" :api="api" :site="workspace.name" :night="nightMode" @navigate="selectPanel" />
       <AdminWatchAnalytics v-else-if="activePanel === 'watch'" :api="api" :dramas="dramas" />
       <AdminComments v-else-if="activePanel === 'comments'" :api="api" :dramas="dramas" />
-      <AdminTraffic v-else-if="activePanel === 'traffic'" :api="api" :dramas="dramas" />
+      <AdminTraffic v-else-if="activePanel === 'traffic'" :api="api" :dramas="dramas" :quality-link="qualityLink" />
       <AdminHome v-else-if="activePanel === 'home'" :api="api" :dramas="dramas" :tags="tags" />
       <AdminLogs v-else-if="activePanel==='logs'" :api="api" />
-      <AdminPlaybackQuality v-else-if="activePanel==='quality' && !isOperator && !isDemoAdmin()" :key="selectedSite" :api="api" :site="workspace.name" @alerts="qualityCount=$event" />
+      <AdminPlaybackQuality v-else-if="activePanel==='quality' && !isOperator && !isDemoAdmin()" :key="selectedSite" :api="api" :site="workspace.name" @alerts="qualityCount=$event" @locate-link="locateQualityLink" />
       <AdminBotTraffic v-else-if="activePanel==='bot-traffic'" :api="api" />
       <section v-else class="admin-card users-panel"><div class="section-head"><div><h2 class="studio-panel-title"><Users :size="18" aria-hidden="true" />用户管理 <span class="studio-count">{{ Number(userTotal || 0).toLocaleString('zh-CN') }} 人</span></h2><p class="admin-hint">注册归属以建号时的有效广告点击为准。游客首次结账单独记录。</p></div></div><form class="admin-filter-grid" @submit.prevent="queryUsers"><label>昵称 / 邮箱 / 用户编号 / 完整订单号<input v-model="userQuery" maxlength="255" placeholder="可粘贴完整订单号" /></label><label>账户状态<select v-model="userStatusFilter"><option value="">全部状态</option><option value="ACTIVE">正常</option><option value="DISABLED">已禁用</option></select></label><label>账户类型<select v-model="userKind"><option value="">全部类型</option><option value="GUEST">游客</option><option value="EMAIL">邮箱</option><option value="GOOGLE">Google</option></select></label><label>付费状态<select v-model="userPaid"><option value="">全部用户</option><option value="live">仅正式到账</option><option value="yes">有成功订单（含沙盒和模拟）</option><option value="no">无成功订单（含测试）</option></select></label><label>投手归属<select v-model="userAttribution" @change="userPaid='';queryUsers()"><option value="">全部来源</option><option value="missing">未归因付费用户</option><option value="manual">人工归属</option></select></label><AdminDateRange v-model:from="userFrom" v-model:to="userTo" label="注册日期" :disabled="usersLoading" optional @change="queryUsers" /><button class="admin-primary" :disabled="usersLoading"><Search :size="15" aria-hidden="true" />查询</button><button type="button" class="admin-secondary" :disabled="usersLoading" @click="resetUsers">重置</button></form><StudioTableFocus adaptive title="用户列表" :page="userPage" :total="userTotal" :error="error">
       <div class="table-wrap"><table><thead><tr><th>用户</th><th>邮箱</th><th>账户类型</th><th>投手归因</th><th>状态</th><th>注册 / 首次结账时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in users" :key="item.subject"><td><div class="member-cell"><span class="member-avatar">{{ (item.display_name || 'U').slice(0,1).toUpperCase() }}</span><div><strong>{{ item.display_name || '未设置昵称' }}</strong><small>{{ item.subject }}</small><small v-if="item.paid_environments">成功订单 · {{ item.paid_environments }}</small></div></div></td><td>{{ item.email || '—' }}<AdminCopy :value="item.email" label="邮箱"/></td><td>{{ ({ GUEST: '游客', EMAIL: '邮箱注册', GOOGLE: 'Google' })[item.account_kind] || item.account_kind }}</td><td><div v-if="item.account_kind!=='GUEST'">{{ item.attribution==='manual' ? '人工归属' : '正式注册' }} · {{ item.registration_operator_name || (item.registration_traffic_id ? '未分配' : '未归因') }}<small v-if="Number(item.registration_inferred)">根据注册前访问推断</small></div><small v-if="item.registration_traffic_id && item.attribution!=='manual'">注册链接 · {{ item.registration_traffic_id }}</small><div>最近有效点击 · {{ item.active_operator_name || '—' }}</div><small v-if="item.attribution!=='manual'">首次来源 · {{ item.owner_name || '—' }}</small><button v-if="item.attribution==='manual'" @click="assignmentUser=item">人工归属 · 记录</button><button v-else-if="!item.attribution && appliedUsers.attribution==='missing' && item.account_kind!=='GUEST'" @click="assignmentUser=item" :disabled="busy">人工归属</button><small v-else-if="!item.attribution && appliedUsers.attribution==='missing'">待注册</small></td><td><span :class="['user-status', item.status.toLowerCase()]">{{ item.status==='ACTIVE' ? '正常' : '已禁用' }}</span></td><td><div v-if="item.account_kind!=='GUEST'">注册 · {{ formatDate(item.formal_at) }}</div><small v-if="item.account_kind==='GUEST' || (item.registered_at && new Date(item.registered_at).getTime() < new Date(item.formal_at).getTime())">首次结账 · {{ formatDate(item.registered_at) }}</small></td><td class="user-row-actions"><button :disabled="busy" aria-haspopup="dialog" @click="activityUser = item">行为</button><button :disabled="busy" aria-haspopup="dialog" @click="openEditor('user',item)">改昵称</button><button :disabled="busy" aria-haspopup="dialog" @click="toggleUser(item)">{{ item.status==='ACTIVE'?'禁用':'重新启用' }}</button><button class="danger-link" :disabled="busy" @click="removeUser(item)"><AdminIcon name="trash" :size="15" />删除</button></td></tr><tr v-if="!users.length"><td colspan="7" class="admin-hint">{{ usersLoading ? '正在加载…' : '没有匹配的用户' }}</td></tr></tbody></table></div><AdminPagination :page="userPage" :size="userSize" :total="userTotal" :busy="usersLoading" @update:page="searchUsers($event)" @update:size="searchUsers(1,$event)" />

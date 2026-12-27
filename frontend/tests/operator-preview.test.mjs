@@ -102,7 +102,7 @@ try {
       useOperatorPermission: () => () => true, adminDay: () => '2026-11-16',
       adminDate: () => '', ref: value => ({ value }), reactive: x => x,
       computed: get => ({ get value() { return get() } }), inject: (_, fallback) => fallback,
-      onMounted: () => {}, URLSearchParams
+      onMounted: () => {}, onBeforeUnmount:()=>{}, URLSearchParams
     })
     effectScope().run(() => vm.runInContext(setup + '\nglobalThis.requestParams=params;', context))
     for (const extra of [{}, { type: 'orders' }, { dimension: 'drama' }, { initialPaymentsOnly: 'false', operatorId: '99' }]) {

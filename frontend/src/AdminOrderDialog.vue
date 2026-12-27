@@ -23,6 +23,8 @@ function amount(row) {
 }
 function state(row){
   if(row.result==='SUCCESS')return '已支付'
+  if(row.result==='REQUIRES_ACTION')return '待验证'
+  if(row.result==='EXPIRED')return '已过期'
   if(row.failure_expired && row.status==='PENDING')return '已过期'
   return states[row.status]||'未支付'
 }
@@ -40,7 +42,7 @@ watch(rows,()=>{expanded.value='';if(scroller.value)scroller.value.scrollTo?.(0,
         <button type="button" class="od-close" aria-label="关闭订单明细" @click="emit('close')"><X :size="18"/></button>
       </header>
       <form @submit.prevent="emit('load',1)">
-        <select v-if="!paid" v-model="status" :disabled="busy" aria-label="订单结果"><option value="">全部结果</option><option value="SUCCESS">成功</option><option value="FAILED">失败</option></select>
+        <select v-if="!paid" v-model="status" :disabled="busy" aria-label="订单结果"><option value="">全部结果</option><option value="SUCCESS">已支付</option><option value="REQUIRES_ACTION">待验证</option><option value="PENDING">待支付</option><option value="EXPIRED">已过期</option><option value="FAILED">已取消或失败</option></select>
         <label><Search :size="16"/><input v-model.trim="orderId" :disabled="busy" maxlength="100" aria-label="搜索订单编号" placeholder="搜索订单编号" /></label>
         <button class="od-submit" :disabled="busy">{{ busy?'查询中…':'查询' }}</button>
         <button v-if="allowExport" type="button" :disabled="busy||!rows.length" @click="emit('export')"><Download :size="15"/>导出当前页</button>
@@ -48,19 +50,19 @@ watch(rows,()=>{expanded.value='';if(scroller.value)scroller.value.scrollTo?.(0,
       <p v-if="error" class="od-error" role="alert">{{ error }}</p>
       <div ref="scroller" class="od-scroll" :aria-busy="busy" tabindex="0" role="region" :aria-label="paid ? '成交订单列表' : '提交订单列表'">
         <table><colgroup><col style="width:27%"><col style="width:18%"><col><col style="width:17%"><col style="width:76px"></colgroup>
-          <thead><tr><th>用户 / 订单编号</th><th>套餐 / 结果</th><th>失败原因与记录</th><th>下单 / 支付时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>用户 / 订单编号</th><th>套餐 / 结果</th><th>支付尝试记录</th><th>下单 / 支付时间</th><th>操作</th></tr></thead>
           <tbody>
             <template v-for="r in rows" :key="r.id">
               <tr class="od-row">
                 <td><div class="od-line"><b>{{ r.email || '未关联邮箱' }}</b><AdminCopy :value="r.email" label="邮箱"/></div>
                   <div class="od-line"><code>{{ r.id }}</code><AdminCopy :value="r.id" label="订单编号"/></div></td>
-                <td><b>{{ r.title || '未关联套餐' }}</b><div class="od-cost"><span class="od-tag" :class="{paid:r.result==='SUCCESS'}">{{ r.result==='SUCCESS'?'成功':'失败' }}</span>{{ amount(r) }}</div><small>{{ state(r) }}</small></td>
+                <td><b>{{ r.title || '未关联套餐' }}</b><div class="od-cost"><span class="od-tag" :class="{paid:r.result==='SUCCESS'}">{{ state(r) }}</span>{{ amount(r) }}</div><small v-if="r.result==='REQUIRES_ACTION' || r.result==='PENDING'">仍可能支付成功，未计入最终失败</small></td>
                 <td class="od-causes">
-                  <small v-if="r.result==='SUCCESS' && r.failure_records">曾有失败记录，最终支付成功</small>
+                  <small v-if="r.result==='SUCCESS' && r.failure_records">曾有未完成的支付尝试，最终支付成功</small>
                   <div v-if="r.failure_verified" class="od-reason">{{ r.failure_verified }}</div>
                   <div v-if="r.failure_browser" class="od-browser"><span>浏览器上报 · 未核验</span>{{ r.failure_browser }}</div>
                   <div v-if="r.failure_expired" class="od-expired">支付会话已过期</div>
-                  <span v-if="!r.failure_browser && !r.failure_verified && !r.failure_expired">{{ r.failure_reason_label || r.failure_reason || (r.result==='SUCCESS'?'—':'未记录具体失败原因') }}</span>
+                  <span v-if="!r.failure_browser && !r.failure_verified && !r.failure_expired">{{ r.failure_reason_label || r.failure_reason || (r.result==='SUCCESS'?'—':'暂无可核实的尝试原因') }}</span>
                   <small v-if="r.failure_records>1">共 {{ r.failure_records }} 条记录</small>
                 </td>
                 <td><time>{{ adminDate(r.created_at) }}</time><small>{{ r.paid_at ? adminDate(r.paid_at) : r.result==='SUCCESS'?'支付时间未记录':'未支付' }}</small></td>

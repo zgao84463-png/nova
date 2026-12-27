@@ -110,6 +110,23 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
         groups.forEach((k,v)->list.add(v.summary(k)));
         return list;
     }
+    private void includeLinkNames(List<Map<String,Object>> groups) {
+        // Only links in this site's authorized report. Keep the numeric ID as the group key.
+        for(int offset=0;offset<groups.size();offset+=500) {
+            List<Map<String,Object>> page=groups.subList(offset,Math.min(groups.size(),offset+500));
+            Map<String,Map<String,Object>> byId=new HashMap<>();
+            for(Map<String,Object> group:page)byId.put(String.valueOf(group.get("label")),group);
+            String marks=String.join(",",Collections.nCopies(byId.size(),"?"));
+            for(Map<String,Object> link:jdbc.queryForList(
+                "SELECT id,name,operator_name,RIGHT(traffic_id,6) AS suffix,deleted FROM nova_ad_link WHERE id IN ("+marks+")",byId.keySet().toArray())){
+                Map<String,Object> group=byId.get(String.valueOf(link.get("id")));
+                if(group==null)continue;
+                group.put("linkName",link.get("name"));group.put("operatorName",link.get("operator_name"));
+                group.put("trafficSuffix",link.get("suffix"));
+                group.put("linkDeleted",Boolean.TRUE.equals(link.get("deleted"))||"1".equals(String.valueOf(link.get("deleted"))));
+            }
+        }
+    }
     @Override public Map<String,Object> report(Map<String,String> filters) {
         int minutes=Arrays.asList("15","60","1440","10080").contains(filters.get("minutes"))?
             Integer.parseInt(filters.get("minutes")):60;
@@ -137,6 +154,7 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
             trend.get(display(start.plusMinutes(bucket*step))).add(r);
         },start,end);
         List<Map<String,Object>> rows=summarize(groups);
+        if("link".equals(DIMS.get(group)))includeLinkNames(rows);
         rows.sort(Comparator.comparingInt(m->-(Integer)m.get("visits")));
         Map<String,Object> out=new LinkedHashMap<>();
         out.put("total",total.summary("全部"));out.put("groups",rows);out.put("trend",summarize(trend));

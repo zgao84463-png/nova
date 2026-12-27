@@ -463,6 +463,20 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         range(q,time,f);if("events".equals(type)||"deliveries".equals(type))eventPayments(q,"e.order_id",f);attribution(q,f);return q;
     }
     /** 明细只返回管理所需字段，不暴露像素密钥、访客 IP、UA 或广告点击令牌。 */
+    // A declined attempt may be retried. Only use verified evidence from this environment.
+    // Reuse the same classification for the page, count, drilldown, and export.
+    private static final String ACTION_CODES="('requires_action','authentication_required','mobile_device_authentication_required',"+
+        "'invoice_payment_intent_requires_action','payment_intent_action_required','authentication_or_other_action_required')";
+    private static final String ORDER_RESULT="CASE WHEN o.status='PAID' THEN 'SUCCESS' "+
+        "WHEN o.status IN ('CANCELLED','CANCELED','FAILED') THEN 'FAILED' "+
+        "WHEN o.status='EXPIRED' OR (o.status='PENDING' AND o.expires_at<=UTC_TIMESTAMP(3)) THEN 'EXPIRED' "+
+        "WHEN o.status='REQUIRES_ACTION' OR (o.status='PENDING' AND (SELECT CASE "+
+        "WHEN a.event_type IN ('invoice.payment_action_required','payment_intent.requires_action') OR a.code IN "+ACTION_CODES+
+        " OR a.decline_code IN "+ACTION_CODES+" THEN 1 ELSE 0 END FROM nova_payment_failure a "+
+        "WHERE a.order_id=o.id AND a.source IN ('STRIPE','BACKEND') AND a.stage<>'RENEWAL' "+
+        "AND a.environment=CASE WHEN o.mode='stripe_test' THEN 'test' ELSE 'live' END "+
+        "ORDER BY a.happened_at DESC,a.id DESC LIMIT 1)=1) THEN 'REQUIRES_ACTION' ELSE 'PENDING' END";
+
     private static final class FailureSummary {
         final Set<String> verified=new LinkedHashSet<>(),client=new LinkedHashSet<>();
         Map<String,Object> first;
@@ -508,13 +522,14 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         Filter f=new Filter(values);String type=f.get("type");if(type.isEmpty())type="events";Query q=detailBase(f,type);
         String columns,order;
         if("visits".equals(type)) {columns="v.id,v.visitor_id,v.created_at,v.source_url";order="v.created_at DESC,v.id DESC";}
-        else if("orders".equals(type)) {columns="o.id,o.subject,ma.subject IS NOT NULL AS manual_attribution,u.email,o.title,o.kind,o.status,CASE WHEN o.status='PAID' THEN 'SUCCESS' ELSE 'FAILED' END AS result,o.mode,o.price_minor,o.currency,o.created_at,o.paid_at,"+
+        else if("orders".equals(type)) {columns="o.id,o.subject,ma.subject IS NOT NULL AS manual_attribution,u.email,o.title,o.kind,o.status,"+ORDER_RESULT+" AS result,o.mode,o.price_minor,o.currency,o.created_at,o.paid_at,"+
                 "NULL AS failure_reason,NULL AS failure_code,NULL AS failure_decline_code,NULL AS failure_type,NULL AS failure_source,NULL AS failure_stage,NULL AS failure_happened_at";order="paid".equals(f.get("dateField"))?"o.paid_at DESC,o.id DESC":"o.created_at DESC,o.id DESC";
             if(!f.get("status").isEmpty()){
-                if(!Arrays.asList("SUCCESS","FAILED","PENDING","PAID","CANCELLED","EXPIRED").contains(f.get("status")))bad("订单状态无效");
-                if("SUCCESS".equals(f.get("status")))q.sql+=" AND o.status='PAID'";
-                else if("FAILED".equals(f.get("status")))q.sql+=" AND o.status<>'PAID'";
-                else q.add(" AND o.status=?",f.get("status"));
+                String result=f.get("status");
+                if(!Arrays.asList("SUCCESS","FAILED","PENDING","PAID","CANCELLED","EXPIRED","REQUIRES_ACTION").contains(result))bad("订单状态无效");
+                if("PAID".equals(result)||"SUCCESS".equals(result))q.sql+=" AND o.status='PAID'";
+                else if("CANCELLED".equals(result))q.add(" AND o.status=?",result);
+                else q.add(" AND ("+ORDER_RESULT+")=?",result);
             }
         } else {columns="e.id,e.event_name,e.subject,e.order_id,e.mode,e.content_id,e.value_minor,e.currency,e.created_at";order="e.created_at DESC,e.id DESC";
             if(!f.get("event").isEmpty()){if(!Arrays.asList("PageView","ViewContent","PaywallView","CompleteRegistration","InitiateCheckout","Purchase","Subscribe").contains(f.get("event")))bad("事件名称无效");q.add(" AND e.event_name=?",f.get("event"));}

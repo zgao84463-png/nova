@@ -186,6 +186,11 @@ public class TrafficServiceImpl implements TrafficService {
         int page=AdminSearchFilters.integer(values,"page",1),size=AdminSearchFilters.integer(values,"size",20);Pagination.validate(page,size);
         String p=AdminSearchFilters.choice(values,"platform","facebook","tiktok","google"),q=AdminSearchFilters.text(values,"q");text(q,100);
         StringBuilder where=new StringBuilder();List<Object> args=new ArrayList<>();
+        String linkId=AdminSearchFilters.text(values,"linkId");
+        if(!linkId.isEmpty()){
+            if(!linkId.matches("[1-9][0-9]{0,18}"))bad("链接编号无效");
+            where.append(" AND l.id=?");args.add(linkId);
+        }
         if(values.containsKey("operatorId")) {
             long operatorId=number(values.get("operatorId"));if(operatorId<1)bad("投手编号无效");
             where.append(" AND l.operator_id=?");args.add(operatorId);
@@ -196,22 +201,30 @@ public class TrafficServiceImpl implements TrafficService {
         List<Object> countArgs=new ArrayList<>(Arrays.asList(p,p,"%"+q+"%","%"+q+"%"));countArgs.addAll(args);
         long total=jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_link l WHERE l.deleted=FALSE AND (?='' OR l.platform=?) AND (l.name LIKE ? OR l.traffic_id LIKE ?)"+where,Long.class,countArgs.toArray());page=Pagination.current(page,size,total);
         String from=values.getOrDefault("from",AdminTime.today().minusDays(29).toString()),to=values.getOrDefault("to",AdminTime.today().toString());
-        Map<String,Object> out=new LinkedHashMap<>();out.put("total",total);out.put("page",page);out.put("size",size);out.put("items",linkRows(from,to,p,q,size,(page-1)*size,where.toString(),args,"true".equals(values.get("initialPaymentsOnly")),values.getOrDefault("currency","USD").toUpperCase(Locale.ROOT)));return out;
+        Map<String,Object> out=new LinkedHashMap<>();out.put("total",total);out.put("page",page);out.put("size",size);out.put("items",linkRows(from,to,p,q,size,(page-1)*size,where.toString(),args,"true".equals(values.get("initialPaymentsOnly")),values.getOrDefault("currency","USD").toUpperCase(Locale.ROOT),values));return out;
     }
     private List<Map<String,Object>> linkRows(String from,String to,String p,String q,int size,int offset) {return linkRows(from,to,p,q,size,offset,"",Collections.emptyList());}
-    private List<Map<String,Object>> linkRows(String from,String to,String p,String q,int size,int offset,String extra,List<Object> extraArgs) {return linkRows(from,to,p,q,size,offset,extra,extraArgs,false,"USD");}
-    private List<Map<String,Object>> linkRows(String from,String to,String p,String q,int size,int offset,String extra,List<Object> extraArgs,boolean initialOnly,String currency) {
+    private List<Map<String,Object>> linkRows(String from,String to,String p,String q,int size,int offset,String extra,List<Object> extraArgs) {return linkRows(from,to,p,q,size,offset,extra,extraArgs,false,"USD",Collections.emptyMap());}
+    private List<Map<String,Object>> linkRows(String from,String to,String p,String q,int size,int offset,String extra,List<Object> extraArgs,boolean initialOnly,String currency,Map<String,String> filters) {
         if(!currency.matches("[A-Z]{3}"))bad("请指定单一币种");
         LocalDate start,end;try{start=LocalDate.parse(from);end=LocalDate.parse(to).plusDays(1);}catch(Exception e){bad("日期格式无效");return null;}
         if(!end.isAfter(start)||end.isAfter(start.plusDays(367))) bad("日期范围最多 366 天");if(!p.isEmpty()) platform(p);text(q,100);
         LocalDateTime a=AdminTime.utcStart(start),b=AdminTime.utcStart(end);
+        if(filters.containsKey("windowEnd")){
+            String epoch=filters.get("windowEnd"),minutes=filters.getOrDefault("minutes","");
+            if(filters.getOrDefault("linkId","").isEmpty() || !epoch.matches("[0-9]{1,10}") ||
+               !Arrays.asList("15","60","1440","10080").contains(minutes))bad("监控时间窗无效");
+            b=LocalDateTime.ofEpochSecond(Long.parseLong(epoch),0,ZoneOffset.UTC);
+            a=b.minusMinutes(Integer.parseInt(minutes));
+            if(a.isBefore(AdminTime.utcStart(start)) || b.isAfter(AdminTime.utcStart(end)))bad("监控时间窗与日期不符");
+        }
         List<Object> linkArgs=new ArrayList<>(Arrays.asList(p,p,"%"+q+"%","%"+q+"%"));linkArgs.addAll(extraArgs);linkArgs.add(size);linkArgs.add(offset);
         List<Map<String,Object>> links=jdbc.queryForList("SELECT l.*,p.name AS product_name FROM nova_ad_link l LEFT JOIN nova_ad_product p ON p.id=l.product_id WHERE l.deleted=FALSE AND (?='' OR l.platform=?) AND (l.name LIKE ? OR l.traffic_id LIKE ?)"+extra+" ORDER BY l.id DESC LIMIT ? OFFSET ?",linkArgs.toArray());
         Map<Long,Map<String,Object>> visits=index(jdbc.queryForList("SELECT link_id,COUNT(*) AS visits,COUNT(DISTINCT visitor_id) AS visitors FROM nova_ad_visit WHERE created_at>=? AND created_at<? GROUP BY link_id",a,b));
         Map<Long,Map<String,Object>> events=index(jdbc.queryForList("SELECT link_id,SUM(event_name='ViewContent') AS views,SUM(event_name='PaywallView') AS paywallViews,SUM(event_name='PaywallView' AND content_id LIKE 'COINS%') AS coinPaywalls,SUM(event_name='PaywallView' AND content_id LIKE 'TIME%') AS timePaywalls FROM nova_ad_event WHERE created_at>=? AND created_at<? GROUP BY link_id",a,b));
         Map<Long,Map<String,Object>> registrations=index(jdbc.queryForList(
             "SELECT l.id link_id,COUNT(*) registrations"+RegistrationSql.FORMAL_LINKS+" GROUP BY l.id",
-            AdminTime.epochStart(start),AdminTime.epochStart(end)));
+            a.toEpochSecond(ZoneOffset.UTC),b.toEpochSecond(ZoneOffset.UTC)));
         String source=" FROM nova_payment_order o"+ManualAttributionServiceImpl.ORDER_JOINS+
             " WHERE l.id IS NOT NULL AND o.currency=? "+(initialOnly?" AND "+SubmittedCardPayment.activePurchase("o")+
                 " AND o.mode NOT IN ('mock','stripe_test')":"");

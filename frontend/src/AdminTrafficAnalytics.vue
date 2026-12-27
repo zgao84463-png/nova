@@ -14,13 +14,13 @@ import AdminRenewalBreakdown from './AdminRenewalBreakdown.vue'
 import AdminOrderDialog from './AdminOrderDialog.vue'
 import AdminDateRange from './AdminDateRange.vue'
 import { adminDate, adminDay, adminExportValue, adminRange } from './admin-time.js'
-import { computed, inject, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import SearchableSelect from './SearchableSelect.vue'
 import AdminPagination from './AdminPagination.vue'
 import AdminReportTable from './AdminReportTable.vue'
 import { useOperatorPermission } from './operator-permissions.js'
 const can=useOperatorPermission()
-const props=defineProps({api:Function,dramas:Array,products:Array,fixedFilters:{type:Object,default:()=>({})},operatorName:String,restricted:Boolean,detailScope:Object})
+const props=defineProps({api:Function,dramas:Array,products:Array,fixedFilters:{type:Object,default:()=>({})},operatorName:String,restricted:Boolean,detailScope:Object,initialOptions:Object})
 const may = key => !props.restricted || can('my-traffic.'+key)
 const initialPaymentsOnly = computed(() => props.restricted || props.fixedFilters.initialPaymentsOnly === 'true')
 const filterOpen=ref(false)
@@ -131,35 +131,64 @@ const chart = computed(() => {
 function params(extra={}){return new URLSearchParams({...applied.value,...extra,...props.fixedFilters})}
 function loadGroups(page=1,size=groups.value.size,clear=false) {
   if (!may('groups')) return
-  return groupPage.load(params({dimension:dimension.value,sort:sort.value,page,size}),clear)
+  return groupPage.load(params({dimension:dimension.value,sort:sort.value,page,size}),clear).then(()=>{
+    if(personal && review?.last?.scope===scope.value && !groupBlocked.value){
+      review.last.dimension=groupPage.query.dimension
+      review.last.sort=groupPage.query.sort
+    }
+  })
 }
 function loadDetails(page=1,size=details.value.size,clear=false) {
   if (!may('details')) return
   selected.value = null
   return detailPage.load(params({type:detailType.value,event:event.value,status:status.value,id:detailId.value,page,size}),clear)
 }
+const followToday=ref(false), businessDay=ref(adminDay())
+let clockTimer, reportController
+function updateDay() {
+  businessDay.value=adminDay()
+  if(!followToday.value || busy.value || businessDay.value===applied.value.to)return false
+  if(filters.from!==applied.value.from || filters.to!==applied.value.to || applied.value.from!==applied.value.to){
+    followToday.value=false
+    return false
+  }
+  filters.from=filters.to=businessDay.value
+  applied.value={...applied.value,from:businessDay.value,to:businessDay.value}
+  void loadResults()
+  return true
+}
+function follow(value) {
+  followToday.value=value
+  if(value)updateDay()
+}
 async function loadResults(refresh=false, restore=null){
   const g=++generation
+  reportController?.abort()
+  reportController=new AbortController()
   busy.value=true;refreshing.value=refresh;error.value=''
   if(!refresh) report.value=null
-  if (personal && review) review.last = { scope:scope.value, filters:{...applied.value}, dimension:dimension.value, sort:sort.value }
+  if (personal && review) {
+    const {from,to,dramaId}=applied.value
+    review.last={scope:scope.value,filters:{...applied.value},dimension:dimension.value,sort:sort.value}
+    review.watch={from,to,dramaId}
+  }
   const cursor = refresh ? {groups:groups.value,details:details.value} : restore
+  // Each paged reader owns cancellation, its error and its export readiness.
+  void loadGroups(cursor?.groups?.page,cursor?.groups?.size,!refresh)
+  void loadDetails(cursor?.details?.page,cursor?.details?.size,!refresh)
   try {
-    await Promise.all([
-      props.api('/api/admin/traffic/analytics/report?'+params()).then(r=>{
-        if(g===generation){report.value=r;queriedAt.value=new Date().toISOString()}
-      }).catch(e=>{if(g===generation){report.value=null;error.value=e.message}}),
-      loadGroups(cursor?.groups?.page, cursor?.groups?.size, !refresh),
-      loadDetails(cursor?.details?.page, cursor?.details?.size, !refresh)
-    ])
-    if (g===generation && personal && review?.last && review.last.scope === scope.value) {
-      review.last.dimension=groupPage.query?.dimension || dimension.value
-      review.last.sort=groupPage.query?.sort || sort.value
-    }
+    const result=await props.api('/api/admin/traffic/analytics/report?'+params(),{signal:reportController.signal})
+    if(g===generation){ report.value=result;queriedAt.value=new Date().toISOString() }
+  } catch(e) {
+    if(g===generation){report.value=null;error.value=e.message}
   } finally {if(g===generation){busy.value=false;refreshing.value=false}}
 }
-function query(){applied.value={...filters};return loadResults()}
-function refresh(){if(busy.value||groupBusy.value||detailBusy.value)return;return loadResults(true)}
+function query(){
+  businessDay.value=adminDay()
+  if(filters.from!==businessDay.value || filters.to!==businessDay.value)followToday.value=false
+  applied.value={...filters};return loadResults()
+}
+function refresh(){if(busy.value||updateDay())return;return loadResults(true)}
 function quick(days,ago=0){Object.assign(filters,adminRange(days,ago));query()}
 function drill(row){
   if (groupBlocked.value || !may('groups') || !groups.value.items.includes(row)) return
@@ -231,7 +260,9 @@ onMounted(async()=>{
     return
   }
   try {
-    options.value=await props.api('/api/admin/traffic/analytics/options')
+    clockTimer=setInterval(updateDay,15000)
+    document.addEventListener('visibilitychange',updateDay)
+    options.value=props.initialOptions || await props.api('/api/admin/traffic/analytics/options')
     if (personal && review?.last?.scope === scope.value) {
       Object.assign(filters,review.last.filters)
       dimension.value=review.last.dimension
@@ -239,6 +270,11 @@ onMounted(async()=>{
     }
     await query()
   } catch(e){error.value=e.message}
+})
+onBeforeUnmount(()=>{
+  generation++;orderVersion++;reportController?.abort()
+  clearInterval(clockTimer)
+  document.removeEventListener('visibilitychange',updateDay)
 })
 </script>
 <template>
@@ -251,12 +287,15 @@ onMounted(async()=>{
           <button v-for="[label,days,ago] in shortcuts" :key="label" type="button"
             :aria-pressed="isCurrentRange(days,ago)" :disabled="busy" @click="quick(days,ago)">{{ label }}</button>
         </div>
-        <span class="zone">UTC−7</span>
+        <span class="zone">业务日 {{businessDay}} · UTC−7</span>
+        <label class="follow-today" title="仅单日今天可开启，选择历史日期后自动关闭">
+          <input type="checkbox" :checked="followToday" :disabled="busy || (!followToday && (applied.from!==businessDay || applied.to!==businessDay))" @change="follow($event.target.checked)">跟随今天
+        </label>
         <div class="tool-actions">
           <button type="button" class="control" :aria-expanded="filterOpen" @click="toggleFilters">
             <SlidersHorizontal :size="15" />筛选<span v-if="activeFilters.length">{{ activeFilters.length }}</span><ChevronDown :size="14" />
           </button>
-          <button type="button" class="control" :disabled="busy||groupBusy||detailBusy" :aria-busy="refreshing" :title="queriedAt ? '上次查询 '+date(queriedAt)+' UTC−7' : '刷新数据'" @click="refresh">
+          <button type="button" class="control" :disabled="busy" :aria-busy="refreshing" :title="queriedAt ? '上次查询 '+date(queriedAt)+' UTC−7' : '刷新数据'" @click="refresh">
             <RefreshCw :size="15" :class="{spinning:refreshing}" />{{ refreshing?'刷新中…':'刷新数据' }}
           </button>
         </div>
@@ -591,4 +630,6 @@ onMounted(async()=>{
  .analytics-fields{grid-template-columns:1fr}
  .analytics-actions{gap:8px}
 }
+.analytics-filter .toolbar .follow-today{display:inline-flex;flex-direction:row;align-items:center;gap:5px;white-space:nowrap;font-size:13px}
+.analytics-filter .toolbar .follow-today input{min-width:16px;width:16px;height:16px;min-height:16px;accent-color:var(--indigo-9)}
 </style>

@@ -1,6 +1,6 @@
 <script setup>
 import StudioDialog from './StudioDialog.vue'
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import OperatorDashboard from './OperatorDashboard.vue'
 import MarketingAnalytics from './MarketingAnalytics.vue'
 import OperatorWatchAnalytics from './OperatorWatchAnalytics.vue'
@@ -11,6 +11,15 @@ import { useOperatorPermission } from './operator-permissions.js'
 
 defineProps({ api: Function })
 const can = useOperatorPermission()
+const review = inject('trafficReview',null)
+const scope = inject('adminPreferenceScope',ref(''))
+function openSection(id){
+  if(id==='watch' && !review?.watch && review?.last?.scope===scope.value){
+    const {from,to,dramaId}=review.last.filters
+    review.watch={from,to,dramaId}
+  }
+  selected.value=id
+}
 const selected = ref('')
 const sections = computed(() => [
   { id: 'my-traffic', name: '我的投流数据', icon: 'target', component: OperatorDashboard },
@@ -26,7 +35,7 @@ const current=computed(()=>sections.value.find(item=>item.id===selected.value))
   <section v-if="can('manager-analysis.view')" class="manager-analysis">
     <header><h2>已授权数据模块 <small>{{ sections.length }}</small></h2><p>选择模块，在弹窗中查看已分配的数据与功能。</p></header>
     <button v-for="section in sections" type="button" :key="section.id" class="manager-section"
-      aria-haspopup="dialog" @click="selected=section.id">
+      aria-haspopup="dialog" @click="openSection(section.id)">
       <span><AdminIcon :name="section.icon" :size="18" />{{ section.name }}</span>
       <span class="manager-section-action">查看<AdminIcon name="chevron" :size="18" /></span>
     </button>

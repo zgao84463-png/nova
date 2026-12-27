@@ -22,6 +22,7 @@ const drilldown=ref(null)
 const innerTab=ref(props.drillScope?.episode ? (can('watch.details')?'sessions':'trend') : 'episodes')
 const review = inject('trafficReview', null)
 const inherited = !props.drillScope && review?.watch
+const collectedDay = computed(()=>adminDay(report.value?.collectedSince || null))
 const filters = reactive({...defaults(), ...inherited, ...props.drillScope}), applied = ref(defaults()), report = ref(null)
 const groupPage = useReportPage(props.api, '/api/admin/watch/groups')
 const sessionPage = useReportPage(props.api, '/api/admin/watch/sessions')
@@ -51,10 +52,15 @@ const kpis = computed(() => {
 const trend = computed(() => {
   const data = new Map((report.value?.trend || []).map(row => [String(row.day).slice(0, 10), row])), rows = []
   for (let time = Date.parse(applied.value.from + 'T00:00:00Z'), end = Date.parse(applied.value.to + 'T00:00:00Z'); time <= end && rows.length < 366; time += 86400000) {
-    const day = new Date(time).toISOString().slice(0, 10); rows.push({ day, value: Number(data.get(day)?.[metric.value] || 0) })
+    const day = new Date(time).toISOString().slice(0, 10)
+    const known = data.has(day) || (collectedDay.value && day>=collectedDay.value)
+    rows.push({ day, value: known ? Number(data.get(day)?.[metric.value] || 0) : null })
   }
-  const max = Math.max(1, ...rows.map(row => row.value))
-  return { rows, max, points: rows.map((row, i) => `${30 + i * 900 / Math.max(1, rows.length - 1)},${180 - row.value / max * 145}`).join(' ') }
+  const max = Math.max(1,...rows.map(row=>row.value ?? 0))
+  const samples = rows.map((row,i)=>({ ...row, x:30+i*900/Math.max(1,rows.length-1) })).filter(row=>row.value!=null)
+  const points = samples.map(row=>row.x+','+(180-row.value/max*145)).join(' ')
+  return {rows,max,points,firstX:samples[0]?.x,lastX:samples.at(-1)?.x,missing:rows.length-samples.length,
+    only:samples.length===1 ? samples[0] : null}
 })
 const positions = computed(() => {
   const values = new Map((report.value?.exitPositions || []).map(row => [row.bucket, Number(row.total)])), total = [...values.values()].reduce((a, b) => a + b, 0)
@@ -87,6 +93,7 @@ function query() {
     return
   }
   applied.value = { ...filters, q: filters.q.trim() }
+  if(!props.drillScope && review) review.watch={from:filters.from,to:filters.to,dramaId:filters.dramaId}
   return Promise.all([loadSummary(), loadGroups(1,groups.value.size,true), loadSessions(1,sessions.value.size,true)])
 }
 function reset() { Object.assign(filters, defaults()); dimension.value = 'drama'; void query() }
@@ -140,18 +147,25 @@ onBeforeUnmount(() => { generation++ })
     </div>
     <div v-if="report && (!drillScope || innerTab==='trend')" class="watch-charts">
       <section class="admin-card"><div class="section-head"><h2><ChartLine :size="18" />观看趋势</h2><select v-model="metric" aria-label="趋势指标"><option value="sessions">播放会话</option><option value="viewers">观看人数</option><option value="watchedSeconds">观看时长（秒）</option><option value="completed">播放结束次数</option><option value="exits">离开次数</option></select></div>
-        <div v-if="trend.rows.length===1" class="watch-single">
+        <p class="admin-hint watch-origin">
+          {{ collectedDay ? '本站首次采集 '+watchDate(report.collectedSince)+'（UTC−7）' : '本站暂无首次采集时间' }}。
+          <template v-if="trend.missing">{{trend.missing}} 天缺少采集记录，留空表示未知，不计作零播放。</template>
+          <template v-else>采集开始后，未匹配到会话的日期显示为零。</template>
+        </p>
+        <p v-if="!trend.points" class="admin-hint">所选区间暂无可用观看记录。</p>
+        <div v-else-if="trend.rows.length===1" class="watch-single">
           <span>{{ applied.from }}</span><strong>{{ number(trend.rows[0].value) }}</strong>
           <span>选择多天可查看变化趋势</span>
         </div>
         <div v-else class="watch-trend">
           <span>最高 {{ number(Math.max(0,...trend.rows.map(r=>r.value))) }}</span>
           <svg viewBox="30 30 900 150" preserveAspectRatio="none" role="img" aria-label="观看趋势图">
-            <polygon :points="'30,180 ' + trend.points + ' 930,180'" fill="var(--ui-accent)" fill-opacity=".08"/>
+            <polygon :points="trend.firstX+',180 '+trend.points+' '+trend.lastX+',180'" fill="var(--ui-accent)" fill-opacity=".08"/>
             <polyline :points="trend.points" fill="none" stroke="var(--ui-accent)" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+            <circle v-if="trend.only" :cx="trend.only.x" :cy="180-trend.only.value/trend.max*145" r="4" fill="var(--ui-accent)" />
             <rect v-for="(row, i) in trend.rows" :key="row.day" :x="30+(i-.5)*900/(trend.rows.length-1)" y="30"
               :width="900/(trend.rows.length-1)" height="150" fill="transparent">
-              <title>{{ row.day }} · {{ number(row.value) }}</title>
+              <title>{{ row.day }} · {{ row.value==null?'缺少采集记录':number(row.value) }}</title>
             </rect>
           </svg>
           <div><span>{{ applied.from }}</span><span>{{ applied.to }}</span></div>

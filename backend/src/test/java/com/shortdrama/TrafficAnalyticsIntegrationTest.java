@@ -591,4 +591,24 @@ class TrafficAnalyticsIntegrationTest {
         manual.rememberVisit(subject,v1);
         assertEquals(v2,jdbc.queryForObject("SELECT last_visit FROM nova_ad_user WHERE subject=?",String.class,subject));
     }
+
+    @Test void pendingAuthenticationIsNotTerminalAndPaidRetryKeepsAttemptHistory(){
+        String id=order("stripe","USD","PENDING",date.atTime(9,0),null);
+        jdbc.update("UPDATE nova_payment_order SET expires_at=UTC_TIMESTAMP()+INTERVAL 1 HOUR WHERE id=?",id);
+        jdbc.update("INSERT INTO nova_payment_failure(dedupe_key,order_id,subject,environment,source,stage,event_type,code,decline_code,error_type,message,reason,advice,payment_intent_id,happened_at,created_at) VALUES (?,?,?,'live','STRIPE','INITIAL','invoice.payment_action_required','authentication_required','','card_error','','fixture','fixture','pi_test',?,?)",
+            uuid(),id,subject,date.atTime(16,1),date.atTime(16,1));
+        filter.put("type","orders");filter.put("id",id);
+        filter.put("status","FAILED");assertEquals(0,n(analytics.details(filter),"total"));
+        filter.put("status","REQUIRES_ACTION");
+        assertEquals("REQUIRES_ACTION",items(analytics.details(filter)).get(0).get("result"));
+        jdbc.update("UPDATE nova_payment_order SET expires_at=UTC_TIMESTAMP()-INTERVAL 1 HOUR WHERE id=?",id);
+        assertEquals(0,n(analytics.details(filter),"total"));
+        filter.put("status","EXPIRED");assertEquals(1,n(analytics.details(filter),"total"));
+        jdbc.update("UPDATE nova_payment_order SET status='PAID',paid_at=? WHERE id=?",date.atTime(16,4),id);
+        assertEquals(0,n(analytics.details(filter),"total"));
+        filter.put("status","SUCCESS");
+        Map<String,Object> paid=analytics.details(filter);
+        assertEquals(1,n(paid,"total"));assertEquals(1,n(items(paid).get(0),"failure_records"));
+        assertEquals("SUCCESS",items(paid).get(0).get("result"));
+    }
 }

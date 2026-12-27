@@ -23,7 +23,7 @@ onMounted(loadOptions)
 </script>
 
 <template>
-  <AdminTrafficAnalytics v-if="options" :api="scopedApi" :dramas="options.dramas" :products="[]" restricted />
+  <AdminTrafficAnalytics v-if="options" :api="scopedApi" :dramas="options.dramas" :initial-options="options" :products="[]" restricted />
   <section v-else class="admin-card">
     <p v-if="error" class="admin-error" role="alert">{{ error }}</p>
     <p v-else class="admin-hint" role="status">正在加载投流数据…</p>

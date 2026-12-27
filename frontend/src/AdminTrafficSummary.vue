@@ -53,6 +53,10 @@ const currentShare = computed(() => billCount.value ? 100 * split.value.selected
             <b :data-metric="metricTone('rate',summary?.visitors ? summary.paidUsers : null)">{{ summary?.visitors ? (100 * (summary.paidUsers || 0) / summary.visitors).toFixed(2) + '%' : '—' }}</b>
           </div>
         </div>
+        <p v-if="summary" class="visitor-basis">
+          {{count('paidUsers')}} 个到账付费账户 ÷ {{count('visitors')}} 位去重访客。按到账日统计，可能包含早前到访或下单的账户，比例可能超过 100%。
+          <button v-if="canInspect" type="button" @click="$emit('inspect',true)">查看到账明细</button>
+        </p>
         <div class="order-counts">
           <component v-for="[label,key,tone,sub,subKey,unit,hint] in conversions" :key="key"
             :is="canInspect && hint ? 'button' : 'div'" class="order-count" :data-metric="metricTone(tone,summary?.[key])"
@@ -223,4 +227,6 @@ const currentShare = computed(() => billCount.value ? 100 * split.value.selected
  .activity>div:nth-child(even){border-left:1px solid var(--line);padding-left:14px}
  .activity svg{display:block}
 }
+.visitor-basis{margin:8px 0;font-size:13px;line-height:1.55;color:var(--ui-muted)}
+.visitor-basis button{font:inherit;color:var(--ui-accent);background:none;border:0;text-decoration:underline;cursor:pointer}
 </style>

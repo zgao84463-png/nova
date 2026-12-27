@@ -521,4 +521,27 @@ class TrafficIntegrationTest {
             assertEquals(1,identities.size());assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_first_conversion WHERE subject=?",Integer.class,user));
         }finally{pool.shutdownNow();pool.awaitTermination(15,java.util.concurrent.TimeUnit.SECONDS);jdbc.update("DELETE FROM nova_ad_first_conversion WHERE subject=?",user);}
     }
+
+    @Test void qualityLinkDrillRetainsExactLinkAndVisitWindow() {
+        Map<String,Object> target=link(product());
+        String id=target.get("id").toString();
+        String visit=TrafficValues.uuid();
+        quality.start(visit,target,"Android","US");
+        jdbc.update("UPDATE nova_playback_quality SET created_at=UTC_TIMESTAMP()-INTERVAL 2 MINUTE WHERE visit_id=?",visit);
+        Map<String,String> query=new HashMap<>();
+        query.put("group","link");query.put("minutes","60");query.put("link",id);
+        Map<String,Object> result=quality.report(query);
+        Map<?,?> single=(Map<?,?>)((List<?>)result.get("groups")).get(0);
+        assertEquals(id,single.get("label"));
+        assertEquals(target.get("name"),single.get("linkName"));
+        assertTrue(target.get("traffic_id").toString().endsWith(single.get("trafficSuffix").toString()));
+        query.put("linkId",id);query.put("windowEnd",result.get("windowEnd").toString());
+        query.put("from",com.shortdrama.utils.AdminTime.today().minusDays(1).toString());
+        query.put("to",com.shortdrama.utils.AdminTime.today().toString());
+        Map<String,Object> page=traffic.linksPage(query);
+        assertEquals(1,((Number)page.get("total")).intValue());
+        assertEquals(id,((Map<?,?>)((List<?>)page.get("items")).get(0)).get("id").toString());
+        query.put("minutes","1");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->traffic.linksPage(query));
+    }
 }

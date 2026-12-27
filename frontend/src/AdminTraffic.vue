@@ -27,13 +27,14 @@ const incoming = ref(useTrafficDraft()?.take())
 const receipt = ref(null), created = ref(null), reloadFailure = ref(''), originalLink = ref(null), copying = ref(false)
 const createInstead = computed(() => kind.value === 'link' && needsNewLink(originalLink.value, form.value || {}))
 let requestKey
-const props=defineProps({api:Function,dramas:Array,operator:Boolean})
+const props=defineProps({api:Function,dramas:Array,operator:Boolean,qualityLink:Object})
+const monitor=ref(!props.operator && props.qualityLink?.site===site.value ? props.qualityLink : null)
 const trafficBase=props.operator?'/api/admin/operator/traffic/':'/api/admin/traffic/'
 const ownDramas=ref([]),dramas=computed(()=>props.operator?ownDramas.value:props.dramas||[])
 const trafficTabs=computed(()=>props.operator?[{id:'links',name:'投流链接'},{id:'pixels',name:'产品与像素'}]:[{id:'overview',name:'详细数据分析'},{id:'links',name:'投流链接'},{id:'pixels',name:'产品与像素'},{id:'logs',name:'归因与回传日志'}])
 const manageable=item=>!props.operator||!!item.canManage
 const editableProducts=computed(()=>products.value.filter(manageable))
-const tab=ref(props.operator||incoming.value?'links':'overview'),links=ref([]),products=ref([]),operators=ref([]),pixels=ref([]),logs=ref([]),total=ref(0),page=ref(1)
+const tab=ref(props.operator||incoming.value||monitor.value?'links':'overview'),links=ref([]),products=ref([]),operators=ref([]),pixels=ref([]),logs=ref([]),total=ref(0),page=ref(1)
 const linkPage=ref(1),linkSize=ref(20),linkTotal=ref(0),logSize=ref(20)
 const configQuery=ref(''),configEnabled=ref(''),pixelPlatform=ref(''),pixelProduct=ref(''),pixelSecret=ref('')
 const filteredProducts=computed(()=>products.value.filter(p=>(!configQuery.value||[p.id,p.name].join(' ').toLowerCase().includes(configQuery.value.trim().toLowerCase()))&&(!configEnabled.value||Boolean(p.enabled)===(configEnabled.value==='yes'))))
@@ -43,11 +44,13 @@ const testingPixel=ref(null),pixelTest=ref(null)
 watch([configQuery,configEnabled,pixelPlatform,pixelProduct,pixelSecret],()=>{productPager.page.value=1;pixelPager.page.value=1})
 function resetConfigs(){configQuery.value='';configEnabled.value='';pixelPlatform.value='';pixelProduct.value='';pixelSecret.value=''}
 const linkOperator=ref(''),linkAccount=ref(''),linkProduct=ref(''),linkDrama=ref(''),linkEnabled=ref(''),linkPixel=ref('')
-const linkFilters=()=>({from:from.value,to:to.value,platform:platform.value,q:query.value,operator:linkOperator.value,account:linkAccount.value,productId:linkProduct.value,dramaId:linkDrama.value,enabled:linkEnabled.value,pixelId:linkPixel.value})
+const linkFilters=()=>({
+  ...(monitor.value?{linkId:monitor.value.linkId,windowEnd:monitor.value.windowEnd,minutes:monitor.value.minutes}:{}),
+  from:from.value,to:to.value,platform:platform.value,q:query.value,operator:linkOperator.value,account:linkAccount.value,productId:linkProduct.value,dramaId:linkDrama.value,enabled:linkEnabled.value,pixelId:linkPixel.value})
 const appliedLinks=ref(null)
 const changedFilters=computed(()=>!!appliedLinks.value && JSON.stringify(appliedLinks.value)!==JSON.stringify(linkFilters()))
-const appliedText=computed(()=>Object.entries(appliedLinks.value||{}).filter(([key,v])=>v!=='').map(([key,v])=>{
-  const labels={from:'从',to:'至',q:'关键词',platform:'平台',operator:'投手',account:'账户',productId:'产品',dramaId:'剧号',enabled:'状态',pixelId:'像素'}
+const appliedText=computed(()=>Object.entries(appliedLinks.value||{}).filter(([key,v])=>v!=='' && !['windowEnd','minutes'].includes(key)).map(([key,v])=>{
+  const labels={linkId:'指定链接',from:'从',to:'至',q:'关键词',platform:'平台',operator:'投手',account:'账户',productId:'产品',dramaId:'剧号',enabled:'状态',pixelId:'像素'}
   return labels[key]+' '+(key==='platform'?pname(v):key==='enabled'?(v==='yes'?'已启用':'已暂停'):v)
 }).join(' · '))
 const recent=ref([])
@@ -97,7 +100,7 @@ async function refreshOptions(){
   if(form.value?.pixelId && !availablePixels.value.some(p=>p.id===Number(form.value.pixelId)))form.value.pixelId=''
 }
 
-function resetLinks(search=''){from.value=adminDay(Date.now()-29*86400000);to.value=adminDay();platform.value='';query.value=search;linkOperator.value='';linkAccount.value='';linkProduct.value='';linkDrama.value='';linkEnabled.value='';linkPixel.value='';refresh()}
+function resetLinks(search=''){monitor.value=null;from.value=adminDay(Date.now()-29*86400000);to.value=adminDay();platform.value='';query.value=search;linkOperator.value='';linkAccount.value='';linkProduct.value='';linkDrama.value='';linkEnabled.value='';linkPixel.value='';refresh()}
 const rulesOpen=ref(false)
 const deliveryEnabled=ref(false),mockConversionsEnabled=ref(false)
 const busy=ref(false),error=ref(''),message=ref(''),form=ref(null),kind=ref('link'),logStatus=ref(''),logTraffic=ref('')
@@ -298,7 +301,14 @@ function viewLogs(link){
   linkedLog.value=link
   run(()=>loadLogs())
 }
-onMounted(refresh)
+onMounted(()=>{
+  if (monitor.value) {
+    const {windowEnd,minutes}=monitor.value
+    from.value=adminDay((windowEnd-minutes*60)*1000)
+    to.value=adminDay((windowEnd-1)*1000)
+  }
+  void refresh()
+})
 </script>
 
 <template>
@@ -318,7 +328,12 @@ onMounted(refresh)
     <div v-if="reloadFailure && tab!=='links'" role="alert" class="traffic-error">
       {{ reloadFailure }} <button type="button" class="admin-secondary" :disabled="busy" @click="run(()=>load())">重新加载列表</button>
     </div>
-    <form v-if="tab==='links'" class="traffic-filters" @submit.prevent="refresh"><AdminDateRange v-model:from="from" v-model:to="to" label="日期范围" :disabled="busy" :max-days="366" @change="refresh" /><label>平台<select v-model="platform"><option value="">全部平台</option><option v-for="p in platforms" :key="p.id" :value="p.id">{{ p.name }}</option></select></label><label class="traffic-query">名称 / 投流 ID<input v-model="query" maxlength="100" placeholder="搜索投流链接" /></label><label v-if="!operator">投手<input v-model="linkOperator" maxlength="80" placeholder="投手名称" /></label><label>广告账户<input v-model="linkAccount" maxlength="100" placeholder="账户名称或编号" /></label><label>产品<SearchableSelect v-model="linkProduct" :options="[{value:'',label:'全部产品'},...products.map(p=>({value:p.id,label:p.name}))]" /></label><label>短剧<SearchableSelect v-model="linkDrama" :options="[{value:'',label:'全部短剧'},...dramaOptions]" /></label><label>指定像素<SearchableSelect v-model="linkPixel" :options="[{value:'',label:'全部像素'},...pixels.map(p=>({value:p.id,label:p.name,keywords:p.pixel_code}))]" /></label><label>状态<select v-model="linkEnabled"><option value="">全部状态</option><option value="yes">已启用</option><option value="no">已暂停</option></select></label><button class="admin-secondary" :disabled="busy">查询</button><button type="button" class="admin-secondary" :disabled="busy" @click="resetLinks()">重置</button></form>
+    <p v-if="monitor && tab==='links'" class="traffic-note" role="status">
+      来自 {{site}} 播放监控 · {{monitor.name}} #{{monitor.linkId}} · {{monitor.from}} 至 {{monitor.to}} UTC−7 · {{monitor.visits}} 次到访、{{monitor.plays}} 次开播。
+      下表为该链接同一时间窗的全量投流数据。
+      <button class="admin-secondary" :disabled="busy" @click="resetLinks()">退出定位</button>
+    </p>
+    <form v-if="tab==='links'" class="traffic-filters" @submit.prevent="refresh"><AdminDateRange v-model:from="from" v-model:to="to" label="日期范围" :disabled="busy" :max-days="366" @change="monitor=null;refresh()" /><label>平台<select v-model="platform"><option value="">全部平台</option><option v-for="p in platforms" :key="p.id" :value="p.id">{{ p.name }}</option></select></label><label class="traffic-query">名称 / 投流 ID<input v-model="query" maxlength="100" placeholder="搜索投流链接" /></label><label v-if="!operator">投手<input v-model="linkOperator" maxlength="80" placeholder="投手名称" /></label><label>广告账户<input v-model="linkAccount" maxlength="100" placeholder="账户名称或编号" /></label><label>产品<SearchableSelect v-model="linkProduct" :options="[{value:'',label:'全部产品'},...products.map(p=>({value:p.id,label:p.name}))]" /></label><label>短剧<SearchableSelect v-model="linkDrama" :options="[{value:'',label:'全部短剧'},...dramaOptions]" /></label><label>指定像素<SearchableSelect v-model="linkPixel" :options="[{value:'',label:'全部像素'},...pixels.map(p=>({value:p.id,label:p.name,keywords:p.pixel_code}))]" /></label><label>状态<select v-model="linkEnabled"><option value="">全部状态</option><option value="yes">已启用</option><option value="no">已暂停</option></select></label><button class="admin-secondary" :disabled="busy">查询</button><button type="button" class="admin-secondary" :disabled="busy" @click="resetLinks()">重置</button></form>
     <AdminTrafficAnalytics v-if="tab==='overview'" :api="api" :dramas="dramas" :products="products" />
     <section v-if="tab==='links'" class="admin-card">
       <div class="section-head"><div><h2>投流链接</h2><p class="admin-hint">网站网址使用「复制链接」。Meta 和 GA4 的参数另行复制，TikTok 暂无参数模板。</p></div><button class="admin-primary" :disabled="busy||!!reloadFailure||!products.length||!dramas.length||!can('traffic.links.manage')" @click="edit('link')">＋ 新建链接</button></div>
