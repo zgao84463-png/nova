@@ -16,7 +16,7 @@ const props=defineProps({api:Function, sourceOrder:Object})
 const dateInZone=(value,zone=ADMIN_TIME_ZONE)=>{const parts=Object.fromEntries(new Intl.DateTimeFormat('en',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(value).map(p=>[p.type,p.value]));return `${parts.year}-${parts.month}-${parts.day}`}
 const defaults=()=>({from:dateInZone(new Date()),to:dateInZone(new Date()),timezone:ADMIN_TIME_ZONE,currency:'USD',mode:'all',dateField:'created',orderId:'',subject:'',email:'',registeredFrom:'',registeredTo:'',operator:'',platform:'',kind:'',productId:'',purchaseType:'',registrationTiming:''})
 const filters=reactive(defaults()),applied=ref(defaults()),report=ref(null),orders=ref({items:[],total:0,page:1,size:20})
-const options=ref({products:[],operators:[],currencies:[]}),status=ref(''),busy=ref(false),listBusy=ref(false),error=ref(''),selected=ref(null),metric=ref('revenueMinor')
+const options=ref({operators:[]}),status=ref(''),busy=ref(false),listBusy=ref(false),error=ref(''),selected=ref(null),metric=ref('revenueMinor')
 const summary=computed(()=>report.value?.summary||{}),lifetime=computed(()=>report.value?.lifetime||{})
 const num=v=>Number(v||0).toLocaleString('zh-CN')
 const money=(v,currency=applied.value.currency)=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(Number(v||0)/100)
@@ -26,7 +26,6 @@ const states={PAID:'已支付',PENDING:'待支付',CANCELLED:'已取消',EXPIRED
 const platformNames={manual:'人工归属',facebook:'Facebook',google:'Google',tiktok:'TikTok'}
 const types={COINS:'金币充值',SUBSCRIPTION:'首订',RENEWAL:'续订'}
 const purchaseLabel = row => Number(row.auto_renewal) ? '自动续订' : row.purchase_type==='RENEWAL' ? '主动续购' : types[row.purchase_type]
-const productOptions=computed(()=>[{value:'',label:'全部套餐'},...options.value.products.map(p=>({value:p.id,label:p.title,keywords:p.id}))])
 const operatorOptions=computed(()=>[{value:'',label:'全部投手'},...options.value.operators.map(p=>({value:p.name,label:p.name}))])
 const comparisons=computed(()=>['revenueMinor','newUsers'].map(key=>{const today=Number(report.value?.comparison?.[0]?.[key]||0),yesterday=Number(report.value?.comparison?.[1]?.[key]||0);return {key,title:key==='newUsers'?'今日 / 昨日新增用户':'今日 / 昨日充值金额',today,yesterday,total:today+yesterday,share:today+yesterday?today/(today+yesterday)*100:0}}))
 const trend=computed(()=>{if(!report.value)return [];const byDay=new Map((report.value.trend||[]).map(r=>[String(r.day).slice(0,10),r]));const rows=[];for(let t=Date.parse(applied.value.from+'T00:00:00Z'),end=Date.parse(applied.value.to+'T00:00:00Z');t<=end;t+=86400000){const day=new Date(t).toISOString().slice(0,10);rows.push({day,value:Number(byDay.get(day)?.[metric.value]||0)})}return rows})
@@ -128,17 +127,13 @@ onUnmounted(()=>{++generation;++listVersion})
           <label>用户邮箱<input v-model.trim="filters.email" maxlength="320" placeholder="支持部分匹配" /></label>
           <label>投手<SearchableSelect v-model="filters.operator" :options="operatorOptions" aria-label="筛选投手" /></label>
           <label>归因来源<select v-model="filters.platform"><option value="">全部来源</option><option value="organic">自然流量 / 未归因</option><option v-for="(label,value) in platformNames" :key="value" :value="value">{{ label }}</option></select></label>
-          <label>套餐<SearchableSelect v-model="filters.productId" :options="productOptions" aria-label="筛选套餐" /></label>
-          <label>权益类型<select v-model="filters.kind"><option value="">全部类型</option><option value="COINS">金币充值</option><option value="TIME">时间订阅</option></select></label>
           <label>订单类型<select v-model="filters.purchaseType"><option value="">全部订单类型</option><option value="ACTIVE">主动付款（已到账）</option><option value="AUTOMATIC">自动续订</option><option value="SUBSCRIPTION">{{ types.SUBSCRIPTION }}</option><option value="RENEWAL">全部续购（含自动续订）</option></select></label>
-          <label>币种<select v-model="filters.currency"><option v-for="code in [...new Set(['USD',filters.currency,...(options.currencies||[]).map(c=>c.currency||c)])]" :key="code" :value="code">{{ code }}</option></select></label>
-          <label>支付模式<select v-model="filters.mode"><option value="all">全部（含测试）</option><option value="live">正式订单</option><option value="mock">测试订单</option></select></label>
           <label>列表日期依据<select v-model="filters.dateField"><option value="created">订单创建时间</option><option value="paid">支付时间（已支付）</option></select></label>
           <label>下单与注册日期<select v-model="filters.registrationTiming"><option value="">不限</option><option value="FIRST_DAY">注册当日下单</option><option value="AFTER_FIRST_DAY">非注册当日下单</option></select></label>
         </div>
         <div class="orders-filter-actions">
           <span v-if="dirty && !busy" role="status">筛选已修改，请查询后再翻页或导出。</span>
-          <span v-else>核对投手面板时，请选择相同投手、日期和币种。</span>
+          <span v-else>核对投手面板时，请选择相同投手和日期。</span>
           <button type="button" class="admin-secondary" @click="reconcile">核对正式主动付款</button>
           <button type="button" class="admin-secondary" @click="reset">重置筛选</button>
           <button type="submit" class="admin-primary">{{ busy?'查询中…':'查询订单' }}</button>
@@ -303,10 +298,5 @@ onUnmounted(()=>{++generation;++listVersion})
 }
 @container orders (min-width:1360px){
  .orders-fields{grid-template-columns:repeat(5,minmax(0,1fr))}
- .orders-fields label:last-child{grid-column:span 2}
-}
-@container orders (min-width:1830px){
- .orders-fields{grid-template-columns:repeat(7,minmax(0,1fr))}
- .orders-fields label:last-child{grid-column:auto}
 }
 </style>

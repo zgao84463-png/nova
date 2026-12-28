@@ -1,5 +1,6 @@
 """Exercise compiled system pages in Chromium. Only synthetic responses, never a real archive or maintenance operation."""
 
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -213,7 +214,11 @@ def exercise(browser, site, width):
         pg.goto("https://" + HOST + "/admin/orders")
         form = pg.get_by_role("form", name="订单查询")
         form.get_by_label("订单编号", exact=True).wait_for()
-        assert form.locator(".orders-fields > :visible").count() == 14
+        assert form.locator(".orders-fields > :visible").count() == 10
+        for removed in ("套餐", "权益类型", "币种", "支付模式"):
+            assert not form.locator("label").filter(has_text=re.compile("^" + removed)).count()
+        assert form.get_by_label(re.compile("^订单类型")).is_visible()
+        assert form.get_by_label(re.compile("^列表日期依据")).is_visible()
         assert not pg.locator("dialog[open]").count()
         dimensions(pg)
         button(pg, "定位筛选").click()
@@ -225,6 +230,7 @@ def exercise(browser, site, width):
         action(form, "查询订单", "orders")
         assert last("orders")["orderId"] == "test-1"
         assert last("orders")["registrationTiming"] == "FIRST_DAY"
+        assert last("orders")["currency"] == "USD" and last("orders")["mode"] == "all"
         action(pg, "已支付订单", "orders")
         assert last("orders")["status"] == "PAID" and last("orders")["orderId"] == "test-1"
         button(pg, "放大查看订单列表").click()
