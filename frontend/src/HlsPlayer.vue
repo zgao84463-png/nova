@@ -1,23 +1,34 @@
 <script setup>
 import { isPreloadedStream } from './episode-preload.js'
-import { firstFragmentBytes, isPublicFirstManifest, loadHls } from './hls-loader.js'
+import { firstFragmentBytes, isPublicFirstManifest, loadHls, preferAndroidMse } from './hls-loader.js'
 import { onBeforeUnmount, ref, watch } from 'vue'
 
-const props = defineProps({ src: { type: String, required: true }, poster: String, autoplay: { type: Boolean, default: false }, muted: { type: Boolean, default: false } })
-const emit = defineEmits(['loadedmetadata', 'timeupdate', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'ended', 'error', 'mutedchange', 'startup', 'first-frame'])
+const props = defineProps({
+  src: { type: String, required: true }, poster: String,
+  autoplay: Boolean, muted: Boolean, promotionPlayback: Boolean, inlineStart: Boolean
+})
+const emit = defineEmits(['loadedmetadata', 'timeupdate', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'ended', 'error', 'mutedchange', 'startup', 'first-frame', 'needs-gesture'])
 const element = ref(null)
 let hls = null
 let recoveryAttempts = 0
-function destroy() { if (hls) hls.destroy(); hls = null }
-function canStreamProgressively(url) {
-  // 仅限直连 CDN 的普通首集。Android 专用版本、带签名的地址和后端代理保留原加载器。
+let startedInline = false
+let nativeFallback
+function mediaError(error) {
+  if (nativeFallback) nativeFallback()
+  else emit('error', error)
+}
+function destroy() { const instance = hls; hls = null; instance?.destroy() }
+function canStreamProgressively(url, verifiedNext) {
+  // 仅限公开首集或已验证整份清单的预热地址。签名和后端代理保留原加载器。
   return typeof ReadableStream === 'function' && typeof AbortController === 'function'
-    && isPublicFirstManifest(url.href)
+    && (verifiedNext || isPublicFirstManifest(url))
 }
 function onMetadata(event) {
-  // 先由父组件恢复观看进度，再播放；原生 HLS、hls.js 和 MP4 共用此流程。
+  // 续播先恢复进度。直达首集已在挂载时启动，无需重复 play()。
   emit('loadedmetadata', event)
-  if (!props.autoplay) return
+  if (props.autoplay && !startedInline) startPlayback()
+}
+function startPlayback() {
   const video = element.value
   const source = props.src
   emit('startup', 'AUTOPLAY')
@@ -25,6 +36,7 @@ function onMetadata(event) {
     if (element.value !== video || props.src !== source || !video.paused || error.name === 'AbortError') return
     // 手机拦截有声自动播放时先静音播放，用户点声音按钮后在点击手势内取消静音。
     if (error.name === 'NotAllowedError') {
+      if (video.muted) { emit('startup', 'BLOCKED'); return }
       emit('startup', 'MUTED_RETRY')
       video.muted = true; emit('mutedchange', true)
       try { await video.play() } catch (retry) {
@@ -38,12 +50,12 @@ function onMetadata(event) {
 watch(() => props.muted, muted => { if (element.value) element.value.muted = muted })
 watch(() => [props.src, element.value], async ([src, video], _previous, onCleanup) => {
   let cancelled = false
-  onCleanup(() => { cancelled = true; destroy() })
-  destroy(); recoveryAttempts = 0
+  onCleanup(() => { cancelled = true; nativeFallback = null; destroy() })
+  destroy(); recoveryAttempts = 0; startedInline = false
   if (!video || !src) return
   video.muted = props.muted
   // 封面等到视频帧提交显示才淡出。部分内置浏览器有帧回调接口却不触发，用真实 playing 兜底。
-  let frameId, frameTimer, revealed = false
+  let frameId, frameTimer, gestureTimer, revealed = false
   function stopFrameWatch() {
     video.removeEventListener('playing', onPlaying)
     clearTimeout(frameTimer)
@@ -66,6 +78,7 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
   })
   onCleanup(() => {
     cancelled = true
+    clearTimeout(gestureTimer)
     stopFrameWatch()
   })
   const sourceUrl = new URL(src, location.href)
@@ -74,17 +87,45 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
   if (protectedSource) video.crossOrigin = 'use-credentials'
   else if (isPreloadedStream(src) && video.canPlayType('application/vnd.apple.mpegurl')) video.crossOrigin = 'anonymous'
   else video.removeAttribute('crossorigin')
-  if (!/\.m3u8(?:\?|$)/i.test(src) || video.canPlayType('application/vnd.apple.mpegurl')) {
+  const native = video.canPlayType('application/vnd.apple.mpegurl')
+  const verifiedNext = props.promotionPlayback && isPreloadedStream(src)
+  const android = props.promotionPlayback && !!native &&
+    preferAndroidMse(src, navigator, globalThis.MediaSource, isPublicFirstManifest, verifiedNext)
+  function playNative() {
+    // iOS in-app browsers may withhold metadata until play() is requested.
+    // Set both mute flags before src so native autoplay never races with audio.
+    startedInline = props.inlineStart && props.muted && props.autoplay
+    if (startedInline) {
+      video.defaultMuted = true
+      video.muted = true
+    }
     video.src = src
+    if (startedInline) {
+      startPlayback()
+      // A pending play promise is not evidence of a policy rejection.
+      gestureTimer = setTimeout(() => {
+        if (!cancelled && !revealed && video.paused && !video.error) emit('needs-gesture')
+      }, 1800)
+    }
+  }
+  if (!/\.m3u8(?:\?|$)/i.test(src) || (native && !android)) {
+    playNative()
   } else {
-    // 只有实际打开 HLS 且浏览器不原生支持时，才下载解码库（selectEpisode 已提前并行预热）。
+    // Chrome on Android can report native HLS support yet wait for a whole
+    // segment. Roll back to its original native path once if MSE cannot start.
+    if (android) nativeFallback = () => {
+      nativeFallback = null
+      destroy()
+      playNative()
+    }
     let Hls
-    try { Hls = await loadHls() }
-    catch (error) { if (!cancelled) emit('error', error); return }
+    try { Hls = await loadHls(android) }
+    catch (error) { if (!cancelled) mediaError(error); return }
     // 下载期间切集或关闭播放器时，不能把旧片源挂回新播放器。
     if (cancelled || element.value !== video) return
-    if (!Hls.isSupported()) { emit('error', new Error('当前浏览器不支持 HLS 播放')); return }
-    const chunkBytes = canStreamProgressively(sourceUrl) ? firstFragmentBytes(navigator.connection) : 0
+    if (!Hls.isSupported()) { mediaError(new Error('当前浏览器不支持 HLS 播放')); return }
+    const shortOpening = props.promotionPlayback && src.includes('/hls/1/startup-1p5-v1/')
+    const chunkBytes = canStreamProgressively(src, verifiedNext) ? firstFragmentBytes(navigator.connection, shortOpening || verifiedNext) : 0
     const progressive = chunkBytes > 0
     hls = new Hls({
       maxBufferLength: 30, backBufferLength: 30, capLevelToPlayerSize: true,
@@ -119,11 +160,15 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
     instance.on(Hls.Events.ERROR, (_event, data) => {
       if (!data.fatal || instance !== hls) return
       if (recoveryAttempts++ < 2 && data.type === Hls.ErrorTypes.MEDIA_ERROR) instance.recoverMediaError()
-      else { emit('error', new Error('HLS 加载失败，请检查视频地址和 CDN 跨域设置')); destroy() }
+      else { destroy(); mediaError(new Error('HLS 加载失败，请检查视频地址和 CDN 跨域设置')) }
     })
     instance.loadSource(src); instance.attachMedia(video)
   }
 }, { flush: 'post', immediate: true })
+function playing(event) {
+  nativeFallback = null
+  emit('playing', event)
+}
 onBeforeUnmount(destroy)
 // 保持现有续播与观看进度代码使用的原生播放器属性。
 defineExpose({
@@ -154,9 +199,9 @@ defineExpose({
 </script>
 
 <template>
-  <video ref="element" :poster="poster" :autoplay="autoplay" :muted="muted" controls playsinline preload="metadata"
+  <video ref="element" :poster="poster" :autoplay="autoplay" :muted="muted" controls playsinline :preload="inlineStart ? 'auto' : 'metadata'"
     @volumechange="emit('mutedchange', element.muted)"
-    @loadedmetadata="onMetadata" @timeupdate="emit('timeupdate', $event)" @playing="emit('playing', $event)"
+    @loadedmetadata="onMetadata" @timeupdate="emit('timeupdate', $event)" @playing="playing"
     @waiting="emit('waiting', $event)" @seeking="emit('seeking', $event)" @seeked="emit('seeked', $event)"
-    @pause="emit('pause', $event)" @ended="emit('ended', $event)" @error="emit('error', $event)"></video>
+    @pause="emit('pause', $event)" @ended="emit('ended', $event)" @error="mediaError"></video>
 </template>

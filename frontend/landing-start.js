@@ -1,5 +1,5 @@
 // Inlined at build time. Keep this function independent of Vue and module scope.
-export function startLanding(isFirstEpisode, files, isPublicFirstManifest, posterCandidates) {
+export function startLanding(isFirstEpisode, files, isPublicFirstManifest, posterCandidates, preferAndroidMse) {
   if (document.prerendering) return
   function preload(entry) {
     for (const url of entry.js) hint('modulepreload', url)
@@ -68,8 +68,10 @@ export function startLanding(isFirstEpisode, files, isPublicFirstManifest, poste
         const stream = session.firstStream
         if (combined && !session.authenticated && stream?.dramaId === id && typeof stream.url === 'string' && stream.url) {
           script.firstStream = { id, member: false, requested, ready: Math.round(performance.now()), request: Promise.resolve(stream) }
-          // Preload only the immutable manifest. Native HLS and Android overrides use different request paths.
-          if (!native && !navigator.connection?.saveData && !/^(slow-)?2g$/.test(navigator.connection?.effectiveType)
+          // The Android MSE path is selected only after the approved URL is known.
+          const android = native && preferAndroidMse?.(stream.url, navigator, globalThis.MediaSource, isPublicFirstManifest)
+          if (android && files.androidHls) hint('modulepreload', files.androidHls)
+          if ((!native || android) && !navigator.connection?.saveData && !/^(slow-)?2g$/.test(navigator.connection?.effectiveType)
               && !((id === 1032 || id === 1054) && /Android/i.test(navigator.userAgent))
               && isPublicFirstManifest(stream.url)) {
             hint('preload', stream.url, 'fetch')

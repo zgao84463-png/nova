@@ -1,7 +1,7 @@
 // Speculative reads never enter the player, unlock flow, or analytics.
 // On selection the normal stream request rechecks access and picks the current version.
 const manifestPattern = /^https:\/\/cdn\.novadramasshort\.com\/nova\/imports\/[\w-]+\/\d+\/hls\/(\d+)\/[a-f0-9]{24}\/index\.m3u8$/
-const firstPart = /^[\w-]+\.ts$/
+const tsPart = /^[\w-]+\.ts$/
 
 // Vary: Origin separates native HLS without CORS from the prefetch cache entry.
 let warmedSource = ''
@@ -41,10 +41,12 @@ export function createEpisodePreloader(base, request = fetch) {
     if (signal.aborted || payload?.code !== 0 || Number(manifestPattern.exec(url)?.[1]) !== episode) return
     const manifest = await readLimited(await request(url, options), 65536, true)
     if (!manifest?.startsWith('#EXTM3U') || !manifest.includes('#EXT-X-ENDLIST') ||
-        /#EXT-X-(KEY|MAP|BYTERANGE|STREAM-INF|MEDIA:)/.test(manifest) || signal.aborted) return
-    const part = manifest.split(/\r?\n/).find(line => line && !line.startsWith('#'))
-    if (!part || !firstPart.test(part)) return
-    const complete = await readLimited(await request(new URL(part, url).href, options), 3 * 1024 * 1024)
+        /#EXT-X-(KEY|MAP|BYTERANGE|STREAM-INF|MEDIA:|DEFINE|PART|I-FRAME|SESSION-KEY)/.test(manifest) || signal.aborted) return
+    // A warm result can qualify for the light decoder only if the entire
+    // immutable playlist uses ordinary TS files in the approved directory.
+    const parts = manifest.split(/\r?\n/).filter(line => line && !line.startsWith('#'))
+    if (!parts.length || !parts.every(part => tsPart.test(part))) return
+    const complete = await readLimited(await request(new URL(parts[0], url).href, options), 3 * 1024 * 1024)
     if (complete && !signal.aborted) warmedSource = url
   }
   function sample(drama, episode, video, connection) {
@@ -52,8 +54,13 @@ export function createEpisodePreloader(base, request = fetch) {
         video.readyState < 3 || connection?.saveData || /^(slow-)?2g$/.test(connection?.effectiveType)) return
     const key = drama + '/' + episode
     const left = video.duration - video.currentTime
-    if (attempted === key || left <= 0 || video.currentTime < Math.min(6, video.duration / 3) ||
-        video.bufferedAhead < Math.min(4, Math.max(0, left - 0.25))) return
+    // Protect the opening and avoid sharing bandwidth with the current stream.
+    // A very short episode can warm the next only when it is buffered to the end.
+    const buffered = video.bufferedAhead
+    const complete = buffered >= left - 0.25
+    if (attempted === key || left <= 0 || !Number.isFinite(buffered) ||
+        video.currentTime < Math.min(6, video.duration / 3) ||
+        (!complete && (video.currentTime < 10 || buffered < 8 || connection?.effectiveType === '3g'))) return
     cancel()
     attempted = key
     const controller = pending = new AbortController()

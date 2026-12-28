@@ -8,26 +8,37 @@ const drama = { id: 886, title: 'Playback fixture', en: 'Playback fixture', genr
   image: '', likeCount: 0, favoriteCount: 0, episodes: 1, episodeList: [{ number: 1, title: 'Episode 1' }],
   pricing: { freeEpisodes: 1, coinPrice: 10 } }
 
-async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent }) {
+async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent, inline = false, pending = false }) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
-    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0;]' })
+    userAgent: inline ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0;]'
+      : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36 [FBAN/FB4A]' })
   try {
-    await context.addInitScript(count => {
+    await context.addInitScript(({ count, inline, pending }) => {
+      if (inline) {
+        Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('Denied', 'SecurityError') } })
+        Object.defineProperty(AbortSignal, 'timeout', { value: undefined })
+        Object.defineProperty(crypto, 'randomUUID', { value: undefined })
+        Object.defineProperty(Array.prototype, 'at', { value: undefined })
+      }
       window.playAttempts = []
       // WebKit's media process can request a URL outside of Playwright route interception.
       // The fixture dispatches metadata and playing itself, so no media request is needed.
       const nativeSrc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
       Object.defineProperty(HTMLMediaElement.prototype, 'src', {
         ...nativeSrc,
-        set(src) { if (src !== '/startup-fixture.mp4') nativeSrc.set.call(this, src) }
+        set(src) {
+          if (src !== '/startup-fixture.mp4') nativeSrc.set.call(this, src)
+          else window.inlineFlags = [this.muted, this.defaultMuted, this.playsInline]
+        }
       })
       HTMLMediaElement.prototype.play = function () {
         window.playAttempts.push(this.muted)
+        if (pending && window.playAttempts.length === 1) return new Promise(() => {})
         if (window.playAttempts.length <= count) return Promise.reject(new DOMException('Fixture rejection', 'NotAllowedError'))
         setTimeout(() => this.dispatchEvent(new Event('playing')), 0)
         return Promise.resolve()
       }
-    }, rejectedAttempts)
+    }, { count: rejectedAttempts, inline, pending })
     const page = await context.newPage(), requests = [], diagnostics = [], errors = []
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/api/**', async route => {
@@ -50,6 +61,9 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       await route.fulfill({ status: path === '/api/traffic/view' ? viewStatus : 200, json: { code: 0, data: data[path] } })
     })
     const visit = page.waitForResponse(response => response.url().endsWith('/api/traffic/visit'))
+    const finished = page.waitForResponse(response => response.url().endsWith('/api/traffic/playback-startup')
+      && response.request().postDataJSON().outcome === outcome)
+    void finished.catch(() => {})
     await page.goto(`${origin}/?traffic_id=fixture&drama=886&episode=1`, { waitUntil: 'domcontentloaded' })
     await visit
     if (earlyEvent) {
@@ -68,14 +82,15 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       assert.ok(!requests.includes('/api/traffic/view'), earlyEvent + ' before playing must not consume a view')
       assert.ok(!requests.includes('/api/me/playback'), earlyEvent + ' before playing must not start watch time')
     }
-    const finished = page.waitForResponse(response => response.url().endsWith('/api/traffic/playback-startup')
-      && response.request().postDataJSON().outcome === outcome)
-    void finished.catch(() => {})
-    await page.locator('video').dispatchEvent('loadedmetadata', {}, { timeout: 10000 }).catch(error => {
+    if (inline) {
+      await page.waitForFunction(() => window.playAttempts.length > 0, null, { timeout: 5000 })
+      assert.deepEqual(await page.evaluate(() => window.inlineFlags), [true, true, true])
+    } else await page.locator('video').dispatchEvent('loadedmetadata', {}, { timeout: 10000 }).catch(error => {
       throw new Error(`Fixture player did not load. Requests: ${requests.join(', ')}. Errors: ${errors.join(', ')}.`, { cause: error })
     })
     const tap = page.getByRole('button', { name: 'Tap to play' })
-    if (rejectedAttempts === 2) {
+    const needsTap = inline ? rejectedAttempts === 1 || pending : rejectedAttempts === 2
+    if (needsTap) {
       await tap.waitFor({ state: 'visible' })
       assert.ok(!requests.includes('/api/traffic/view'), 'blocked autoplay cannot count as playback')
       await tap.click()
@@ -89,31 +104,49 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     }
     const snapshot = diagnostics.find(entry => entry.outcome === outcome)
     assert.equal(snapshot.visitId, visitId)
-    for (const stage of ['VISIT_ACK', 'STREAM_REQUESTED', 'STREAM_READY', 'METADATA', 'AUTOPLAY', 'PLAYING']) {
+    for (const stage of ['VISIT_ACK', 'STREAM_REQUESTED', 'STREAM_READY', 'AUTOPLAY', 'PLAYING']) {
       assert.ok(Number.isInteger(snapshot.stages[stage]), stage)
     }
-    if (rejectedAttempts === 2) {
+    if (inline) await page.locator('video').dispatchEvent('loadedmetadata')
+    else assert.ok(Number.isInteger(snapshot.stages.METADATA))
+    if (needsTap) {
       assert.ok(Number.isInteger(snapshot.stages.MANUAL_PLAY))
-      assert.ok(diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'))
+      assert.equal(diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'), !pending)
     } else {
       assert.ok(!diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'))
     }
     assert.equal(requests.filter(path => path === '/api/traffic/view').length, 1)
-    assert.deepEqual(await page.evaluate(() => window.playAttempts), rejectedAttempts === 2 ? [false, true, true] : [false, true])
+    assert.ok(requests.includes('/api/me/playback'))
+    const expected = inline ? [true] : [false, true]
+    if (needsTap) expected.push(true)
+    assert.deepEqual(await page.evaluate(() => window.playAttempts), expected)
+    if (inline && !needsTap) {
+      await page.getByRole('button', { name: 'Enable sound', exact: true }).click()
+      await page.getByRole('button', { name: 'Mute sound', exact: true }).waitFor()
+      assert.equal(await page.locator('video').evaluate(v => v.muted), false)
+      await page.waitForTimeout(100)
+      assert.equal(requests.filter(path => path === '/api/traffic/view').length, 1)
+    }
+    assert.deepEqual(errors, [])
   } finally { await context.close() }
 }
 
 async function main() {
-  const browser = process.env.PLAYWRIGHT_BROWSER === 'webkit' ? await webkit.launch()
-    : await chromium.launch({ channel: 'chrome', headless: true })
+  const engine = process.env.PLAYWRIGHT_BROWSER === 'webkit' ? webkit : chromium
+  const exe = process.env.PLAYWRIGHT_EXECUTABLE_PATH
+  const browser = await engine.launch(exe ? { executablePath: exe, headless: true }
+    : engine === chromium ? { channel: 'chrome', headless: true } : {})
   try {
+    for (const options of [{rejectedAttempts:0}, {rejectedAttempts:1}, {rejectedAttempts:0,pending:true}]) {
+      await verify(browser, { ...options, inline: true, viewStatus: 200, outcome: 'VIEW_RECORDED' })
+    }
     for (const earlyEvent of ['seeked', 'visibilitychange']) {
       await verify(browser, { rejectedAttempts: 1, viewStatus: 200, outcome: 'VIEW_RECORDED', earlyEvent })
     }
     await verify(browser, { rejectedAttempts: 2, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 503, outcome: 'VIEW_FAILED' })
-    console.log('Verified early seek, visibility, repeated playing, blocked autoplay, muted fallback and failed reporting.')
+    console.log('Verified inline startup without metadata or storage, early seek, visibility, pending/blocked play, muted fallback and reporting.')
   } finally { await browser.close() }
 }
 

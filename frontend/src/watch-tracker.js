@@ -1,5 +1,11 @@
+import { viewerSignal } from './viewer-request.js'
+
 // First-party playback measurements only. No pixel events, payment changes or playback blocking.
-export function createWatchTracker({ read, send, now = Date.now, visible = () => document.visibilityState !== 'hidden', uuid = () => crypto.randomUUID().replaceAll('-', '') }) {
+function watchId() {
+  if (crypto.randomUUID) return crypto.randomUUID().replaceAll('-', '')
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+}
+export function createWatchTracker({ read, send, now = Date.now, visible = () => document.visibilityState !== 'hidden', uuid = watchId }) {
   let session = null, lastAt = 0, lastPosition = 0, playing = false, lastSent = 0
   const pending = new Map(), inFlight = new Map(), retryAt = new Map()
   function drain(id, force = false) {
@@ -67,7 +73,7 @@ export function createWatchTransport(apiBase = '') {
   let token, preparing
   async function prepare() {
     if (token) return token
-    if (!preparing) preparing = fetch(apiBase + '/api/auth/csrf', { credentials: 'include', signal: AbortSignal.timeout(4000) })
+    if (!preparing) preparing = fetch(apiBase + '/api/auth/csrf', { credentials: 'include', signal: viewerSignal(4000) })
       .then(async response => { if (!response.ok) throw new Error('Measurement unavailable'); token = (await response.json()).data?.token; if (!token) throw new Error('Measurement unavailable'); return token })
       .finally(() => { preparing = null })
     return preparing
@@ -78,7 +84,7 @@ export function createWatchTransport(apiBase = '') {
     async send(payload, leaving = false) {
       const csrf = token || await prepare()
       const response = await fetch(apiBase + '/api/me/playback', { method: 'POST', credentials: 'include', keepalive: leaving,
-        headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf }, body: JSON.stringify(payload), signal: AbortSignal.timeout(4000) })
+        headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf }, body: JSON.stringify(payload), signal: viewerSignal(4000) })
       if (response.status === 403) token = null
       // Permanent validation/account failures are not retried as another account.
       if ([400,401,404,409,429].includes(response.status)) return

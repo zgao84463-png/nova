@@ -1,6 +1,7 @@
 <script setup>
 import './public-layout.css'
 import { takeHomeRequest } from './home-bootstrap.js'
+import { takeViewerReturn, viewerSignal } from './viewer-request.js'
 import { computed, shallowRef, defineAsyncComponent, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { siteName } from './site-brand.js'
 import { googleLoginUrl, completeFrontendLogin } from './frontend-login.js'
@@ -108,6 +109,9 @@ const video = ref(null)
 const openingDirect = ref(false)
 const directLanding = ref(isFirstEpisodeLanding(new URLSearchParams(location.search)))
 const directOpener = computed(() => directLanding.value && selectedEpisode.value === 1)
+const promotionPlayback = computed(() => qualityLanding && directLanding.value && selectedDrama.value?.id === qualityDrama)
+const inlineStart = qualityLanding && directLanding.value &&
+  (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
 const frameVisible = ref(false)
 const buffering = ref(false)
 let bufferingTimer
@@ -153,7 +157,7 @@ const watchTracker = createWatchTracker({ read: () => video.value, send: async (
   if (selectedDrama.value?.id === snapshot.dramaId) selectedDrama.value.views = Math.max(Number(selectedDrama.value.views) || 0, result.views)
 } })
 let watchTimer
-const mobilePicker = ref(null), playbackMuted = ref(false)
+const mobilePicker = ref(null), playbackMuted = ref(inlineStart)
 const engagement = ref({ liked: false, likeCount: 0, favoriteCount: 0 })
 const likeBusy = ref(false), favoriteBusy = ref(false)
 let enteredFullscreen = false
@@ -339,7 +343,7 @@ const previousEpisode = computed(() => episodes.value[episodeIndex.value - 1])
 const nextEpisode = computed(() => episodes.value[episodeIndex.value + 1])
 const episodeGroups = computed(() => Array.from({ length: Math.ceil(episodes.value.length / 30) }, (_, index) => {
   const items = episodes.value.slice(index * 30, (index + 1) * 30)
-  return { index, label: `${items[0].number}–${items.at(-1).number}`, items }
+  return { index, label: `${items[0].number}–${items[items.length - 1].number}`, items }
 }))
 const currentGroup = computed(() => Math.max(0, Math.floor(episodeIndex.value / 30)))
 function revealCurrentEpisode() {
@@ -404,7 +408,7 @@ async function api(path, options = {}) {
   const method = options.method || 'GET'
   if (method !== 'GET' && !csrfToken) csrfToken = (await api('/api/auth/csrf')).token
   const response = await fetch(`${API_BASE}${path}`, {
-    ...options, credentials: 'include', signal: options.signal || AbortSignal.timeout(12000),
+    ...options, credentials: 'include', signal: options.signal || viewerSignal(12000),
     headers: { ...(options.body ? {'Content-Type':'application/json'} : {}),
       ...(method !== 'GET' ? {'X-XSRF-TOKEN': csrfToken} : {}), ...options.headers }
   })
@@ -429,7 +433,7 @@ function preloadBillingProducts() {
   loadBillingView()
   billingProductsRequested = true
   const expires = Date.now() + 30_000
-  const request = api('/api/billing/products', { priority: 'low', signal: AbortSignal.timeout(3_000) })
+  const request = api('/api/billing/products', { priority: 'low', signal: viewerSignal(3_000) })
     .then(data => {
       if (data?.publishableKey) {
         billingCatalog.value = data
@@ -496,7 +500,8 @@ async function loadDramas() {
   ensureGenres()
   try {
     const early = await takeHomeRequest()
-    const home = early ? await readResponse(early.response, '/api/home', early.payload) : await api('/api/home')
+    const home = early ? await readResponse(early.response, '/api/home', early.payload)
+      : await api('/api/home', directLanding.value ? { priority: 'low' } : {})
     homeData.value = home
     catalogLoaded([...(home.hero?.items || []), ...home.sections.flatMap(s => s.items)])
     apiOffline.value = false
@@ -649,7 +654,7 @@ async function prepareFirstStream(id) {
   notePlaybackStartup(id, 1, 'STREAM_REQUESTED')
   try {
     const response = await fetch(`${API_BASE}/api/dramas/${id}/episodes/1/stream`, {
-      credentials: 'include', priority: 'high', signal: AbortSignal.timeout(12000)
+      credentials: 'include', priority: 'high', signal: viewerSignal(12000)
     })
     if (!response.ok) return null
     const result = await response.json()
@@ -1041,18 +1046,23 @@ function onKey(event) {
   if (event.key === 'Escape') { if (exitRecommendationsOpen.value) closePlayer(); else if (commentsOpen.value) commentsDialog.value?.dismiss(); else if (shareData.value) shareDialog.value?.dismiss(); else if (showBilling.value) dismissBillingView(); else if (showBatch.value) batchDialog.value?.dismiss(); else if (legal.value) legal.value = null; else if (showLogin.value) showLogin.value = false; else if (!mobilePicker.value?.dismiss()) requestPlayerExit(); return }
   if (event.key !== 'Tab') return
   const dialogs = [...document.querySelectorAll('[role="dialog"]')]
-  const dialog = dialogs.at(-1)
+  const dialog = dialogs[dialogs.length - 1]
   if (!dialog) return
   const focusable = [...dialog.querySelectorAll('button:not([disabled]),a[href],video,input,textarea:not([disabled]),[tabindex="0"]')].filter(el => el.getClientRects().length)
   if (!focusable.length) { event.preventDefault(); dialog.focus(); return }
-  const first = focusable[0], last = focusable.at(-1)
+  const first = focusable[0], last = focusable[focusable.length - 1]
   if (!dialog.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus() }
   else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
 }
 watch(() => showSubscriptions.value ? 'subscriptions' : exitRecommendationsOpen.value ? 'exit-recommendations' : showBilling.value ? 'billing' : showBatch.value ? 'batch' : legal.value ? 'legal' : showLogin.value ? 'login' : selectedDrama.value ? 'player' : openingDirect.value ? 'opening-player' : '', async (opened, previous) => {
   document.body.style.overflow = opened ? 'hidden' : ''
-  if (opened) { if (!previous) previousFocus = document.activeElement; await nextTick(); [...document.querySelectorAll('[role="dialog"]')].at(-1)?.querySelector('button')?.focus() }
+  if (opened) {
+    if (!previous) previousFocus = document.activeElement
+    await nextTick()
+    const dialogs = document.querySelectorAll('[role="dialog"]')
+    dialogs[dialogs.length - 1]?.querySelector('button')?.focus()
+  }
   else previousFocus?.focus({ preventScroll: true })
 })
 watch(showLogin, async opened => {
@@ -1126,12 +1136,10 @@ onMounted(async () => {
   if (url.searchParams.has('login')) {
     url.searchParams.delete('login'); url.searchParams.delete('reason'); history.replaceState({}, '', url)
   }
-  const returnToBilling = novaCheckout && result === 'success' && currentUser.value && sessionStorage.getItem('nova-login-billing') === '1'
-  sessionStorage.removeItem('nova-login-billing')
-  const returnId = Number(sessionStorage.getItem('nova-return-drama'))
-  const returnEpisode = Number(sessionStorage.getItem('nova-return-episode')) || null
-  sessionStorage.removeItem('nova-return-drama')
-  sessionStorage.removeItem('nova-return-episode')
+  const billingHandoff = takeViewerReturn('nova-login-billing')
+  const returnToBilling = novaCheckout && result === 'success' && currentUser.value && billingHandoff === '1'
+  const returnId = Number(takeViewerReturn('nova-return-drama'))
+  const returnEpisode = Number(takeViewerReturn('nova-return-episode')) || null
   const linkedId = Number(url.searchParams.get('drama'))
   const linkedDrama = linkedId > 0 ? dramas.value.find(d => d.id === linkedId) || { id: linkedId } : null
   const confirmedTarget = returnedPaymentEpisode
@@ -1214,6 +1222,7 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
           <div v-if="previousEpisode" class="episode-preview episode-preview-previous" aria-hidden="true"><img :src="imageUrl(selectedDrama.image)" alt="" /><div><strong>{{ displayTitle(selectedDrama) }}</strong><span>EP.{{ previousEpisode.number }}</span></div></div>
           <div class="player-screen">
           <HlsPlayer v-if="videoUrl" ref="video" :key="videoUrl" :src="videoUrl" :poster="directOpener ? undefined : imageUrl(selectedDrama.image)" :muted="playbackMuted" autoplay
+            :promotion-playback="promotionPlayback" :inline-start="inlineStart && promotionPlayback && directOpener" @needs-gesture="autoplayBlocked = true"
             @first-frame="frameVisible = true" @mutedchange="playbackMuted = $event" @loadedmetadata="onMetadata" @startup="onPlaybackStartupStage"
             @timeupdate="onTimeUpdate" @playing="onPlaybackPlaying(true)" @pause="onPlaybackPause" @waiting="onPlaybackWaiting" @seeking="quality?.finish(); watchTracker.waiting()" @seeked="onPlaybackSeeked" @error="onPlaybackError" @ended="onEpisodeEnded" />
           <template v-else-if="!startingPlayback"><img v-if="selectedDrama.image" :src="imageUrl(selectedDrama.image)" :alt="displayTitle(selectedDrama)" /><div class="player-gradient"></div></template>

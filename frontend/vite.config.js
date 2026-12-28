@@ -2,7 +2,7 @@ import { defineConfig, transformWithEsbuild } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { startLanding } from './landing-start.js'
 import { heroSizes, posterCandidates } from './src/poster-sizes.js'
-import { isFirstEpisodeLanding, isPublicFirstManifest } from './src/hls-loader.js'
+import { isFirstEpisodeLanding, isPublicFirstManifest, preferAndroidMse } from './src/hls-loader.js'
 
 export default defineConfig({
   // 生产更新包可使用独立、不可变的 CDN 发布目录；本地开发仍使用本站路径。
@@ -39,14 +39,16 @@ export default defineConfig({
       }
       const app = resources('App')
       const hls = chunks.find(file => file.name === 'hls')
+      const androidHls = chunks.find(file => file.moduleIds.some(id => id.endsWith('/hls.js/dist/hls.light.mjs')))
+      if (!hls || !androidHls) throw new Error('Missing HLS module')
       const files = {
         sameOriginApi: !process.env.VITE_API_BASE,
         ...app, heroSizes,
         catalog: resources('CatalogShowcase', app.js),
         admin: resources('AdminApp'),
-        hls: hls && url(hls.fileName)
+        hls: url(hls.fileName), androidHls: url(androidHls.fileName)
       }
-      const source = `(${startLanding})(${isFirstEpisodeLanding},${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates})`
+      const source = `(${startLanding})(${isFirstEpisodeLanding},${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates},${preferAndroidMse})`
       const { code } = await transformWithEsbuild(source, 'landing-start.js', { minify: true, target: 'es2018' })
       if (!html.includes('<!-- first-episode-start -->')) throw new Error('Missing first episode placeholder')
       return html.replace('<!-- first-episode-start -->', () => `<script id="first-episode-start">${code}</script>`)

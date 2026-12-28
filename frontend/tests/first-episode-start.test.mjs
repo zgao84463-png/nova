@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { startLanding } from '../landing-start.js'
 import { heroSizes, posterCandidates } from '../src/poster-sizes.js'
-import { firstFragmentBytes, isFirstEpisodeLanding, isPublicFirstManifest } from '../src/hls-loader.js'
+import { firstFragmentBytes, isFirstEpisodeLanding, isPublicFirstManifest, preferAndroidMse } from '../src/hls-loader.js'
 
-function landing(search, { native = false, path = '/', fail = false, prerendering = false, session, navigator = {}, sameOriginApi = true, responsive = true } = {}) {
+function landing(search, { native = false, path = '/', fail = false, prerendering = false, session, navigator = {}, sameOriginApi = true, responsive = true, MediaSource } = {}) {
   const links = [], requests = [], currentScript = {}, images = []
   const context = {
-    performance, navigator,
+    performance, navigator, MediaSource,
     location: { pathname: path, search }, AbortSignal, URLSearchParams,
     fetch: async (url, options) => {
       requests.push([url, options.credentials])
@@ -21,9 +21,9 @@ function landing(search, { native = false, path = '/', fail = false, prerenderin
       head: { appendChild(link) { if (link.as === 'image') images.push(link); else links.push(link.href) } }
     }
   }
-  const files = { js: ['app.js'], css: ['app.css'], sameOriginApi, hls: 'hls.js', heroSizes,
+  const files = { js: ['app.js'], css: ['app.css'], sameOriginApi, hls: 'hls.js', androidHls: 'light.js', heroSizes,
     admin: { js: ['admin.js'], css: ['admin.css'] }, catalog: { js: ['catalog.js'], css: ['catalog.css'] } }
-  vm.runInNewContext(`(${startLanding})(${isFirstEpisodeLanding}, ${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates})`, context)
+  vm.runInNewContext(`(${startLanding})(${isFirstEpisodeLanding}, ${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates},${preferAndroidMse})`, context)
   return { links, images, requests, session: currentScript.sessionRequest, script: currentScript }
 }
 
@@ -66,6 +66,33 @@ test('first fragment parsing responds to bandwidth, latency and data saver', () 
     assert.equal(firstFragmentBytes({ ...fast, ...delta }), 0)
   }
   assert.equal(firstFragmentBytes(undefined), 0)
+  assert.equal(firstFragmentBytes({...fast,downlink:2},true),192 * 1024)
+  assert.equal(firstFragmentBytes({...fast,downlink:6},true),128 * 1024)
+  assert.equal(firstFragmentBytes({...fast,saveData:true},true),0)
+  for (const network of [undefined, {effectiveType:'3g'}, {...fast, downlink:1.5}, {...fast, rtt:220}]) {
+    assert.equal(firstFragmentBytes(network, true), 256 * 1024)
+  }
+})
+
+test('only Android with MSE and a verified short TS playlist preloads the light decoder', async () => {
+  const src = 'https://cdn.novadramasshort.com/nova/imports/test/123/hls/1/startup-1p5-v1/' + 'a'.repeat(24) + '/index.m3u8'
+  const device = { userAgent: 'Android 14' }
+  const supported = { isTypeSupported: type => type.includes('avc1') && type.includes('mp4a') }
+  for (const [url, navigator, MediaSource, useLight] of [
+    [src, device, supported, true], [src, device], [src, device, {isTypeSupported:()=>false}],
+    [src, {userAgent:'iPhone'}, supported], [src, {...device, connection:{saveData:true}}, supported],
+    [src, {...device, connection:{effectiveType:'2g'}}, supported],
+    ...[src + '?signed=1', src.replace('startup-1p5-v1/', ''), src.replace('/1/', '/2/'),
+      src.replace('cdn.', 'other.'), '/api/video/index.m3u8'].map(url => [url,device,supported])
+  ]) {
+    const session = { authenticated:false, firstStream:{ dramaId:123, url } }
+    const x = landing('?traffic_id=demo&drama=123&episode=1', {native:true,session,navigator,MediaSource})
+    await x.session
+    assert.equal(x.links.includes('light.js'), !!useLight)
+    assert.equal(x.links.includes(url), !!useLight)
+    assert.ok(!x.links.includes('hls.js'))
+    assert.equal((await x.script.firstStream.request).url, url)
+  }
 })
 
 test('combined promotion startup uses only the authorized guest stream once',async()=>{
