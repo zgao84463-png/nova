@@ -125,11 +125,6 @@
  .admin-shell :is(.orders-tabs,.orders-quick,.operator-tabs,.logs-tabs,.traffic-tabs,.admin-billing-tabs,.user-behavior-tabs)>button {font-size:13px;padding:7px 9px}
  .admin-shell .section-head {flex-wrap:wrap}
 }
-.admin-shell .studio-expand{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--indigo-11);padding:10px 0;font-size:14px;font-weight:600}
-.admin-shell .studio-expand:hover{text-decoration:underline}
-.admin-shell .orders-query .orders-fields{grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}
-.admin-shell .orders-query fieldset{min-inline-size:0}
-.admin-shell .orders-fields .admin-date-range{min-width:0}
 .admin-shell .orders-list .studio-order-scroll{max-height:clamp(320px,65vh,850px);overflow:auto;isolation:isolate;scrollbar-gutter:stable;scroll-padding-top:54px}
 .admin-shell .studio-order-scroll table{border-collapse:separate;border-spacing:0;min-width:1180px}
 .admin-shell .studio-order-scroll th{position:sticky;top:0;z-index:3;background:var(--slate-3);box-shadow:0 1px var(--slate-6)}
@@ -157,7 +152,6 @@
  .admin-shell .studio-sidebar .studio-brand {margin:0}
  .admin-shell .studio-sidebar .site-picker .site-picker-menu{max-height:60dvh;right:0;left:auto}
  .admin-shell .studio-sidebar .studio-find {order:-1;margin:0;min-height:42px}
- .admin-shell .orders-query .orders-fields {grid-template-columns:1fr}
  .admin-shell .orders-list .studio-order-scroll{max-height:62dvh}
  .admin-shell .studio-order-scroll .studio-copy {min-height:34px;min-width:34px}
  .admin-shell .studio-order-scroll td.orders-identity {min-width:185px;max-width:215px}

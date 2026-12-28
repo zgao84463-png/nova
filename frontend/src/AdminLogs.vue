@@ -1,7 +1,7 @@
 <script setup>
 import { metricTone } from './admin-metrics.js'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { Activity, Archive, ChevronDown, Download, Filter, Info, RefreshCw, Search, ShieldCheck, X } from '@lucide/vue'
+import { Activity, Archive, ChevronDown, Download, Info, RefreshCw, Search, ShieldCheck, X } from '@lucide/vue'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import AdminCopy from './AdminCopy.vue'
@@ -20,7 +20,6 @@ const base = '/api/admin/logs'
 const demo = isDemoAdmin()
 const confirmMaintenance = useAdminConfirm()
 const tabs = ref('logs')
-const more = ref(false)
 const showStatus = ref(false)
 const maintaining = ref(false)
 const maintenanceError = ref(''), message = ref('')
@@ -67,7 +66,6 @@ function filterLevel(level) {
 }
 function clear() {
   Object.assign(filters, defaults)
-  more.value = false
   return load()
 }
 function changeTab(value) {
@@ -204,15 +202,8 @@ onUnmounted(() => {
           <label class="log-term">关键词
             <span class="sys-search"><Search :size="16"/><input v-model.trim="filters.q" type="search" maxlength="250" placeholder="异常、接口或编号"/></span>
           </label>
-          <div class="sys-actions">
-            <button type="button" class="admin-secondary" :class="{ highlighted: more || activeExact.length }" :aria-expanded="more" @click="more = !more">
-              <Filter :size="15"/>精确筛选<span v-if="activeExact.length">{{ activeExact.length }}</span>
-            </button>
-            <button class="admin-primary" :disabled="logs.busy">{{ logs.busy ? '查询中…' : '查询日志' }}</button>
-            <button type="button" class="sys-quiet clear-log" @click="clear">清空条件</button>
-          </div>
         </div>
-        <div v-if="more" class="sys-controls log-extra">
+        <div class="sys-controls log-extra">
           <label>模块（精确）<input v-model.trim="filters.module" maxlength="200" placeholder="例如 ApiErrors"/></label>
           <label>接口路径（精确）<input v-model.trim="filters.path" maxlength="250" placeholder="例如 /api/home"/></label>
           <label>HTTP 状态段
@@ -230,8 +221,12 @@ onUnmounted(() => {
             </select>
           </label>
           <label>追踪编号<input v-model.trim="filters.trace_id" maxlength="32" placeholder="X-Trace-ID 或 traceId"/></label>
+          <div class="sys-actions">
+            <button class="admin-primary" :disabled="logs.busy">{{ logs.busy ? '查询中…' : '查询日志' }}</button>
+            <button type="button" class="sys-quiet clear-log" @click="clear">清空条件</button>
+          </div>
         </div>
-        <div v-else-if="activeExact.length" class="sys-actions log-tags">
+        <div v-if="activeExact.length" class="sys-actions log-tags">
           <button v-for="[key, label] in activeExact" :key="key" type="button" class="sys-quiet" :aria-label="'移除' + label + '筛选'" @click="filters[key] = ''; load()">
             <span class="sys-cut">{{ label }} · {{ filterLabel(key) }}</span><X :size="14"/>
           </button>
@@ -381,10 +376,10 @@ onUnmounted(() => {
 .log-term{flex:3 1 200px}
 .log-extra{padding-top:13px}
 .log-extra label{flex:1 1 154px}
-.log-extra label:last-child{flex-grow:1.5}
+.log-extra label:last-of-type{flex-grow:1.5}
 .log-tags{margin-top:10px}
 .log-tags button{max-width:100%}
-.log-main-fields .admin-secondary.highlighted,.log-tags button{color:var(--ui-accent);background:var(--ui-tint);border-color:var(--indigo-6)}
+.log-tags button{color:var(--ui-accent);background:var(--ui-tint);border-color:var(--indigo-6)}
 .clear-log{min-height:39px}
 .log-tools .sys-actions{flex-wrap:nowrap}
 .log-tools .last-read{font-size:12px;margin-right:3px}
@@ -417,11 +412,11 @@ onUnmounted(() => {
   .log-date{flex:1 1 250px}
   .log-source{flex:1 1 150px}
   .log-term{flex:3 1 200px}
-  .log-main-fields .sys-actions{margin-left:auto}
+  .log-extra .sys-actions{margin-left:auto}
 }
 @container sys-page (max-width:760px){
   .admin-logs .log-main-fields{display:grid;grid-template-columns:minmax(220px, 1.5fr) minmax(118px, 1fr)}
-  .log-main-fields .sys-actions{gap:7px;grid-column:1/-1;margin:0}
+  .log-extra .sys-actions{gap:7px;margin-left:auto}
   .log-term{grid-column:1/-1}
   .log-options{margin-left:auto}
   .log-tools .last-read{display:none}
@@ -438,8 +433,8 @@ onUnmounted(() => {
   .log-term{grid-column:2}
   .admin-logs .log-source select{font-size:14px;padding-left:7px}
   .admin-logs .log-term input::placeholder{font-size:13px}
-  .log-main-fields .sys-actions{gap:5px}
-  .log-main-fields .sys-actions button{padding:7px 9px!important;font-size:13px!important}
+  .log-extra .sys-actions{gap:5px}
+  .log-extra .sys-actions button{padding:7px 9px!important;font-size:13px!important}
   .log-extra label,.archive-fields :deep(.admin-date-range){flex-basis:100%}
   .log-extra label:nth-child(3),.log-extra label:nth-child(4){flex-basis:116px}
   .logs-counts{gap:3px}

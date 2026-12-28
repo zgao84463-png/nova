@@ -31,6 +31,19 @@ def fixture(endpoint, q):
         return dict(role="ADMIN", admin=True)
     if endpoint == "sites":
         return dict(enabled=False, current=HOST, items=[])
+    if endpoint == "orders/options":
+        return dict(products=[], operators=[dict(name="示例投手")], currencies=["USD"])
+    if endpoint == "orders":
+        return page([dict(id="test-1", status="PAID", currency="USD", mode="live",
+                          price_minor=200, created_at=now, paid_at=now)], q)
+    if endpoint in ("billing/failures", "traffic/analytics/groups", "traffic/analytics/details"):
+        return page([], q)
+    if endpoint == "playback-quality":
+        return dict(options=dict(device=["iOS"]), groups=[], trend=[], health=dict(stale=True))
+    if endpoint in ("traffic/analytics/options", "traffic/options"):
+        return dict(links=[], operators=[], accounts=[], currencies=[], products=[], pixels=[])
+    if endpoint == "dramas":
+        return []
     if endpoint == "logs/status":
         return dict(archiveEnabled=True, r2Enabled=True, running=False)
     if endpoint == "logs/archives":
@@ -197,6 +210,55 @@ def exercise(browser, site, width):
             button(scope, name).click()
 
     try:
+        pg.goto("https://" + HOST + "/admin/orders")
+        form = pg.get_by_role("form", name="订单查询")
+        form.get_by_label("订单编号", exact=True).wait_for()
+        assert form.locator(".orders-fields > :visible").count() == 14
+        assert not pg.locator("dialog[open]").count()
+        dimensions(pg)
+        button(pg, "定位筛选").click()
+        assert form.evaluate("el => document.activeElement === el")
+        assert not pg.locator("dialog[open]").count()
+        form.get_by_label("订单编号", exact=True).fill("test-1")
+        form.get_by_label("下单与注册日期").select_option("FIRST_DAY")
+        assert button(pg.locator(".orders-list"), "导出当前页").is_disabled()
+        action(form, "查询订单", "orders")
+        assert last("orders")["orderId"] == "test-1"
+        assert last("orders")["registrationTiming"] == "FIRST_DAY"
+        action(pg, "已支付订单", "orders")
+        assert last("orders")["status"] == "PAID" and last("orders")["orderId"] == "test-1"
+        button(pg, "放大查看订单列表").click()
+        pg.get_by_role("dialog", name="订单列表").wait_for()
+        pg.keyboard.press("Escape")
+        pg.locator("dialog[open]").first.wait_for(state="detached")
+        assert form.get_by_label("订单编号", exact=True).input_value() == "test-1"
+        action(form, "核对正式主动付款", "orders")
+        payment = last("orders")
+        assert payment["mode"] == "live" and payment["purchaseType"] == "ACTIVE"
+        assert payment["dateField"] == "paid" and payment["status"] == "PAID"
+        action(form, "重置筛选", "orders")
+        assert not {"orderId", "status", "registrationTiming"}.intersection(last("orders"))
+        assert form.is_visible()
+
+        pg.goto("https://" + HOST + "/admin/traffic")
+        traffic = pg.get_by_role("form", name="投流数据筛选")
+        term = traffic.get_by_placeholder("链接、投流 ID、账户、投手")
+        term.fill("example")
+        action(traffic, "应用筛选", "traffic/analytics/report")
+        assert last("traffic/analytics/report")["q"] == "example" and term.is_visible()
+        action(traffic, "重置", "traffic/analytics/report")
+        assert "q" not in last("traffic/analytics/report")
+        dimensions(pg)
+
+        pg.goto("https://" + HOST + "/admin?panel=quality")
+        quality = pg.locator(".quality-filters")
+        with pg.expect_response(lambda r: "device=iOS" in r.url):
+            quality.get_by_label("设备").select_option("iOS")
+        assert quality.locator("select:visible").count() == 6
+        action(quality, "重置筛选", "playback-quality")
+        assert "device" not in last("playback-quality")
+        dimensions(pg)
+
         pg.goto("https://" + HOST + "/admin/logs")
         pg.locator(".log-events tr[data-level]").first.wait_for()
         if width < 700:
@@ -222,7 +284,8 @@ def exercise(browser, site, width):
         pg.keyboard.press("Escape")
         pg.keyboard.press("Escape")
         pg.locator("dialog[open]").first.wait_for(state="detached")
-        button(pg, "精确筛选").click()
+        assert not button(pg, "精确筛选").count()
+        assert pg.get_by_label("HTTP 状态段").is_visible()
         pg.get_by_label("HTTP 状态段").select_option("5xx")
         with pg.expect_response(lambda r: "min_ms=1000" in r.url):
             pg.get_by_label("最低耗时").select_option("1000")
@@ -322,7 +385,8 @@ def exercise(browser, site, width):
         action(pg, "判定明细", "bot-traffic")
         pg.locator(".bot-table .bot-record").first.wait_for()
         assert "throughId" not in last("bot-traffic")
-        button(pg, "更多筛选").click()
+        assert not button(pg, "更多筛选").count()
+        assert pg.get_by_label("IP 前缀").is_visible()
         pg.get_by_label("IP 前缀").fill("192.0.2.")
         action(pg, "查询", "bot-traffic")
         assert last("bot-traffic")["ip"] == "192.0.2." and "exact" not in last(

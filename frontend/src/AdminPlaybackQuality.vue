@@ -2,14 +2,13 @@
 import { qualityReference } from './admin-metrics.js'
 import PlaybackFunnel from './PlaybackFunnel.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
-import { CircleCheck, CircleAlert, ListFilter, RefreshCw, MonitorPlay, ChartColumn, Activity, CirclePlay, Timer, Gauge, Radio, ShieldAlert, Cloud } from '@lucide/vue'
+import { CircleCheck, CircleAlert, RefreshCw, MonitorPlay, ChartColumn, Activity, CirclePlay, Timer, Gauge, Radio, ShieldAlert, Cloud } from '@lucide/vue'
 const props = defineProps({ api: Function, site: String })
 const emit = defineEmits(['alerts','locateLink'])
 const dims = {channel:'渠道',device:'设备',country:'国家 / 地区',drama:'剧目 ID',link:'推广链接 ID',operator:'投手'}
 const periods = {15:'15 分钟',60:'1 小时',1440:'24 小时',10080:'7 天'}
 const minutes = ref(60), group = ref('channel'), filters = ref({}), data = ref(null)
 const busy = ref(false), error = ref(''), page = ref(1)
-const filterOpen = ref(false)
 const conversion = ref(null)
 function locateLink(row) {
   if (busy.value || !data.value || group.value!=='link' || !row.linkName || row.linkDeleted) return
@@ -26,7 +25,6 @@ function openConversion(row) {
     label: [props.site, ...context].filter(Boolean).join(' · ')
   }
 }
-const filterCount = computed(()=>Object.values(filters.value).filter(Boolean).length)
 const options = ref({})
 const health = computed(() => data.value?.health)
 const alerts = computed(() => Object.entries(health.value?.active || {}))
@@ -91,9 +89,6 @@ onUnmounted(()=>{
       </div>
       <div class="quality-line">
         <select v-model.number="minutes" aria-label="统计周期"><option v-for="(v,k) in periods" :key="k" :value="Number(k)">近 {{ v }}</option></select>
-        <button class="admin-secondary quality-toggle" aria-controls="quality-filters" :aria-expanded="filterOpen" @click="filterOpen=!filterOpen">
-          <ListFilter :size="15" />筛选{{ filterCount?' ('+filterCount+')':'' }}
-        </button>
         <button v-if="data" class="admin-secondary" :disabled="busy" @click="openConversion()"><ChartColumn :size="15"/>查看转化</button>
         <button class="admin-secondary quality-refresh" :disabled="busy" :aria-label="busy?'更新中':'刷新'" @click="refresh()">
           <RefreshCw :size="15" /><span>{{ busy?'更新中…':'刷新' }}</span>
@@ -107,7 +102,7 @@ onUnmounted(()=>{
       <span>全站推广 · 近 30 分钟 {{ health.visits }} 次到访 · {{ health.checked || '尚未巡检' }} · 不随下方筛选变化</span>
       <ul v-if="!health.stale && alerts.length"><li v-for="[k,v] in alerts" :key="k">{{ k }}　{{ v }}</li></ul>
     </div>
-    <div id="quality-filters" class="quality-filters" :class="{expanded:filterOpen}">
+    <div class="quality-filters">
       <label v-for="(v,k) in dims" :key="k">{{ v }}
         <select v-model="filters[k]">
           <option :value="undefined">全部</option>
@@ -234,24 +229,20 @@ onUnmounted(()=>{
 }
 .quality-scroll thead th:first-child {z-index:2}
 .quality-panel .health svg {margin-right:6px}
-.quality-panel .quality-line button.quality-toggle {display:none}
-.quality-panel .quality-refresh,.quality-panel .quality-toggle {gap:6px}
+.quality-panel .quality-refresh {gap:6px}
 @media(max-width:720px){
   .quality-panel {gap:15px}
   .quality-panel .quality-line .quality-line {width:100%;gap:8px}
   .quality-panel .quality-line .quality-line select {flex:1;min-width:96px}
-  .quality-panel .quality-line button.quality-toggle {display:inline-flex}
   .quality-panel .quality-line :is(select,button) {height:40px}
-  .quality-panel .quality-line :is(.quality-toggle,.quality-refresh) {padding-inline:10px;min-width:40px;justify-content:center}
+  .quality-panel .quality-line .quality-refresh {padding-inline:10px;min-width:40px;justify-content:center}
   .quality-refresh span {display:none}
-  .quality-filters:not(.expanded) {display:none}
   .health {padding:10px 12px;line-height:1.5}
   .health span {display:block;margin-top:3px;font-size:12px}
   .quality-scroll :is(td,th){padding:10px}
 }
 @media(max-width:360px){
-  .quality-panel .quality-toggle svg {display:none}
-  .quality-panel .quality-line :is(.quality-toggle,.quality-refresh) {padding-inline:6px}
+  .quality-panel .quality-line .quality-refresh {padding-inline:6px}
 }
 .quality-panel summary{cursor:pointer;font-weight:600;color:var(--ui-accent)}
 .quality-scroll th[scope=row] :is(strong,small){display:block;max-width:220px;overflow-wrap:anywhere;white-space:normal}

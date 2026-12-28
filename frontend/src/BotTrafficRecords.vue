@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { Filter, Search, X } from '@lucide/vue'
+import { Search, X } from '@lucide/vue'
 import AdminCopy from './AdminCopy.vue'
 import AdminDateRange from './AdminDateRange.vue'
 import AdminPagination from './AdminPagination.vue'
@@ -18,10 +18,6 @@ const exactTitles = { ip: 'IP', path: '路径', q: 'User-Agent' }
 const read = createSystemRead(props.api, args => '/api/admin/bot-traffic?' + botQuery(args, args.page, args.size, args.snapshot), emptyPage())
 const changed = computed(() => changedFilters(filters, read.applied))
 const selected = ref(null)
-const more = ref(false)
-const advanced = computed(() => [
-  ['ip', 'IP 前缀'], ['q', 'UA 关键词'], ['path', '路径前缀']
-].filter(([key]) => filters[key] && key !== filters.exact))
 const rowData = computed(() => read.data.items.map(row => {
   const [date, time] = adminDate(row.created_at).split(' ')
   return { row, date, time }
@@ -41,12 +37,10 @@ function releaseExact() {
 }
 function reset() {
   Object.assign(filters, defaults)
-  more.value = false
   return load()
 }
 function onlyIp(ip) {
   Object.assign(filters, { ip, exact: 'ip', kind: '', q: '', path: '' })
-  more.value = false
   return load()
 }
 onMounted(() => { void load() })
@@ -65,18 +59,12 @@ defineExpose({ refresh: () => load(changed.value ? 1 : read.data.page), busy: co
           <optgroup label="机器人类型"><option v-for="(item, key) in BOT_KINDS" :key="key" :value="key">{{ item.label }}</option></optgroup>
         </select>
       </label>
+      <label class="bot-search" v-if="filters.exact !== 'ip'">IP 前缀<input v-model.trim="filters.ip" maxlength="64" placeholder="输入 IP 或前缀"/></label>
+      <label class="bot-search" v-if="filters.exact !== 'q'">UA 关键词<input v-model.trim="filters.q" maxlength="200" placeholder="搜索 User-Agent"/></label>
+      <label class="bot-search" v-if="filters.exact !== 'path'">路径前缀<input v-model.trim="filters.path" maxlength="200" placeholder="例如 /api/"/></label>
       <div class="sys-actions bot-field-actions">
-        <button type="button" class="admin-secondary" :aria-expanded="more" @click="more = !more"><Filter :size="15"/>更多筛选{{ advanced.length ? ' · ' + advanced.length : '' }}</button>
         <button class="admin-primary" :disabled="read.busy"><Search :size="15"/>{{ read.busy ? '查询中…' : '查询' }}</button>
         <button type="button" class="sys-quiet" @click="reset">清空条件</button>
-      </div>
-      <div v-if="more" class="sys-controls bot-search">
-        <label v-if="filters.exact !== 'ip'">IP 前缀<input v-model.trim="filters.ip" maxlength="64" placeholder="输入 IP 或前缀"/></label>
-        <label v-if="filters.exact !== 'q'">UA 关键词<input v-model.trim="filters.q" maxlength="200" placeholder="搜索 User-Agent"/></label>
-        <label v-if="filters.exact !== 'path'">路径前缀<input v-model.trim="filters.path" maxlength="200" placeholder="例如 /api/"/></label>
-      </div>
-      <div v-else-if="advanced.length" class="bot-query-tags sys-actions">
-        <button v-for="[key, label] in advanced" :key="key" type="button" class="sys-quiet" @click="more=true"><span class="sys-cut">{{ label }} · {{ filters[key] }}</span></button>
       </div>
     </form>
     <div v-if="filters.exact || filters.throughId" class="sys-row bot-context">
@@ -152,9 +140,7 @@ defineExpose({ refresh: () => load(changed.value ? 1 : read.data.page), busy: co
 .bot-kind{flex:1.6 1 190px}
 .bot-kind select{text-overflow:ellipsis}
 .bot-field-actions{gap:8px}
-.bot-search,.bot-query-tags{flex-basis:100%;width:100%}
-.bot-search label{flex:1 1 170px}
-.bot-query-tags button{max-width:100%;background:var(--ui-tint);color:var(--ui-accent)}
+.bot-search{flex:1 1 170px}
 .bot-records.embedded .bot-fields{margin-bottom:12px}
 .bot-context{margin-bottom:12px;flex:none}
 .bot-context .bot-match{flex:1 1 220px;background:var(--ui-tint);color:var(--ui-accent);border-radius:8px;padding:4px 8px;font-size:13px}
@@ -185,10 +171,9 @@ defineExpose({ refresh: () => load(changed.value ? 1 : read.data.page), busy: co
 }
 @container sys-page (max-width:700px){
   .bot-fields :deep(.admin-date-range),.bot-kind{flex-basis:100%}
-  .bot-field-actions{gap:5px}
+  .bot-field-actions{gap:5px;flex-basis:100%}
   .bot-fields .bot-field-actions button{padding:7px 8px;font-size:13px!important}
-  .bot-search label{flex:1 1 126px}
-  .bot-search label:last-child{flex-basis:100%}
+  .bot-search{flex:1 1 126px}
 }
 .embedded :deep(.studio-table-place),.embedded :deep(.studio-table-content){display:contents}
 .embedded .bot-events{max-height:none}
@@ -199,6 +184,6 @@ defineExpose({ refresh: () => load(changed.value ? 1 : read.data.page), busy: co
   .embedded :deep(.admin-pagination),.embedded .bot-fields{flex:none}
 }
 @media(max-width:899px) and (max-height:910px){
-  .bot-records.embedded:has(.bot-search){height:auto;display:block}
+  .bot-records.embedded{height:auto;display:block}
 }
 </style>

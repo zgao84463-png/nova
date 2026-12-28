@@ -1,7 +1,6 @@
 <script setup>
 import { metricTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
-import StudioDialog from './StudioDialog.vue'
 import CheckoutTimings from './CheckoutTimings.vue'
 import { Wallet, ChartPie, ChartColumn, Users, SlidersHorizontal, RefreshCw, Download } from '@lucide/vue'
 import { adminBase } from './admin-routing.js'
@@ -33,21 +32,11 @@ const comparisons=computed(()=>['revenueMinor','newUsers'].map(key=>{const today
 const trend=computed(()=>{if(!report.value)return [];const byDay=new Map((report.value.trend||[]).map(r=>[String(r.day).slice(0,10),r]));const rows=[];for(let t=Date.parse(applied.value.from+'T00:00:00Z'),end=Date.parse(applied.value.to+'T00:00:00Z');t<=end;t+=86400000){const day=new Date(t).toISOString().slice(0,10);rows.push({day,value:Number(byDay.get(day)?.[metric.value]||0)})}return rows})
 const chart=computed(()=>{const max=Math.max(0,...trend.value.map(v=>v.value));return {max,points:trend.value.map((v,i)=>({x:50+i*900/Math.max(1,trend.value.length-1),y:180-v.value/(max||1)*140,...v}))}})
 const quickActive=computed(()=>{const today=dateInZone(new Date(),filters.timezone);const yesterday=adminRange(1,1).from;if(filters.from===yesterday&&filters.to===yesterday)return -1;if(filters.to!==today)return 0;return Math.round((Date.parse(today)-Date.parse(filters.from))/86400000)+1})
-const extraCount=computed(()=>[filters.registeredFrom||filters.registeredTo,filters.platform,filters.productId,filters.kind,filters.purchaseType,filters.mode!=='all',filters.currency!=='USD',filters.dateField!=='created',filters.registrationTiming].filter(Boolean).length)
-const advanced=ref(!!props.sourceOrder)
-const filterOpen=ref(false), previousStatus=ref('')
+const queryForm=ref(null)
+const dirty=computed(()=>Object.keys(filters).some(key=>filters[key]!==applied.value[key]))
 function focusQuery(){
-  if (busy.value || listBusy.value) return
-  error.value=''
-  Object.assign(filters,applied.value)
-  previousStatus.value=status.value
-  filterOpen.value=true
-}
-function dismissQuery(){
-  status.value=previousStatus.value
-  Object.assign(filters,applied.value)
-  error.value=''
-  filterOpen.value=false
+  queryForm.value?.scrollIntoView({block:'start'})
+  queryForm.value?.focus({preventScroll:true})
 }
 let generation=0,listVersion=0
 function params(values,extra={}){return new URLSearchParams({...values,...extra})}
@@ -56,7 +45,7 @@ async function query(){
   if(busy.value||!valid())return
   const version=++generation;++listVersion;busy.value=true;listBusy.value=false;error.value='';selected.value=null
   const snapshot={...filters}
-  try{const [stats,list]=await Promise.all([props.api('/api/admin/orders/report?'+params(snapshot)),props.api('/api/admin/orders?'+params(snapshot,{status:status.value,page:1,size:orders.value.size}))]);if(version===generation){report.value=stats;orders.value=list;applied.value=snapshot;filterOpen.value=false}}
+  try{const [stats,list]=await Promise.all([props.api('/api/admin/orders/report?'+params(snapshot)),props.api('/api/admin/orders?'+params(snapshot,{status:status.value,page:1,size:orders.value.size}))]);if(version===generation){report.value=stats;orders.value=list;applied.value=snapshot}}
   catch(e){if(version===generation)error.value=e.message+(report.value?'；以下仍为上次成功查询的结果':'')}
   finally{if(version===generation)busy.value=false}
 }
@@ -69,12 +58,11 @@ async function loadOrders(page=1,size=orders.value.size){
 function quick(days,ago=0){Object.assign(filters,adminRange(days,ago));query()}
 function reconcile(){
   Object.assign(filters,{mode:'live',dateField:'paid',purchaseType:'ACTIVE',registrationTiming:''})
-  advanced.value=true
   status.value='PAID'
   void query()
 }
 function reset(){Object.assign(filters,defaults());status.value='';query()}
-function changeStatus(value){status.value=value;loadOrders()}
+function changeStatus(value){status.value=value;return dirty.value ? query() : loadOrders()}
 function exportPage(){const keys=[['id','订单编号'],['subject','用户ID'],['email','用户邮箱'],['registered_at','注册时间（UTC−7）'],['title','套餐'],['purchase_type','购买类型'],['price_minor','金额（最小货币单位）'],['currency','币种'],['status','状态'],['mode','模式'],['operator_name','投手'],['created_at','创建时间（UTC−7）'],['paid_at','支付时间（UTC−7）']];const cell=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';const csv='\uFEFF'+[keys.map(k=>k[1]),...orders.value.items.map(r=>keys.map(k=>k[0]==='purchase_type'?purchaseLabel(r):adminExportValue(k[0],r[k[0]])))].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=`支付订单-${applied.value.from}-${applied.value.to}-第${orders.value.page}页.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 onMounted(async () => {
   if (props.sourceOrder) Object.assign(filters, props.sourceOrder, { dateField:'paid', mode:'live' })
@@ -88,7 +76,7 @@ onUnmounted(()=>{++generation;++listVersion})
 
 <template>
   <div class="order-management" :aria-busy="busy"><p v-if="sourceOrder"><a class="admin-secondary" :href="adminBase + '/marketing'">← 返回消耗与 ROI（保留筛选与页码）</a></p>
-    <p v-if="error && !filterOpen" class="orders-error" role="alert">{{ error }} <button :disabled="busy" @click="query">重新查询</button></p>
+    <p v-if="error" class="orders-error" role="alert">{{ error }} <button type="button" :disabled="busy" @click="query">重新查询</button></p>
     <form class="orders-period-form" aria-label="支付订单数据" @submit.prevent="query">
       <AdminDateRange calendar-only v-model:from="filters.from" v-model:to="filters.to" label="日期范围" :disabled="busy||listBusy" :max-days="366" @change="query" />
       <div class="orders-quick" role="group" aria-label="快捷日期">
@@ -99,7 +87,7 @@ onUnmounted(()=>{++generation;++listVersion})
       <span class="zone" title="统计时区固定为 UTC−7">UTC−7</span>
       <CheckoutTimings :api="api" />
       <div class="period-buttons">
-        <button type="button" class="admin-secondary" aria-haspopup="dialog" :disabled="busy||listBusy" @click="focusQuery"><SlidersHorizontal :size="15" />筛选</button>
+        <button type="button" class="admin-secondary" aria-controls="order-query" @click="focusQuery"><SlidersHorizontal :size="15" />定位筛选</button>
         <button class="admin-secondary" :disabled="busy||listBusy"><RefreshCw :size="15"/>{{ busy?'查询中…':'查询数据' }}</button>
       </div>
     </form>
@@ -129,37 +117,44 @@ onUnmounted(()=>{++generation;++listVersion})
     <section class="admin-card orders-trend"><div class="section-head"><div><h2><ChartColumn :size="18"/>支付趋势</h2><p class="admin-hint">按支付日期统计，空白日期补零。</p></div><div class="orders-quick"><button :class="{active:metric==='revenueMinor'}" @click="metric='revenueMinor'">充值金额</button><button :class="{active:metric==='paidOrders'}" @click="metric='paidOrders'">成功订单</button></div></div><div v-if="chart.points.length===1" class="orders-single">
         <span>{{ applied.from }}</span><strong :data-metric="metricTone(metric==='revenueMinor'?'income':'volume',chart.points[0].value)">{{ metric==='revenueMinor'?money(chart.points[0].value):num(chart.points[0].value)+' 笔' }}</strong><span>选择多天可查看变化趋势</span>
       </div><svg v-else-if="chart.points.length" viewBox="0 0 1000 225" role="img" :aria-label="`${applied.from}至${applied.to}的${metric==='revenueMinor'?'充值金额':'成功订单'}趋势`"><line x1="50" y1="180" x2="950" y2="180" stroke="var(--ui-line)" /><line x1="50" y1="40" x2="950" y2="40" stroke="var(--ui-line)" stroke-dasharray="5 5" /><text x="50" y="25">{{ metric==='revenueMinor'?money(chart.max):num(chart.max) }}</text><polyline :points="chart.points.map(p=>`${p.x},${p.y}`).join(' ')" fill="none" stroke="var(--ui-accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" /><circle v-for="p in chart.points" :key="p.day" :cx="p.x" :cy="p.y" r="3.5" fill="var(--ui-accent)"><title>{{ p.day }}：{{ metric==='revenueMinor'?money(p.value):num(p.value) }}</title></circle><text x="50" y="211">{{ applied.from }}</text><text x="950" y="211" text-anchor="end">{{ applied.to }}</text></svg></section>
-    <StudioDialog v-if="filterOpen" class="orders-query" title="订单查询" size="wide"
-      :subtitle="filters.from+' 至 '+filters.to+' · UTC−7'" :locked="busy" :error="error" @close="dismissQuery">
-      <div class="section-head"><span class="studio-dialog-note">输入一个或多个查询条件</span><button class="admin-secondary" :disabled="busy||listBusy" @click="reset">重置筛选</button></div>
-      <form @submit.prevent="query"><fieldset :disabled="busy||listBusy"><div class="orders-fields">
-        <label>订单编号<input v-model.trim="filters.orderId" maxlength="64" placeholder="输入订单编号" /></label><label>用户 ID<input v-model.trim="filters.subject" maxlength="255" placeholder="输入用户ID" /></label><label>用户邮箱<input v-model.trim="filters.email" maxlength="320" placeholder="输入邮箱，支持部分匹配" /></label>
-        <label>投手<SearchableSelect v-model="filters.operator" :options="operatorOptions" aria-label="筛选投手" /></label>
+    <form id="order-query" ref="queryForm" class="admin-card orders-query" tabindex="-1" aria-label="订单查询" @submit.prevent="query">
+      <h2><SlidersHorizontal :size="18"/>订单查询</h2>
+      <fieldset :disabled="busy||listBusy">
+        <div class="orders-fields">
+          <AdminDateRange v-model:from="filters.from" v-model:to="filters.to" label="订单日期" :disabled="busy||listBusy" :max-days="366" />
+          <AdminDateRange v-model:from="filters.registeredFrom" v-model:to="filters.registeredTo" label="注册日期" :disabled="busy||listBusy" optional />
+          <label>订单编号<input v-model.trim="filters.orderId" maxlength="64" placeholder="输入订单编号" /></label>
+          <label>用户 ID<input v-model.trim="filters.subject" maxlength="255" placeholder="输入用户ID" /></label>
+          <label>用户邮箱<input v-model.trim="filters.email" maxlength="320" placeholder="支持部分匹配" /></label>
+          <label>投手<SearchableSelect v-model="filters.operator" :options="operatorOptions" aria-label="筛选投手" /></label>
+          <label>归因来源<select v-model="filters.platform"><option value="">全部来源</option><option value="organic">自然流量 / 未归因</option><option v-for="(label,value) in platformNames" :key="value" :value="value">{{ label }}</option></select></label>
+          <label>套餐<SearchableSelect v-model="filters.productId" :options="productOptions" aria-label="筛选套餐" /></label>
+          <label>权益类型<select v-model="filters.kind"><option value="">全部类型</option><option value="COINS">金币充值</option><option value="TIME">时间订阅</option></select></label>
+          <label>订单类型<select v-model="filters.purchaseType"><option value="">全部订单类型</option><option value="ACTIVE">主动付款（已到账）</option><option value="AUTOMATIC">自动续订</option><option value="SUBSCRIPTION">{{ types.SUBSCRIPTION }}</option><option value="RENEWAL">全部续购（含自动续订）</option></select></label>
+          <label>币种<select v-model="filters.currency"><option v-for="code in [...new Set(['USD',filters.currency,...(options.currencies||[]).map(c=>c.currency||c)])]" :key="code" :value="code">{{ code }}</option></select></label>
+          <label>支付模式<select v-model="filters.mode"><option value="all">全部（含测试）</option><option value="live">正式订单</option><option value="mock">测试订单</option></select></label>
+          <label>列表日期依据<select v-model="filters.dateField"><option value="created">订单创建时间</option><option value="paid">支付时间（已支付）</option></select></label>
+          <label>下单与注册日期<select v-model="filters.registrationTiming"><option value="">不限</option><option value="FIRST_DAY">注册当日下单</option><option value="AFTER_FIRST_DAY">非注册当日下单</option></select></label>
         </div>
-        <button type="button" class="studio-expand" :aria-expanded="advanced" aria-controls="order-extra" @click="advanced=!advanced">{{ advanced?'收起筛选':'高级筛选' }}{{ extraCount?' · '+extraCount+' 项已选':'' }} <span aria-hidden="true">{{advanced?'⌃':'⌄'}}</span></button>
-        <div id="order-extra" v-show="advanced" class="orders-fields">
-        <AdminDateRange v-model:from="filters.registeredFrom" v-model:to="filters.registeredTo" label="注册日期" :disabled="busy||listBusy" optional />
-        <label>归因来源<select v-model="filters.platform"><option value="">全部来源</option><option value="organic">自然流量 / 未归因</option><option v-for="(label,value) in platformNames" :key="value" :value="value">{{ label }}</option></select></label>
-        <label>套餐<SearchableSelect v-model="filters.productId" :options="productOptions" aria-label="筛选套餐" /></label>
-        <label>权益类型<select v-model="filters.kind"><option value="">全部类型</option><option value="COINS">金币充值</option><option value="TIME">时间订阅</option></select></label>
-        <label>订单类型<select v-model="filters.purchaseType"><option value="">全部订单类型</option><option value="ACTIVE">主动付款（已到账）</option><option value="AUTOMATIC">自动续订</option><option value="SUBSCRIPTION">{{ types.SUBSCRIPTION }}</option><option value="RENEWAL">全部续购（含自动续订）</option></select></label>
-        <label>币种<select v-model="filters.currency"><option v-for="code in [...new Set(['USD',filters.currency,...(options.currencies||[]).map(c=>c.currency||c)])]" :key="code" :value="code">{{ code }}</option></select></label>
-        <label>支付模式<select v-model="filters.mode"><option value="all">全部（含测试）</option><option value="live">正式订单</option><option value="mock">测试订单</option></select></label>
-        
-        <label>列表日期依据<select v-model="filters.dateField"><option value="created">订单创建时间</option><option value="paid">支付时间（已支付）</option></select></label>
-        <label>下单与注册日期<select v-model="filters.registrationTiming"><option value="">不限</option><option value="FIRST_DAY">注册当日下单</option><option value="AFTER_FIRST_DAY">非注册当日下单</option></select></label>
-      </div><div class="orders-filter-actions"><span>核对投手面板时，请选择相同投手、日期和币种。</span><button type="button" class="admin-secondary" @click="reconcile">核对正式主动付款</button><button class="admin-primary">查询订单</button></div></fieldset></form>
-    </StudioDialog>
+        <div class="orders-filter-actions">
+          <span v-if="dirty && !busy" role="status">筛选已修改，请查询后再翻页或导出。</span>
+          <span v-else>核对投手面板时，请选择相同投手、日期和币种。</span>
+          <button type="button" class="admin-secondary" @click="reconcile">核对正式主动付款</button>
+          <button type="button" class="admin-secondary" @click="reset">重置筛选</button>
+          <button type="submit" class="admin-primary">{{ busy?'查询中…':'查询订单' }}</button>
+        </div>
+      </fieldset>
+      <p v-if="error" class="orders-error">{{ error }}</p>
+    </form>
     <section class="admin-card orders-list" :aria-busy="listBusy||busy">
       <div class="section-head"><nav class="orders-tabs" aria-label="订单状态"><button v-for="[value,label] in [['','全部订单'],['PAID','已支付订单'],['UNPAID','未支付订单'],['PENDING','待支付'],['EXPIRED','已过期'],['CANCELLED','已取消']]" :key="value" :class="{active:status===value}" :disabled="busy||listBusy" @click="changeStatus(value)">{{ label }}</button></nav><div class="order-table-tools">
-        <button type="button" class="admin-secondary" aria-haspopup="dialog" :disabled="busy||listBusy" @click="focusQuery"><SlidersHorizontal :size="15"/>订单查询</button>
-        <button class="admin-secondary" :disabled="busy||listBusy||!orders.items.length" @click="exportPage"><Download :size="15"/>导出当前页</button></div></div>
+        <button class="admin-secondary" :disabled="busy||listBusy||dirty||!orders.items.length" @click="exportPage"><Download :size="15"/>导出当前页</button></div></div>
       <StudioTableFocus title="订单列表" :subtitle="applied.from+' 至 '+applied.to+' · UTC−7 · '+applied.currency" :page="orders.page" :error="error">
       <template #heading><p class="admin-hint"><strong v-if="applied.purchaseType==='ACTIVE'">当前列表仅含主动付款，请对照上方「当日充值总金额」。</strong>下单与注册日期、订单类型和支付状态用于筛选列表。游客按首次进入结账的时间注册。注册日按 UTC−7 比较，非注册当日下单只含注册日之后创建的订单。未支付包括待支付、已取消、已过期。列表按{{ applied.dateField==='created'?'创建':'支付' }}时间筛选。</p></template>
       <div class="table-wrap studio-order-scroll" tabindex="0" role="region" aria-label="订单列表"><table><thead><tr><th>订单 / 用户</th><th>套餐 / 类型</th><th class="studio-money">金额</th><th>状态</th><th>支付模式</th><th>投手 / 来源</th><th>创建 / 支付时间</th><th>操作</th></tr></thead><tbody>
         <tr v-for="o in orders.items" :key="o.id"><td class="orders-identity"><strong>{{ o.email||o.display_name||'历史账户' }}<AdminCopy :value="o.email" label="邮箱"/></strong><small>{{ o.id }}<AdminCopy :value="o.id" label="订单编号"/></small><small>用户 {{ o.subject }}</small></td><td>{{ o.title }}<small>{{ purchaseLabel(o) }}</small></td><td class="orders-amount" :data-metric="o.status==='PAID' ? metricTone('income',o.price_minor) : undefined">{{ money(o.price_minor,o.currency) }}</td><td><span class="orders-status" :class="o.status.toLowerCase()">{{ states[o.status]||o.status }}</span></td><td><span :class="{'orders-mock':['mock','stripe_test'].includes(o.mode)}">{{ ['mock','stripe_test'].includes(o.mode)?'测试支付':o.mode }}</span></td><td>{{ o.operator_name||'未设置投手' }}<small>{{ platformNames[o.platform]||'自然 / 未归因' }}</small></td><td>{{ dates(o.created_at) }}<small>{{ o.paid_at?dates(o.paid_at):o.status==='PAID'?'支付时间未记录':'未支付' }}</small></td><td><button class="admin-secondary" aria-haspopup="dialog" @click="selected=o">详情</button></td></tr>
         <tr v-if="!orders.items.length"><td colspan="8" class="orders-empty">{{ busy||listBusy?'正在查询订单…':'没有匹配的订单，请调整日期或筛选条件。' }}</td></tr>
-      </tbody></table></div><AdminPagination :page="orders.page" :size="orders.size" :total="orders.total" :busy="busy||listBusy" @update:page="loadOrders($event)" @update:size="loadOrders(1,$event)" />
+      </tbody></table></div><AdminPagination :page="orders.page" :size="orders.size" :total="orders.total" :busy="busy||listBusy||dirty" @update:page="loadOrders($event)" @update:size="loadOrders(1,$event)" />
       </StudioTableFocus>
       <AdminOrderDetail v-if="selected" :order="selected" :diagnostics-api="api" @close="selected=null" />
     </section>
@@ -223,14 +218,19 @@ onUnmounted(()=>{++generation;++listVersion})
 .orders-comparisons p{grid-column:1/-1;margin:0}
 .orders-trend>svg{display:block;width:100%;max-height:230px}
 .orders-trend>svg text{font-size:15px;fill:var(--ui-muted)}
-.orders-trend .section-head,.orders-list .section-head,.orders-query .section-head{margin-bottom:16px;flex-wrap:wrap}
+.orders-trend .section-head,.orders-list .section-head{margin-bottom:16px;flex-wrap:wrap}
 .orders-single{font-size:13px;padding:12px 16px;background:var(--ui-wash);border-radius:10px;color:var(--ui-muted)}
 .orders-single strong{color:var(--metric-ink,var(--ui-ink));font-size:20px}
-.orders-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
-.orders-fields label{display:flex;flex-direction:column;gap:7px;color:var(--ui-muted);min-width:0}
+.orders-query{scroll-margin-top:90px}
+.orders-query h2{margin-bottom:14px}
+.orders-query .orders-error{margin-top:12px}
+.orders-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end;gap:12px 14px}
+.orders-fields :deep(.admin-date-range){min-width:0}
+.orders-fields :deep(.searchable-select){margin-top:0}
+.orders-fields :deep(.admin-date-trigger){min-height:40px}
+.orders-fields label{display:flex;flex-direction:column;font-size:14px;gap:6px;color:var(--ui-muted);min-width:0}
 .orders-fields input,.orders-fields select{width:100%;font:inherit;min-width:0;margin:0;color:var(--ui-ink);min-height:40px;background:var(--ui-paper);border:1px solid var(--ui-line);border-radius:9px;padding:9px 11px}
-.orders-query .section-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.orders-query fieldset{padding:0;margin:0;border:none;min-width:0}
+.orders-query fieldset{padding:0;margin:0;border:none;min-inline-size:0}
 .orders-filter-actions{gap:8px 12px;margin-top:12px}
 .orders-filter-actions span{font-size:13px;color:var(--ui-muted);margin-right:auto}
 .orders-list table{min-width:1000px}
@@ -278,11 +278,14 @@ onUnmounted(()=>{++generation;++listVersion})
  .orders-lifetime .section-head>span{font-size:12px}
  .orders-scope span{margin-left:0}
 
- .orders-fields{grid-template-columns:minmax(0,1fr)}
+ .orders-fields :deep(.admin-date-range){grid-column:1/-1}
  .orders-filter-actions span{width:100%}
- .orders-filter-actions button{flex:1}
+ .orders-filter-actions button{flex:1 0 auto;white-space:nowrap}
 }
 @container orders (max-width:525px){
+ .orders-fields{gap:10px}
+ .orders-fields input,.orders-fields select{padding-inline:7px;font-size:13px}
+ .orders-fields :deep(.searchable-select-trigger){padding-inline:7px;font-size:13px}
  .orders-period-form{gap:8px}
  .orders-period-form :deep(.admin-date-range){min-width:0;flex:1 1 0}
  .orders-period-form :deep(.admin-date-range .admin-date-trigger){font-size:13px;gap:5px;padding:8px}
@@ -295,10 +298,15 @@ onUnmounted(()=>{++generation;++listVersion})
  .lifetime-strip small{grid-column:1/-1}
  .orders-trend .section-head{gap:8px}
 }
-@media(min-width:881px){
- .orders-query .orders-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
- .orders-query .orders-fields:first-child{grid-template-columns:repeat(4,minmax(0,1fr))}
+@container orders (max-width:339px){
+ .orders-fields{grid-template-columns:minmax(0,1fr)}
 }
-@media(min-width:601px) and (max-width:880px){.orders-query .orders-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:600px){.orders-query .orders-fields{grid-template-columns:minmax(0,1fr)}}
+@container orders (min-width:1360px){
+ .orders-fields{grid-template-columns:repeat(5,minmax(0,1fr))}
+ .orders-fields label:last-child{grid-column:span 2}
+}
+@container orders (min-width:1830px){
+ .orders-fields{grid-template-columns:repeat(7,minmax(0,1fr))}
+ .orders-fields label:last-child{grid-column:auto}
+}
 </style>

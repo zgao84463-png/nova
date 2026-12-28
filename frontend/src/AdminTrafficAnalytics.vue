@@ -8,7 +8,7 @@ import StudioDialog from './StudioDialog.vue'
 import { useDramaTitle } from './catalog-titles.js'
 const displayDramaTitle = useDramaTitle()
 
-import { ChartColumn, ChevronDown, RefreshCw, SlidersHorizontal, X } from '@lucide/vue'
+import { ChartColumn, RefreshCw, X } from '@lucide/vue'
 import AdminTrafficSummary from './AdminTrafficSummary.vue'
 import AdminRenewalBreakdown from './AdminRenewalBreakdown.vue'
 import AdminOrderDialog from './AdminOrderDialog.vue'
@@ -23,23 +23,14 @@ const can=useOperatorPermission()
 const props=defineProps({api:Function,dramas:Array,products:Array,fixedFilters:{type:Object,default:()=>({})},operatorName:String,restricted:Boolean,detailScope:Object,initialOptions:Object})
 const may = key => !props.restricted || can('my-traffic.'+key)
 const initialPaymentsOnly = computed(() => props.restricted || props.fixedFilters.initialPaymentsOnly === 'true')
-const filterOpen=ref(false)
 const shortcuts=[['今天',1,0],['昨天',1,1],['近 7 天',7,0],['近 30 天',30,0]]
 function isCurrentRange(days,ago){
   const range=adminRange(days,ago)
   return applied.value.from===range.from && applied.value.to===range.to
 }
-function toggleFilters(){
-  if(filterOpen.value)Object.assign(filters,applied.value)
-  filterOpen.value=!filterOpen.value
-}
-function applyFilters(){
-  filterOpen.value=false
-  return query()
-}
 function resetFilters(){
   Object.assign(filters,defaults())
-  return applyFilters()
+  return query()
 }
 const activeFilters=computed(()=>{
   const a=applied.value
@@ -280,7 +271,7 @@ onBeforeUnmount(()=>{
 <template>
   <div class="traffic-analytics">
     <template v-if="!detailScope">
-    <form class="analytics-filter" aria-label="投流数据筛选" @submit.prevent="applyFilters">
+    <form class="analytics-filter" aria-label="投流数据筛选" @submit.prevent="query">
       <div class="toolbar">
         <AdminDateRange v-model:from="filters.from" v-model:to="filters.to" label="日期范围" :disabled="busy" :max-days="366" @change="query" />
         <div class="period-switch" role="group" aria-label="快捷日期">
@@ -292,15 +283,12 @@ onBeforeUnmount(()=>{
           <input type="checkbox" :checked="followToday" :disabled="busy || (!followToday && (applied.from!==businessDay || applied.to!==businessDay))" @change="follow($event.target.checked)">跟随今天
         </label>
         <div class="tool-actions">
-          <button type="button" class="control" :aria-expanded="filterOpen" @click="toggleFilters">
-            <SlidersHorizontal :size="15" />筛选<span v-if="activeFilters.length">{{ activeFilters.length }}</span><ChevronDown :size="14" />
-          </button>
           <button type="button" class="control" :disabled="busy" :aria-busy="refreshing" :title="queriedAt ? '上次查询 '+date(queriedAt)+' UTC−7' : '刷新数据'" @click="refresh">
             <RefreshCw :size="15" :class="{spinning:refreshing}" />{{ refreshing?'刷新中…':'刷新数据' }}
           </button>
         </div>
       </div>
-      <div v-show="filterOpen" class="expanded-filters">
+      <div class="analytics-criteria">
         <div class="analytics-fields">
         <label>平台<select v-model="filters.platform"><option value="">全部平台</option><option value="facebook">Facebook / Meta</option><option value="tiktok">TikTok</option><option value="google">Google</option><option value="manual">人工归属</option></select></label>
         <label v-if="!restricted&&!fixedFilters.operatorId">投手<SearchableSelect v-model="filters.operator" :options="selectOptions(options.operators,'name')" search-placeholder="搜索投手…" /></label><label v-else>当前投手<strong>{{ operatorName||options.operators[0]?.name||'我的账号' }}</strong></label>
@@ -317,7 +305,7 @@ onBeforeUnmount(()=>{
           <span>可查询历史链接，日期范围最多 366 天</span>
         </div>
       </div>
-      <div v-if="activeFilters.length && !filterOpen" class="active-filters">
+      <div v-if="activeFilters.length" class="active-filters">
         <button v-for="item in activeFilters" :key="item.key" type="button" :disabled="busy" :title="'移除'+item.label+'筛选'" @click="removeFilter(item.key)">
           <span>{{ item.label }} · {{ item.value }}</span><X :size="13"/>
         </button>
@@ -501,16 +489,16 @@ onBeforeUnmount(()=>{
 .period-switch button[aria-pressed=true]{background:var(--paper);box-shadow:0 1px 4px #1b31521a;color:var(--accent);font-weight:600}
 .tool-actions{margin-left:auto;gap:8px}
 .tool-actions .control{gap:7px;border:1px solid var(--line);border-radius:10px;background:var(--paper);min-height:38px;padding:8px 12px;color:var(--ink)}
-.tool-actions .control:hover:not(:disabled),.tool-actions .control[aria-expanded=true]{border-color:var(--indigo-7);color:var(--accent);background:var(--indigo-2)}
-.control[aria-expanded=true] svg:last-child{transform:rotate(180deg)}
+.tool-actions .control:hover:not(:disabled){border-color:var(--indigo-7);color:var(--accent);background:var(--indigo-2)}
 .zone,.operator-scope{font-size:13px;color:var(--muted)}
 .active-filters{gap:7px;flex-wrap:wrap;margin-top:10px}
 .active-filters button{max-width:100%;background:var(--indigo-3);color:var(--accent);border-radius:7px;font-size:13px;gap:6px;padding:6px 9px}
 .active-filters span{text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .active-filters svg{flex-shrink:0}
-.expanded-filters,.charges{background:var(--paper);border:1px solid var(--line);border-radius:16px;box-shadow:0 2px 5px #15234c04}
-.expanded-filters{padding:18px 20px;margin-top:12px}
+.analytics-criteria,.charges{background:var(--paper);border:1px solid var(--line);border-radius:16px;box-shadow:0 2px 5px #15234c04}
+.analytics-criteria{padding:18px 20px;margin-top:12px}
 .analytics-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px;margin-bottom:16px}
+.analytics-fields :deep(.searchable-select){margin-top:0}
 .analytics-fields label{display:flex;flex-direction:column;gap:7px;font-size:14px;color:var(--muted);min-width:0}
 .analytics-fields input,.analytics-fields select,.analytics-actions input,.analytics-actions select{border:1px solid var(--slate-7);border-radius:9px;background:var(--paper);padding:9px 10px;color:var(--ink);font:inherit;min-width:0;width:100%;margin:0}
 .analytics-actions{gap:10px;flex-wrap:wrap;font-size:14px}
@@ -619,7 +607,7 @@ onBeforeUnmount(()=>{
  .tool-actions .control{flex:1;justify-content:center;min-height:34px;padding:6px 8px;font-size:13px}
  .toolbar .period-switch button{padding:0 6px;font-size:13px}
  .analytics-filter :deep(.admin-date-range .admin-date-trigger){font-size:13px;padding:8px;gap:6px}
- .charges,.expanded-filters{padding:15px}
+ .charges,.analytics-criteria{padding:15px}
  .rate-heading{gap:4px;margin-bottom:15px}
  .rate-heading span{font-size:12px}
  .analytics-rates article{gap:6px;padding-inline:10px}
