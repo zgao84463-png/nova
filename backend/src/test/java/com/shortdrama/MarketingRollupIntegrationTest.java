@@ -122,6 +122,34 @@ class MarketingRollupIntegrationTest {
         assertEquals(3,operator.at("/overview/totalPaidOrders").asLong());
         assertEquals(1,operator.at("/overview/totalPaidUsers").asLong());
     }
+    @Test void mixedCurrencyCollationsKeepTheHistoryPathAndCurrencyIsolation() {
+        // Session-local shadows reproduce two existing MySQL collations without changing either table.
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            jdbc.execute("CREATE TEMPORARY TABLE studio_receipt_day (receipt_day DATE,operator_id BIGINT,"+
+                "currency CHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,active_minor BIGINT,all_minor BIGINT)");
+            try {
+                jdbc.execute("CREATE TEMPORARY TABLE nova_marketing_spend (spend_day DATE,operator_id BIGINT,"+
+                    "currency CHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,dimension VARCHAR(12))");
+                LocalDate paid=today.minusDays(1);
+                jdbc.update("INSERT INTO studio_receipt_day VALUES (?,?,'USD',300,900),(?,?,'EUR',125,150),(?,?,'USD',25,45)",
+                    paid,owner,paid,owner,paid,owner+1);
+                jdbc.update("INSERT INTO nova_marketing_spend VALUES (?,?,'USD','ACCOUNT')",paid,owner);
+                MarketingRollupService.History admin=rollups.history(paid,today,"USD",null,true);
+                assertNotNull(admin);
+                assertEquals(945,admin.period);
+                assertEquals(today.getDayOfMonth()>1?300:0,admin.monthChecked);
+                MarketingRollupService.History operator=rollups.history(paid,today,"USD",owner,false);
+                assertNotNull(operator);
+                assertEquals(300,operator.period);
+                MarketingRollupService.History otherCurrency=rollups.history(paid,today,"EUR",owner,true);
+                assertNotNull(otherCurrency);
+                assertEquals(150,otherCurrency.period);
+                assertEquals(0,otherCurrency.monthChecked);
+            } finally {
+                jdbc.execute("DROP TEMPORARY TABLE IF EXISTS nova_marketing_spend,studio_receipt_day");
+            }
+        });
+    }
     @Test void coldStartReconcilesHistoricalImportsEvenIfPreviousGenerationIsFresh() {
         order(701,"USD",start.minusDays(1),"INITIAL","stripe",true);
         MarketingRollupService next = new com.shortdrama.service.impl.MarketingRollupServiceImpl(jdbc,transactionManager,true);

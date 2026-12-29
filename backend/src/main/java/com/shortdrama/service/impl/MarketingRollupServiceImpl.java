@@ -122,11 +122,14 @@ public class MarketingRollupServiceImpl implements MarketingRollupService {
             Long built=jdbc.queryForObject("SELECT IF(cutoff=?,built,0) FROM studio_receipt_state WHERE id=1",Long.class,today);
             if (built==null || built<=state.invalidated || built>now || now-built>MAX_AGE_MS) return null;
             String filter=" WHERE currency=?"+(owner==null?"":" AND operator_id=?");
-            List<Object> args=new ArrayList<>(Arrays.asList(today.withDayOfMonth(1),today.withDayOfMonth(1),from,to,currency));
+            // Both tables are already scoped to this currency. Bind it on each side so older
+            // spend and receipt tables can keep their different MySQL text collations.
+            LocalDate first=today.withDayOfMonth(1);
+            List<Object> args=new ArrayList<>(Arrays.asList(first,first,currency,from,to,currency));
             if (owner!=null) args.add(owner);
             Map<String,Object> totals=jdbc.queryForMap("SELECT SUM(active_minor) allActive,"+
                 "SUM(IF(receipt_day>=?,active_minor,0)) monthActive,"+
-                "SUM(IF(receipt_day>=? AND "+MarketingAnalyticsServiceImpl.recordedSpend("studio_receipt_day.operator_id","receipt_day","studio_receipt_day.currency")+
+                "SUM(IF(receipt_day>=? AND "+MarketingAnalyticsServiceImpl.recordedSpend("studio_receipt_day.operator_id","receipt_day","?")+
                 ",active_minor,0)) monthChecked,SUM(IF(receipt_day BETWEEN ? AND ?,"+
                 (includeRenewals?"all_minor":"active_minor")+",0)) periodMinor FROM studio_receipt_day"+filter,args.toArray());
             args=new ArrayList<>(Collections.singletonList(currency));
