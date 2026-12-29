@@ -8,6 +8,7 @@ import AdminCopy from './AdminCopy.vue'
 import { useTitle } from '@vueuse/core'
 import StudioThemePicker from './StudioThemePicker.vue'
 import StudioLogin from './StudioLogin.vue'
+import StudioCinema from './StudioCinema.vue'
 import { restoreStudioTheme, saveStudioTheme, setStudioTheme } from './admin-theme.js'
 import { useAdminConfirm } from './admin-confirm.js'
 const askAdmin = useAdminConfirm()
@@ -199,6 +200,12 @@ const error = ref('')
 const adminUsername = ref('')
 const adminPassword = ref('')
 const loginBusy = ref(false)
+const cinema = ref(null)
+const previewVisible = ref(false)
+function previewOpening() {
+  cinema.value.showModal()
+  previewVisible.value = true
+}
 const qualityCount = ref(0)
 let qualityTimer
 async function refreshQualityCount() {
@@ -450,6 +457,7 @@ async function ensureCatalog() {
 }
 watch([user,needsCatalog], ([current]) => {
   if (current) { ensureCatalog(); return }
+  previewVisible.value = false
   trafficReview.last = trafficReview.watch = null
   uploadDramaId.value = null
   qualityLink.value = null
@@ -824,6 +832,9 @@ onUnmounted(() => {
 
 <template>
   <AdminConfirm />
+  <dialog ref="cinema" v-if="user" class="cinema-preview" aria-label="片头预览" @close="previewVisible = false">
+    <StudioCinema v-if="previewVisible" preview :brand="loginBrand" :theme="theme" @close="cinema.close()" />
+  </dialog>
   <AdminLibraryPreview ref="libraryPreview" :api="api" />
   <StudioLogin v-if="!user && !bootFailure && (!booting || loginBusy)"
     v-model:username="adminUsername" v-model:password="adminPassword" :brand="loginBrand" :homepage="homepage"
@@ -854,6 +865,9 @@ onUnmounted(() => {
   </div>
   <div v-else class="studio-login-brand"><img src="/favicon.svg" alt="" width="32" /> {{ loginBrand }} Studio</div>
   <div class="admin-actions">
+    <button v-if="user" type="button" class="show-premiere" title="片头预览" aria-label="片头预览" @click="previewOpening">
+      <Clapperboard :size="17" aria-hidden="true" /><span>片头预览</span>
+    </button>
     <StudioThemePicker :model-value="theme" @update:model-value="selectTheme" />
     <a :href="homepage" aria-label="返回前台" title="返回前台"><span>返回前台</span><ArrowUpRight :size="15" /></a><button v-if="user" class="mobile-logout" aria-label="退出登录" @click="logout"><LogOut :size="18" /></button></div>
 </header>

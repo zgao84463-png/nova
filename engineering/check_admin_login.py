@@ -79,6 +79,17 @@ def exercise(browser, site, width, height, demo=False, offline=False):
         pg.goto("https://" + host + root + ("/library" if operator else "/orders"))
         user, password = pg.get_by_label("后台账号", exact=True), pg.get_by_label("登录密码", exact=True)
         login = button(pg, "登录")
+        skip = button(pg, "跳过开场")
+        if not offline:
+            expect(skip).to_be_visible()
+            assert skip.evaluate("el => el.contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2))")
+            if operator:
+                pg.keyboard.press("Escape")
+            elif demo:
+                pg.mouse.click(width // 2, height // 2)
+                expect(skip).to_have_count(0, timeout=2000)
+            else:
+                expect(skip).to_have_count(0, timeout=8000)
         expect(login).to_be_enabled()
         expect(pg).to_have_title(site + " Studio · 后台登录")
         expect(user).to_have_attribute("autocomplete", "username")
@@ -99,32 +110,34 @@ def exercise(browser, site, width, height, demo=False, offline=False):
             assert artwork
             expect_idle()
         else:
-            art = pg.locator(".screen svg")
-            expect(art).to_be_visible()
-            expect(art.locator('[data-part="core"]')).to_be_visible()
-            before = art.get_attribute("viewBox")
-            assert before == ("0 0 900 900" if site == "NOVA" else "0 0 720 720")
+            names = ["霓虹飞驰", "深海巨鲸", "千灯夜景", "星际穿越", "星环胶片", "晶体光影"]
+            scene = pg.get_by_role("group", name="登录场景")
+            expect(button(scene, names[0 if site == "NOVA" else 2])).to_have_attribute("aria-pressed", "true")
+            expect(button(pg, "自动轮播")).to_have_attribute("aria-pressed", "false")
             button(pg, "暂停动画").click()
             expect(button(pg, "继续动画")).to_be_visible()
-            expect(art.locator('[data-part="name"]')).to_have_css("opacity", "1")
             expect_idle()
             button(pg, "继续动画").click()
-            button(pg, "重播片头").click()
-            button(pg, "切换片头").click()
-            expect(art).not_to_have_attribute("viewBox", before)
+            button(pg, "重播开场").click()
+            expect(skip).to_be_visible()
+            pg.keyboard.press("Escape")
+            for name in names:
+                button(scene, name).click()
+                expect(button(scene, name)).to_have_attribute("aria-pressed", "true")
+            expect(pg.locator(".screen svg").last).to_be_visible()
+            button(pg, "下一幕").click()
+            expect(button(scene, names[0])).to_have_attribute("aria-pressed", "true")
             for theme in ("日间", "夜间", "柔和"):
                 button(pg, theme + "模式").click()
                 expect(button(pg, theme + "模式")).to_have_attribute("data-state", "on")
                 assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             pg.emulate_media(reduced_motion="reduce")
             expect(button(pg, "暂停动画")).to_have_count(0)
-            expect(art.locator('[data-part="name"]')).to_have_css("opacity", "1")
-            button(pg, "切换片头").click()
-            expect(art).to_have_attribute("viewBox", before)
-            expect(art.locator('[data-part="name"]')).to_have_css("opacity", "1")
-            assert not pg.locator(".studio-entry").evaluate(
-                "el => el.getAnimations({subtree:true}).some(a => a.playState === 'running')"
-            )
+            expect(button(pg, "重播开场")).to_have_count(0)
+            button(scene, names[4]).click()
+            expect(pg.locator('.screen [data-part="name"]').last).to_have_css("opacity", "1")
+            expect_idle()
+            pg.emulate_media(reduced_motion="no-preference")
         expect(user).to_have_value("  local-only  ")
         expect(password).to_have_value("sample-only")
         for attempt in (1, 2):
@@ -158,7 +171,36 @@ def exercise(browser, site, width, height, demo=False, offline=False):
             workspace_ready()
             expect(pg.locator(".studio-entry")).to_have_count(0)
             assert not artwork
+            if not operator:
+                pg.get_by_placeholder("输入订单编号", exact=True).fill("local-filter")
+            button(pg, "片头预览").click()
+            preview = pg.get_by_role("dialog", name="片头预览")
+            expect(preview).to_be_visible()
+            expect(preview.locator("input")).to_have_count(0)
+            expect(skip).to_be_visible()
+            skip.click()
+            expect(button(preview, "自动轮播")).to_have_attribute("aria-pressed", "true")
+            assert preview.evaluate("""el => Math.abs(el.offsetWidth - innerWidth) <= 1 &&
+                Math.abs(el.offsetHeight - innerHeight) <= 1""")
+            button(preview, "深海巨鲸").click()
+            expect(button(preview, "自动轮播")).to_have_attribute("aria-pressed", "false")
+            button(preview, "重播开场").click()
+            expect(skip).to_be_visible()
+            pg.keyboard.press("Escape")
+            expect(button(preview, "返回后台")).to_be_visible()
+            button(preview, "暂停动画").click()
+            expect(button(preview, "继续动画")).to_be_visible()
+            button(preview, "返回后台").click()
+            expect(preview).to_have_count(0)
+            workspace_ready()
+            if not operator:
+                expect(pg.get_by_placeholder("输入订单编号", exact=True)).to_have_value("local-filter")
+            assert len(pending) == 2
         button(pg, "退出登录").click()
+        if not offline:
+            skip.click()
+            if not demo:
+                expect(button(pg, "深海巨鲸")).to_have_attribute("aria-pressed", "true")
         expect(login).to_be_enabled()
         expect(pg).to_have_title(site + " Studio · 后台登录")
         expect(password).to_have_value("")
