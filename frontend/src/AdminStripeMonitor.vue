@@ -48,7 +48,7 @@ const cards = computed(() => {
   const t = total.value
   return [
     [Wallet, '本站收款额', money(t.grossMinor, currency.value), '按付款时间 · 未扣除退款及手续费', metricTone('income',t.grossMinor)],
-    [CreditCard, '已付订单', t.paid + ' 笔', '含自动续费 ' + t.renewals + ' 笔', metricTone('volume',t.paid)],
+    [CreditCard, '已付订单', t.paid + ' 笔', '含自动续费 ' + t.renewals + ' 笔', metricTone('orders',t.paid)],
     [RotateCcw, '自动续费额', money(t.renewalMinor, currency.value), '已计入本站收款额', metricTone('income',t.renewalMinor)],
     [Activity, '主动支付成功率', rate(t.converted, t.submitted), '已付 ' + t.converted + ' / 已提交 ' + t.submitted + ' 笔', metricTone('rate',t.submitted ? t.converted : null)]
   ]
@@ -289,12 +289,12 @@ onBeforeUnmount(() => {
             <div class="sm-title"><h3><CalendarClock :size="17"/>每日交易</h3><button class="sm-link" @click="$emit('navigate','orders')">订单管理 <ChevronRight :size="15"/></button></div>
             <div class="sm-scroll">
               <table>
-                <thead><tr><th>日期</th><th>收款额</th><th>已付</th><th>续费</th><th>主动支付<br/>成功率</th></tr></thead>
+                <thead><tr><th>日期</th><th data-metric="income">收款额</th><th data-metric="orders">已付</th><th data-metric="orders">续费</th><th data-metric="rate">主动支付<br/>成功率</th></tr></thead>
                 <tbody>
                   <tr v-for="row in [...report.rows].reverse()" :key="row.day">
                     <td>{{ row.day.slice(5) }}</td>
                     <td :data-metric="metricTone('income',row.grossMinor)">{{ money(row.grossMinor,currency).split(' ')[0] }}<small>{{ currency }}</small></td>
-                    <td>{{ row.paid }}</td><td>{{ row.renewals }}</td><td :data-metric="metricTone('rate',row.submitted ? row.converted : null)">{{ rate(row.converted,row.submitted) }}<small>{{ row.converted }} / {{ row.submitted }}</small></td>
+                    <td :data-metric="metricTone('orders',row.paid)">{{ row.paid }}</td><td :data-metric="metricTone('orders',row.renewals)">{{ row.renewals }}</td><td :data-metric="metricTone('rate',row.submitted ? row.converted : null)">{{ rate(row.converted,row.submitted) }}<small>{{ row.converted }} / {{ row.submitted }}</small></td>
                   </tr>
                 </tbody>
               </table>

@@ -1,10 +1,21 @@
 @import '@radix-ui/colors/blue.css';
-@import '@radix-ui/colors/teal.css';
+@import '@radix-ui/colors/blue-dark.css';
+@import '@radix-ui/colors/cyan.css';
+@import '@radix-ui/colors/cyan-dark.css';
+@import '@radix-ui/colors/plum.css';
+@import '@radix-ui/colors/plum-dark.css';
+@import '@radix-ui/colors/amber.css';
+@import '@radix-ui/colors/amber-dark.css';
+@import '@radix-ui/colors/grass.css';
+@import '@radix-ui/colors/grass-dark.css';
 @import '@radix-ui/colors/orange.css';
+@import '@radix-ui/colors/orange-dark.css';
 @import '@radix-ui/colors/violet.css';
+@import '@radix-ui/colors/violet-dark.css';
+@import '@radix-ui/colors/teal.css';
 
-/* Category is carried by the metric, including inside expanded report dialogs.
-   Slate labels and units keep the emphasis on the number. */
+/* Use the same Radix hue on the key, headers, values and trend lines. The
+   dark-theme class on the studio shell activates the paired dark scales. */
 :is(.admin-shell,.studio-popup,.studio-dialog) [data-metric] {
   --metric-ink:var(--ui-muted);
   --metric-soft:var(--ui-wash);
@@ -12,29 +23,54 @@
   --metric-mark:var(--slate-9);
   font-variant-numeric:tabular-nums;
 }
-:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="volume"] {
-  --metric-ink:var(--night-info,color-mix(in srgb,var(--blue-11) 54%,var(--blue-12)));
-  --metric-soft:var(--night-info-soft,var(--blue-3));
-  --metric-edge:var(--night-info-border,var(--blue-6));
+.admin-shell [data-metric="people"] {
+  --metric-ink:color-mix(in srgb,var(--blue-11) 54%,var(--blue-12));
   --metric-mark:var(--blue-9);
+  --metric-soft:var(--blue-3);
+  --metric-edge:var(--blue-6);
 }
-:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="income"] {
-  --metric-ink:var(--night-success,color-mix(in srgb,var(--teal-11) 43%,var(--teal-12)));
-  --metric-soft:var(--night-success-soft,var(--teal-3));
-  --metric-edge:var(--night-success-border,var(--teal-6));
-  --metric-mark:var(--teal-9);
+.admin-shell [data-metric="volume"] {
+  --metric-ink:color-mix(in srgb,var(--cyan-11) 54%,var(--cyan-12));
+  --metric-mark:var(--cyan-9);
+  --metric-soft:var(--cyan-3);
+  --metric-edge:var(--cyan-6);
 }
-:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="rate"] {
-  --metric-ink:var(--night-accent,color-mix(in srgb,var(--violet-11) 69%,var(--violet-12)));
-  --metric-soft:var(--night-accent-soft,var(--violet-3));
-  --metric-edge:var(--night-accent-border,var(--violet-6));
-  --metric-mark:var(--violet-9);
+.admin-shell [data-metric="orders"] {
+  --metric-ink:color-mix(in srgb,var(--plum-11) 54%,var(--plum-12));
+  --metric-mark:var(--plum-9);
+  --metric-soft:var(--plum-3);
+  --metric-edge:var(--plum-6);
 }
-:is(.admin-shell,.studio-popup,.studio-dialog) :is([data-metric="spend"],[data-metric="warning"]) {
-  --metric-ink:var(--night-warning,color-mix(in srgb,var(--orange-11) 56%,var(--orange-12)));
-  --metric-soft:var(--night-warning-soft,var(--orange-3));
-  --metric-edge:var(--night-warning-border,var(--orange-6));
+.admin-shell [data-metric="duration"] {
+  --metric-ink:color-mix(in srgb,var(--amber-11) 54%,var(--amber-12));
+  --metric-mark:var(--amber-9);
+  --metric-soft:var(--amber-3);
+  --metric-edge:var(--amber-6);
+}
+.admin-shell [data-metric="income"] {
+  --metric-ink:color-mix(in srgb,var(--grass-11) 54%,var(--grass-12));
+  --metric-mark:var(--grass-9);
+  --metric-soft:var(--grass-3);
+  --metric-edge:var(--grass-6);
+}
+.admin-shell [data-metric="spend"] {
+  --metric-ink:color-mix(in srgb,var(--orange-11) 54%,var(--orange-12));
   --metric-mark:var(--orange-9);
+  --metric-soft:var(--orange-3);
+  --metric-edge:var(--orange-6);
+}
+.admin-shell [data-metric="rate"] {
+  --metric-ink:color-mix(in srgb,var(--violet-11) 54%,var(--violet-12));
+  --metric-mark:var(--violet-9);
+  --metric-soft:var(--violet-3);
+  --metric-edge:var(--violet-6);
+}
+/* Status always wins over category, including loss, pending and failed reads. */
+:is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="warning"] {
+  --metric-ink:var(--night-warning,#82500b);
+  --metric-soft:var(--night-warning-soft,#fff0d5);
+  --metric-edge:var(--night-warning-border,#edc07e);
+  --metric-mark:var(--amber-9);
 }
 :is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="danger"] {
   --metric-ink:var(--ui-danger);
@@ -71,7 +107,7 @@
 :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] {
   min-width:0;
   padding:clamp(13px,1.55cqi,22px);
-  background:color-mix(in srgb,var(--metric-soft) 85%,var(--metric-edge));
+  background:color-mix(in srgb,var(--metric-soft) 65%,var(--ui-paper));
   border:1px solid var(--metric-edge);
   border-radius:14px;
   box-shadow:inset 0 3px var(--metric-mark);
@@ -114,4 +150,58 @@
 }
 @media (forced-colors:active) {
   :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] {border-color:CanvasText}
+}
+
+/* Keep the header text on its original contrasting surface. The stripe
+   stays attached to the field when a user moves, hides or sorts columns. */
+.admin-shell .admin-workspace table > thead > tr > th[data-metric]:not([aria-sort=ascending],[aria-sort=descending]) {
+  background-image:linear-gradient(var(--metric-mark),var(--metric-mark));
+  background-repeat:no-repeat;
+  background-size:100% 3px;
+  background-position:bottom;
+}
+.admin-shell .admin-workspace .metric-key {
+  display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-width:0;
+  color:var(--ui-muted);font-size:13px;font-weight:550;
+}
+.admin-shell .metric-key>span {margin-right:4px}
+.admin-shell .metric-key button[data-metric] {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  border:1px solid var(--metric-edge);color:var(--metric-ink);background:var(--metric-soft);
+  padding:5px 10px;min-height:32px;line-height:1.35;white-space:nowrap;
+  font-family:inherit;font-size:13px;font-weight:650;border-radius:8px;transition:none;
+}
+.admin-shell .metric-key button[data-metric]:is(:hover,[data-state=on]) {border-color:var(--metric-ink)}
+.admin-shell .metric-key button[data-state=on] {box-shadow:inset 0 0 0 1px var(--metric-ink)}
+.admin-shell .metric-key button:focus-visible {outline:2px solid var(--ui-accent);outline-offset:2px}
+/* Only the following data sections participate. No opacity change, no
+   selection on adjacent pages, and no replacement of the sort indicator. */
+.metric-key[data-active="people"] ~ :not(dialog) :is([data-category="people"],[data-metric="people"]:not([data-category])),
+.metric-key[data-active="volume"] ~ :not(dialog) :is([data-category="volume"],[data-metric="volume"]:not([data-category])),
+.metric-key[data-active="orders"] ~ :not(dialog) :is([data-category="orders"],[data-metric="orders"]:not([data-category])),
+.metric-key[data-active="duration"] ~ :not(dialog) :is([data-category="duration"],[data-metric="duration"]:not([data-category])),
+.metric-key[data-active="income"] ~ :not(dialog) :is([data-category="income"],[data-metric="income"]:not([data-category])),
+.metric-key[data-active="spend"] ~ :not(dialog) :is([data-category="spend"],[data-metric="spend"]:not([data-category])),
+.metric-key[data-active="rate"] ~ :not(dialog) :is([data-category="rate"],[data-metric="rate"]:not([data-category])) {
+  outline:2px solid color-mix(in srgb,var(--metric-ink) 78%,var(--ui-paper));
+  outline-offset:var(--metric-offset,3px);
+  border-radius:var(--metric-radius,6px);
+}
+/* Inset the ring within dense rows so adjacent highlights cannot run together. */
+.admin-shell :is(th,td)[data-metric] {--metric-offset:-3px;--metric-radius:0}
+.admin-shell .metric-key[data-active] ~ :not(dialog) th[data-metric] {outline-color:var(--metric-mark)}
+.admin-shell :is(.orders-comparisons dd,.sub-count b) {--metric-offset:1px}
+.admin-shell .metric-tiles > [data-metric] {--metric-offset:-2px;--metric-radius:12px}
+@media (max-width:380px) {
+  .admin-shell .metric-key:has(button:nth-of-type(5)) button {
+    padding-inline:6px;
+    flex:1;
+  }
+  .admin-shell .metric-key:has(button:nth-of-type(5)) button svg {display:none}
+  .admin-shell .metric-key:has(button:nth-of-type(5)) button[data-state=on] {text-decoration:underline;text-underline-offset:3px}
+}
+@media (max-width:640px) {
+  .admin-shell .admin-workspace .metric-key {gap:6px}
+  .admin-shell .metric-key>span {width:100%;font-size:12px}
+  .admin-shell .metric-key button[data-metric] {min-height:36px;padding:5px 8px;gap:4px}
 }

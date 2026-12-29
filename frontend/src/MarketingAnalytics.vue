@@ -1,5 +1,6 @@
 <script setup>
-import { metricTone, roiTone } from './admin-metrics.js'
+import StudioMetricLegend from './StudioMetricLegend.vue'
+import { metricTone, roiTone, metricCategory } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { Wallet, CreditCard, ReceiptText, CircleDollarSign, ChartNoAxesColumn, Download, RefreshCw, SlidersHorizontal, Plus } from '@lucide/vue'
@@ -68,18 +69,18 @@ const columns = computed(() => [
   {key:'day',label:'批次日期',pinned:true,group:'批次归属'},
   ...(!props.operator?[{key:'operatorName',label:'投手',group:'批次归属'}]:[]),
   {key:'label',label:'资源',group:'批次归属'},
-  {key:'spendMinor',metric:'spend',label:'每日消耗',numeric:true,group:'手工消耗',format:(v,r)=>r.spendRecorded?money(v):'—'},
+  {key:'spendMinor',label:'每日消耗',numeric:true,group:'手工消耗',format:(v,r)=>r.spendRecorded?money(v):'—'},
   {key:'cumulativeSpendMinor',label:'累计消耗',numeric:true,group:'手工消耗',format:v=>money(v)},
   {key:'spendChange',label:'消耗环比',numeric:true,group:'手工消耗',format:v=>change(v)},
   {key:'spendUpdatedAt',label:'消耗更新时间',default:false,group:'手工消耗',format:v=>adminDate(v)},
-  {key:'customers',metric:'volume',label:'新增客户（人）',numeric:true,group:'当日充值'},
-  {key:'firstRevenueMinor',metric:'income',label:'当日充值',numeric:true,group:'当日充值',format:v=>money(v)},
+  {key:'customers',label:'新增客户（人）',numeric:true,group:'当日充值'},
+  {key:'firstRevenueMinor',label:'当日充值',numeric:true,group:'当日充值',format:v=>money(v)},
   {key:'firstRoi',label:'当日 ROI',numeric:true,group:'当日充值',format:v=>roi(v)},
   {key:'return365Minor',label:'下单日起 365 天回款',numeric:true,group:'长期回款',format:v=>money(v)},
-  ...(!props.operator?[{key:'totalRoi',metric:'rate',label:'总充 ROI',group:'管理员专属',format:v=>roi(v)},{key:'retainedCustomers',label:'持续扣款客户（人）',group:'管理员专属'}]:[]),
+  ...(!props.operator?[{key:'totalRoi',numeric:true,label:'总充 ROI',group:'管理员专属',format:v=>roi(v)},{key:'retainedCustomers',numeric:true,label:'持续扣款客户（人）',group:'管理员专属'}]:[]),
   {key:'health',label:'状态 / 异常',group:'诊断',format:v=>health(v)},
   {key:'actions',label:'操作',group:'诊断',export:false,sortable:false}
-])
+].map(col => ({ ...col, metric:metricCategory(col.key) })))
 function persistState() { try { sessionStorage.setItem(stateKey(),JSON.stringify({filter:filter.value,applied:applied.value,page:page.value,size:size.value})) } catch {} }
 function restoreState() { try { const state=JSON.parse(sessionStorage.getItem(stateKey())||'null');if(state?.applied){filter.value={...filter.value,...state.filter};applied.value={...state.applied};page.value=state.page||1;size.value=state.size||20;return true} } catch {} return false }
 const resource=ref(null),resourcePage=ref(null),resourceBusy=ref(false),resourceError=ref('')
@@ -358,6 +359,7 @@ onMounted(() => {
         <button v-if="can('marketing.entry')" class="marketing-primary" :disabled="entryDisabled" @click="openEntry"><Plus :size="16" />录入消耗</button>
       </div>
     </div>
+    <StudioMetricLegend :items="['spend', 'income', 'people', 'rate']" />
     <MarketingExports v-if="can('marketing.export')" ref="exportsPanel" :api="api" />
     <form class="marketing-card marketing-filter" @submit.prevent="load()">
       <div class="marketing-fields"><label>统计维度<select v-model="filter.dimension" @change="dimensionChanged"><option value="OPERATOR">投手（账户汇总）</option><option value="DRAMA">剧集</option><option value="ACCOUNT">广告账户</option></select></label><label v-if="!operator">投手<SearchableSelect v-model="filter.operatorId" :options="operatorOptions" /></label><label v-if="filter.dimension !== 'ACCOUNT'">剧集<SearchableSelect drama v-model="filter.dramaId" :options="dramaOptions" /></label><label>广告账户<SearchableSelect v-model="filter.accountId" :options="accountOptions" /></label><label>排序<select v-model="filter.sort"><option value="day">日期从新到旧</option><option value="firstRoi">当日 ROI 从高到低</option><option value="spend">消耗从高到低</option><option v-if="!operator" value="totalRoi">总充 ROI 从高到低</option></select></label><button class="marketing-primary" :disabled="loading">查询</button></div>
@@ -402,13 +404,13 @@ onMounted(() => {
         <div class="marketing-section-head"><h3>所选批次概览 · {{applied?.accountId ? '当前广告账户 '+applied.accountId : '全部账户'}}</h3><span>{{ data.from }}<template v-if="data.to!==data.from"> 至 {{ data.to }}</template> · {{ data.currency }} · UTC−7</span></div>
         <div class="marketing-kpis" :class="{ compact: operator }">
           <article :data-metric="metricTone('spend', summary.spendMinor)"><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article>
-          <article :data-metric="metricTone('volume', summary.customers)"><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article>
+          <article :data-metric="metricTone('people', summary.customers)"><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article>
           <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>主动充值到账</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article>
-          <article :data-metric="roiTone(summary.firstRoi, summary.health)"><span>{{ dramaView ? '当日充值 ROI' : '已核对 ROI' }}</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ performance(summary) || health(summary.health) }}</small></article>
+          <article data-category="rate" :data-metric="roiTone(summary.firstRoi, summary.health)"><span>{{ dramaView ? '当日充值 ROI' : '已核对 ROI' }}</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" data-category="verdict" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ performance(summary) || health(summary.health) }}</small></article>
           <article :data-metric="metricTone('income', summary.periodRevenueMinor)"><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article>
-          <article><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article>
+          <article :data-metric="metricTone('income',summary.return365Minor)"><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article>
           <article v-if="!operator" :data-metric="roiTone(summary.totalRoi)"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>已核对批次全生命周期回款</small></article>
-          <article v-if="!operator"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article>
+          <article v-if="!operator" :data-metric="metricTone('people',summary.retainedCustomers)"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article>
         </div>
         <p v-if="!dramaView && performance(summary)" class="marketing-note">广告费覆盖线为 100%，当前目标 {{ roi(rules.profitRoi) }}。尚未扣除退款、拒付和手续费，不能用作净利润。</p>
         <div v-if="!dramaView && summary.checkedDays != null" class="roi-check" role="status">
@@ -440,7 +442,7 @@ onMounted(() => {
             <thead><tr><th>批次日期</th><th>每日消耗</th><th>新增客户</th><th>当日充值</th><th>当日 ROI</th><th v-if="can('marketing.returns')">操作</th></tr></thead>
             <tbody><tr v-for="row in resourcePage.items" :key="row.day+'-'+row.operatorId+'-'+row.resourceId">
               <td>{{ row.day }}</td><td :data-metric="metricTone('spend',row.spendRecorded ? row.spendMinor : null)">{{ row.spendRecorded ? money(row.spendMinor) : '—' }}</td>
-              <td>{{ row.customers ?? 0 }}</td><td :data-metric="metricTone('income',row.firstRevenueMinor)">{{ money(row.firstRevenueMinor) }}</td><td :data-metric="roiTone(row.firstRoi,row.health)">{{ roi(row.firstRoi) }}</td>
+              <td :data-metric="metricTone('people',row.customers)">{{ row.customers ?? 0 }}</td><td :data-metric="metricTone('income',row.firstRevenueMinor)">{{ money(row.firstRevenueMinor) }}</td><td data-category="rate" :data-metric="roiTone(row.firstRoi,row.health)">{{ roi(row.firstRoi) }}</td>
               <td v-if="can('marketing.returns')"><button class="admin-secondary" aria-haspopup="dialog" @click="openBatch(row,resource.filters)">365 天回报</button></td>
             </tr><tr v-if="!resourcePage.items.length"><td :colspan="can('marketing.returns')?6:5">当前资源暂无批次</td></tr></tbody>
           </table></div>
@@ -485,8 +487,8 @@ onMounted(() => {
               <button v-if="!operator" aria-haspopup="dialog" @click="loadPayments()">充值明细</button>
             </div>
           </div>
-          <MarketingChart v-if="!showDaily" :rows="curve.items" :field="curveMode" label="365 天批次回款曲线" :currency="curve.currency" color="var(--ui-teal,#0a9484)" />
-          <template v-else><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>天数</th><th>日期（UTC−7）</th><th>每日回款</th><th>累计回款</th></tr></thead><tbody><tr v-for="row in curve.items.slice((curvePage - 1) * 20, curvePage * 20)" :key="row.day"><td>第 {{ row.dayIndex }} 天</td><td>{{ row.day }}{{ row.future ? '（尚未发生）' : '' }}</td><td :data-metric="row.future ? undefined : metricTone('income',row.revenueMinor)">{{ row.future ? '未到期' : money(row.revenueMinor) }}</td><td>{{ row.future ? '—' : money(row.cumulativeMinor) }}</td></tr></tbody></table></div><AdminPagination :page="curvePage" :size="20" :total="365" @update:page="curvePage = $event" /></template>
+          <MarketingChart v-if="!showDaily" data-metric="income" :rows="curve.items" :field="curveMode" label="365 天批次回款曲线" :currency="curve.currency" color="var(--metric-ink)" />
+          <template v-else><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>天数</th><th>日期（UTC−7）</th><th>每日回款</th><th>累计回款</th></tr></thead><tbody><tr v-for="row in curve.items.slice((curvePage - 1) * 20, curvePage * 20)" :key="row.day"><td>第 {{ row.dayIndex }} 天</td><td>{{ row.day }}{{ row.future ? '（尚未发生）' : '' }}</td><td :data-metric="row.future ? undefined : metricTone('income',row.revenueMinor)">{{ row.future ? '未到期' : money(row.revenueMinor) }}</td><td :data-metric="row.future ? undefined : metricTone('income',row.cumulativeMinor)">{{ row.future ? '—' : money(row.cumulativeMinor) }}</td></tr></tbody></table></div><AdminPagination :page="curvePage" :size="20" :total="365" @update:page="curvePage = $event" /></template>
         </section>
       </StudioDialog>
 
@@ -600,7 +602,8 @@ onMounted(() => {
  .marketing-actions{width:100%;gap:7px}
  .marketing-actions button{font-size:13px;flex:1;padding-inline:7px}
  .marketing-fields,.marketing-kpis.compact{grid-template-columns:repeat(2,minmax(0,1fr))}
- .marketing-overview{grid-row:2}
+ .metric-key{grid-row:2}
+ .marketing-overview{grid-row:3}
  .marketing-overview article{grid-column:span 3}
  .marketing-workspace .marketing-kpis article{padding-inline:10px 0}
  .marketing-kpis article:nth-child(odd){padding-left:0;border-left:0}

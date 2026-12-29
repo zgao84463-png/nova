@@ -1,19 +1,22 @@
 const key = 'studio.theme'
+const themes = ['day', 'dim', 'night']
 
-// Set the theme on the document so dialogs teleported outside .admin-shell inherit it too.
-export function setStudioTheme(night) {
-  if (night) document.documentElement.dataset.studioTheme = 'night'
+// Both dark palettes also cover dialogs teleported outside the studio shell.
+export function setStudioTheme(theme) {
+  if (theme === 'night' || theme === 'dim') document.documentElement.dataset.studioTheme = theme
   else delete document.documentElement.dataset.studioTheme
 }
 
 export function restoreStudioTheme() {
-  let night = false
-  try { night = localStorage.getItem(key) === 'night' } catch { /* Private browsing */ }
-  setStudioTheme(night)
-  return night
+  let stored
+  try { stored = localStorage.getItem(key) } catch { /* Private browsing */ }
+  const theme = themes.includes(stored) ? stored : 'dim'
+  setStudioTheme(theme)
+  return theme
 }
 
-export function saveStudioTheme(night) {
-  setStudioTheme(night)
-  try { localStorage.setItem(key, night ? 'night' : 'day') } catch { /* Keep this tab usable. */ }
+export function saveStudioTheme(theme) {
+  if (!themes.includes(theme)) return
+  setStudioTheme(theme)
+  try { localStorage.setItem(key, theme) } catch { /* Keep this tab usable. */ }
 }

@@ -5,6 +5,7 @@ import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import StudioInspector from './StudioInspector.vue'
 import AdminCopy from './AdminCopy.vue'
+import { ToggleGroupRoot, ToggleGroupItem } from 'reka-ui'
 import { restoreStudioTheme, saveStudioTheme, setStudioTheme } from './admin-theme.js'
 import { useAdminConfirm } from './admin-confirm.js'
 const askAdmin = useAdminConfirm()
@@ -22,7 +23,7 @@ import SearchableSelect from './SearchableSelect.vue'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import AdminPanelFinder from './AdminPanelFinder.vue'
 import AdminConfirm from './AdminConfirm.vue'
-import { Activity, Clapperboard, ListVideo, Search, Moon, Sun, LayoutGrid, Film, Tags, CloudUpload, FolderOpen, Users, CreditCard, ShieldCheck, ReceiptText, Megaphone, ChartNoAxesCombined, MessageSquareText, MonitorPlay, Settings2, ScrollText, LogOut, ArrowUpRight, PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
+import { Activity, Clapperboard, ListVideo, Search, Moon, Sun, SunDim, LayoutGrid, Film, Tags, CloudUpload, FolderOpen, Users, CreditCard, ShieldCheck, ReceiptText, Megaphone, ChartNoAxesCombined, MessageSquareText, MonitorPlay, Settings2, ScrollText, LogOut, ArrowUpRight, PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
 import AdminIcon from './AdminIcon.vue'
 import AdminSiteSwitcher from './AdminSiteSwitcher.vue'
 import ImagePicker from './ImagePicker.vue'
@@ -232,10 +233,13 @@ const panels = computed(()=>isOperator.value?[
   {id:'library',name:'片库管理',icon:'film',subtitle:'查看短剧资料与分集信息。',eyebrow:'CONTENT LIBRARY'},
   {id:'manager-analysis',name:'管理者数据分析',icon:'users',subtitle:'集中查看管理员已分配的数据与功能。',eyebrow:'MANAGER ANALYTICS'}
 ].filter(p=>can(p.id+'.view')):adminPanels)
-const nightMode = ref(restoreStudioTheme())
-function toggleStudioTheme() {
-  nightMode.value = !nightMode.value
-  saveStudioTheme(nightMode.value)
+const theme = ref(restoreStudioTheme())
+const themes = [['day','日间',Sun], ['dim','柔和',SunDim], ['night','夜间',Moon]]
+function selectTheme(value) {
+  // ToggleGroup allows deselection. Always keep one active palette.
+  if (!value) return
+  theme.value = value
+  saveStudioTheme(value)
 }
 const compact = ref(false)
 try { compact.value=localStorage.getItem('studio.compact')==='1' } catch {}
@@ -807,7 +811,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', refreshOnReturn)
   document.removeEventListener('visibilitychange', verifyOnReturn)
   window.removeEventListener('focus', verifyOnReturn)
-  setStudioTheme(false)
+  setStudioTheme('day')
   clearInterval(qualityTimer)
   pollingDisposed = true
   clearTimeout(pollTimer)
@@ -818,7 +822,7 @@ onUnmounted(() => {
 <template>
   <AdminConfirm />
   <AdminLibraryPreview ref="libraryPreview" :api="api" />
-  <div class="admin-shell" lang="zh-CN" translate="no" :class="{ 'is-login': !user, 'studio-compact': compact && user, 'has-series-workspace': activePanel === 'storage' }">
+  <div class="admin-shell" lang="zh-CN" translate="no" :class="{ 'is-login': !user, 'dark-theme': theme !== 'day', 'studio-compact': compact && user, 'has-series-workspace': activePanel === 'storage' }">
     <aside v-if="user" class="studio-sidebar">
       <a :href="adminBase" class="studio-brand"><img src="/favicon.svg" alt="" /><div><b>{{ workspace.name }}<span> STUDIO</span></b><small>短剧内容管理平台</small></div></a>
       <AdminSiteSwitcher v-if="siteWorkspacesEnabled" :model-value="selectedSite" :sites="siteOptions" :disabled="busy" @update:model-value="switchSite" />
@@ -844,11 +848,13 @@ onUnmounted(() => {
   </div>
   <div v-else class="studio-login-brand"><img src="/favicon.svg" alt="" width="32" /> {{ workspace.name }} Studio</div>
   <div class="admin-actions">
-    <button class="studio-theme-toggle" type="button" aria-label="夜间模式" :aria-pressed="nightMode"
-      :title="nightMode ? '切换到日间模式' : '切换到夜间模式'" @click="toggleStudioTheme">
-      <component :is="nightMode ? Sun : Moon" :size="17" :stroke-width="1.85" aria-hidden="true" />
-      <span>{{ nightMode ? '日间模式' : '夜间模式' }}</span>
-    </button>
+    <ToggleGroupRoot class="studio-themes" type="single" orientation="horizontal" aria-label="后台配色"
+      :model-value="theme" @update:model-value="selectTheme">
+      <ToggleGroupItem v-for="[value,label,icon] in themes" :key="value" :value="value" class="studio-theme-toggle"
+        :data-theme-choice="value" :aria-label="label+'模式'" :title="label+'模式'">
+        <component :is="icon" :size="17" aria-hidden="true" /><span>{{ label }}</span>
+      </ToggleGroupItem>
+    </ToggleGroupRoot>
     <a :href="homepage" aria-label="返回前台" title="返回前台"><span>返回前台</span><ArrowUpRight :size="15" /></a><button v-if="user" class="mobile-logout" aria-label="退出登录" @click="logout"><LogOut :size="18" /></button></div>
 </header>
 <AdminPanelStatus v-if="booting" message="正在打开工作台…" />
@@ -930,7 +936,7 @@ onUnmounted(() => {
       <DisputeReview v-else-if="activePanel==='disputes' && !isDemoAdmin()" admin :api="api" />
       <AdminOrders v-else-if="activePanel === 'orders'" :api="api" :source-order="sourceOrder" />
       <AdminStripeMonitor v-else-if="activePanel==='stripe-monitor' && !isOperator && !isDemoAdmin()"
-        :key="selectedSite" :api="api" :site="workspace.name" :night="nightMode" @navigate="selectPanel" />
+        :key="selectedSite" :api="api" :site="workspace.name" :night="theme !== 'day'" @navigate="selectPanel" />
       <AdminWatchAnalytics v-else-if="activePanel === 'watch'" :api="api" :dramas="dramas" />
       <AdminComments v-else-if="activePanel === 'comments'" :api="api" :dramas="dramas" />
       <AdminTraffic v-else-if="activePanel === 'traffic'" :api="api" :dramas="dramas" :quality-link="qualityLink" />

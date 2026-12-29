@@ -134,7 +134,7 @@ watch([()=>props.rows,sort,descending],()=>{
             <th v-for="(g,i) in grouped" :key="i" :colspan="g.span" scope="colgroup">{{ g.label }}</th>
           </tr>
           <tr>
-            <th v-for="col in visible" :key="col.key" scope="col" :class="col.cellClass"
+            <th v-for="col in visible" :key="col.key" scope="col" :class="col.cellClass" :data-metric="col.metric"
               :style="col.style" :aria-sort="sort===col.key?(descending?'descending':'ascending'):'none'">
               <button v-if="col.sortable!==false" type="button" @click="sortBy(col)">{{ col.label }}{{ sort===col.key?(descending?' ↓':' ↑'):'' }}</button>
               <span v-else>{{ col.label }}</span>
@@ -144,7 +144,7 @@ watch([()=>props.rows,sort,descending],()=>{
         <tbody>
           <tr v-for="(row,i) in ordered" :key="rowKey?rowKey(row):i">
             <td v-for="col in visible" :key="col.key" :class="col.cellClass" :style="col.style"
-                :data-metric="reportTone(col, row)">
+                :data-category="col.metric" :data-metric="reportTone(col, row)">
               <slot :name="'cell-'+col.key" :row="row" :column="col">{{ col.format ? col.format(row[col.key],row) : row[col.key] ?? '—' }}</slot>
             </td>
           </tr>

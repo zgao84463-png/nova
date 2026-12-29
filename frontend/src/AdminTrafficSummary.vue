@@ -1,5 +1,5 @@
 <script setup>
-import { metricTone } from './admin-metrics.js'
+import { metricTone, fieldTone } from './admin-metrics.js'
 import { computed } from 'vue'
 import {
   ArrowUpRight, ChartPie, CirclePlay, LogIn, MousePointerClick, PanelTopOpen,
@@ -12,17 +12,17 @@ const props = defineProps({
 })
 defineEmits(['inspect'])
 const activity = [
-  ['访问次数', 'visits', MousePointerClick, '次', 'volume'],
+  ['访问次数', 'visits', MousePointerClick, '次'],
   ['去重访客', 'visitors', Users, '人'],
-  ['播放次数', 'views', CirclePlay, '次', 'rate'],
+  ['播放次数', 'views', CirclePlay, '次'],
   ['套餐弹窗', 'paywalls', PanelTopOpen, '次'],
   ['登录/注册弹窗', 'loginPopupViews', LogIn, '次'],
-  ['正式注册人数', 'registrations', UserRoundCheck, '人', 'volume']
+  ['正式注册人数', 'registrations', UserRoundCheck, '人']
 ]
 const conversions = [
-  ['提交订单', 'orders', 'volume', '续订提交', 'submittedRenewalOrders', '笔', '按下单日查看提交订单'],
-  ['成交订单', 'paidOrders', 'income', '续订成交', 'paidRenewalOrders', '笔', '按到账日查看成交订单'],
-  ['付费用户', 'paidUsers', 'volume', '续订付费用户', 'paidRenewalUsers', '人', '']
+  ['提交订单', 'orders', '续订提交', 'submittedRenewalOrders', '笔', '按下单日查看提交订单'],
+  ['成交订单', 'paidOrders', '续订成交', 'paidRenewalOrders', '笔', '按到账日查看成交订单'],
+  ['付费用户', 'paidUsers', '续订付费用户', 'paidRenewalUsers', '人', '']
 ]
 const num = n => n == null ? '—' : Number(n).toLocaleString('zh-CN')
 const count = key => props.summary ? num(props.summary[key] ?? 0) : '—'
@@ -46,7 +46,7 @@ const currentShare = computed(() => billCount.value ? 100 * split.value.selected
           </div>
           <div class="unit-metric">
             <span>客单价</span>
-            <b>{{ summary?.paidOrders ? money(summary.revenueMinor / summary.paidOrders) : '—' }}</b>
+            <b :data-metric="metricTone('income',summary?.paidOrders ? summary.revenueMinor : null)">{{ summary?.paidOrders ? money(summary.revenueMinor / summary.paidOrders) : '—' }}</b>
           </div>
           <div class="unit-metric">
             <span>访客付费比例</span>
@@ -58,14 +58,14 @@ const currentShare = computed(() => billCount.value ? 100 * split.value.selected
           <button v-if="canInspect" type="button" @click="$emit('inspect',true)">查看到账明细</button>
         </p>
         <div class="order-counts">
-          <component v-for="[label,key,tone,sub,subKey,unit,hint] in conversions" :key="key"
-            :is="canInspect && hint ? 'button' : 'div'" class="order-count" :data-metric="metricTone(tone,summary?.[key])"
+          <component v-for="[label,key,sub,subKey,unit,hint] in conversions" :key="key"
+            :is="canInspect && hint ? 'button' : 'div'" class="order-count" :data-metric="fieldTone(key,summary?.[key])"
             :type="canInspect && hint ? 'button' : undefined"
             :title="canInspect && hint ? hint : undefined"
             @click="canInspect && hint && $emit('inspect',key==='paidOrders')">
             <span>{{ label }}<ArrowUpRight v-if="canInspect && hint" :size="15" aria-hidden="true" /></span>
             <strong>{{ count(key) }} <small>{{ unit }}</small></strong>
-            <span v-if="!initialPaymentsOnly" class="sub-count">{{ sub }} <b>{{ count(subKey) }}</b></span>
+            <span v-if="!initialPaymentsOnly" class="sub-count">{{ sub }} <b :data-metric="fieldTone(key,summary?.[subKey])">{{ count(subKey) }}</b></span>
           </component>
         </div>
       </section>
@@ -79,17 +79,17 @@ const currentShare = computed(() => billCount.value ? 100 * split.value.selected
               <circle v-if="currentShare" cx="60" cy="60" r="53" fill="none" pathLength="100" stroke-width="11"
                 stroke="var(--current)" :stroke-dasharray="currentShare + ' 100'" transform="rotate(-90 60 60)" />
             </svg>
-            <div><strong :class="{wide:billCount>=1000}">{{ num(billCount) }}</strong><span>{{ oneToOne ? '续订成交' : '去重账单' }}</span></div>
+            <div><strong :data-metric="metricTone('orders',billCount)" :class="{wide:billCount>=1000}">{{ num(billCount) }}</strong><span>{{ oneToOne ? '续订成交' : '去重账单' }}</span></div>
           </div>
           <div class="receipt-legend">
             <div class="current-arrivals">
               <span>{{ periodLabel }}发起、{{ periodLabel }}到账</span>
-              <strong>{{ num(split.selectedCurrent) }} <small>笔</small></strong>
+              <strong :data-metric="metricTone('orders',split.selectedCurrent)">{{ num(split.selectedCurrent) }} <small>笔</small></strong>
               <small>计入{{ periodLabel }}续订成功率</small>
             </div>
             <div class="prior-arrivals">
               <span>往期发起、{{ periodLabel }}到账</span>
-              <strong>{{ num(split.selectedPrior) }} <small>笔</small></strong>
+              <strong :data-metric="metricTone('orders',split.selectedPrior)">{{ num(split.selectedPrior) }} <small>笔</small></strong>
               <small>不计入{{ periodLabel }}续订成功率</small>
             </div>
           </div>
@@ -98,7 +98,7 @@ const currentShare = computed(() => billCount.value ? 100 * split.value.selected
       </section>
     </div>
     <section class="report-panel activity" aria-label="访问与行为">
-      <div v-for="[label,key,icon,unit,tone] in activity" :key="key" :data-metric="metricTone(tone,summary?.[key])">
+      <div v-for="[label,key,icon,unit] in activity" :key="key" :data-metric="fieldTone(key,summary?.[key])">
         <span><component :is="icon" :size="16" aria-hidden="true" />{{ label }}</span>
         <strong>{{ key==='loginPopupViews' ? num(summary?.[key]) : count(key) }} <small>{{ unit }}</small></strong>
       </div>
@@ -110,10 +110,9 @@ const currentShare = computed(() => billCount.value ? 100 * split.value.selected
 .traffic-overview{container:overview / inline-size;min-width:0;color:var(--ink);font-variant-numeric:tabular-nums}
 .analytics-money{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px}
 .report-panel{border:1px solid var(--line);background:var(--paper);border-radius:16px;padding:clamp(18px,2cqi,28px);min-width:0;box-shadow:0 2px 5px #15234c04}
-.revenue{background:color-mix(in srgb,var(--night-success-soft,var(--teal-3)) 44%,var(--paper))}
-.receipts{background:color-mix(in srgb,var(--night-accent-soft,var(--indigo-3)) 52%,var(--paper))}
-.current-arrivals strong{color:var(--ui-accent)}
-.prior-arrivals strong{color:var(--ui-teal)}
+.revenue{background:color-mix(in srgb,var(--grass-3) 61%,var(--paper))}
+.receipts{background:color-mix(in srgb,var(--plum-3) 50%,var(--paper))}
+.receipt-legend strong[data-metric]{color:var(--metric-ink)}
 .report-panel h2,.order-count>span,.activity span,.receipts header{display:flex;align-items:center;gap:8px}
 .report-panel h2{font-size:16px;font-weight:650;margin:0;letter-spacing:0}
 .report-panel h2 svg,.order-count svg{color:var(--accent)}
@@ -129,9 +128,9 @@ const currentShare = computed(() => billCount.value ? 100 * split.value.selected
 .order-counts .order-count:last-child{padding-right:0}
 .order-count+.order-count,.activity>div+div{border-left:1px solid var(--line)}
 .order-count>span:first-child,.activity span{font-size:14px;color:var(--muted);gap:5px}
-.order-counts button:hover>span:first-child,.order-counts button:hover strong{color:var(--accent)}
+.order-counts button:hover>span:first-child{text-decoration:underline;text-underline-offset:3px}
 .order-count strong,.activity strong,.receipt-legend strong,.donut strong{font-size:clamp(24px,2.1cqi,30px);line-height:1.25;font-weight:650;letter-spacing:-.025em}
-.sub-count b{font-weight:600;color:var(--ink)}
+.sub-count b{font-weight:600;color:var(--metric-ink,var(--ink))}
 .receipts{display:flex;flex-direction:column}
 .receipts header{justify-content:space-between;flex-wrap:wrap;row-gap:4px}
 .receipt-chart{flex:1;display:grid;align-items:center;grid-template-columns:minmax(106px,31%) 1fr;gap:clamp(16px,2.3cqi,40px);margin-top:14px}

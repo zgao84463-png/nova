@@ -1,5 +1,6 @@
 <script setup>
-import { qualityReference } from './admin-metrics.js'
+import StudioMetricLegend from './StudioMetricLegend.vue'
+import { qualityReference, metricTone, metricCategory } from './admin-metrics.js'
 import PlaybackFunnel from './PlaybackFunnel.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { CircleCheck, CircleAlert, RefreshCw, MonitorPlay, ChartColumn, Activity, CirclePlay, Timer, Gauge, Radio, ShieldAlert, Cloud } from '@lucide/vue'
@@ -43,7 +44,7 @@ const metrics = [
 ]
 function presentMetrics(row) {
   return metrics.map(([name,key,icon,value,detail]) => ({
-    name,key,icon,value:value(row),detail:detail(row),...qualityReference(key,row)
+    name,key,icon,category:metricCategory(key),value:value(row),detail:detail(row),...qualityReference(key,row)
   }))
 }
 let version=0, timer, pending
@@ -113,10 +114,11 @@ onUnmounted(()=>{
       <button class="admin-secondary" @click="filters={}">重置筛选</button>
     </div>
     <p v-if="busy && !data" class="admin-hint" role="status">正在加载播放数据…</p>
+    <StudioMetricLegend :items="['volume', 'duration', 'rate']" />
     <template v-if="total">
       <p v-if="!total.visits" class="health">所选范围暂无有效推广到访。仅统计启用监控后、已归因的首集直达访问。</p>
       <div class="cards">
-        <article v-for="item in presentMetrics(total)" :key="item.key" :data-metric="item.tone">
+        <article v-for="item in presentMetrics(total)" :key="item.key" :data-category="item.category" :data-metric="item.tone">
           <span><component :is="item.icon" :size="16" aria-hidden="true" />{{ item.name }}</span>
           <strong>{{ item.value }}<em v-if="item.flag">{{ item.flag }}</em></strong>
           <small>{{ item.detail }}</small>
@@ -130,7 +132,7 @@ onUnmounted(()=>{
         </div>
         <div class="quality-scroll" tabindex="0" role="region" :aria-label="(kind==='groups'?'分组对比':'时间趋势')+'，可横向滚动'">
           <table>
-            <thead><tr><th>{{ kind==='groups'?dims[group]:'开始时间' }}</th><th>到访</th><th>帧样本</th><th v-for="[name] in metrics" :key="name">{{ name }}</th></tr></thead>
+            <thead><tr><th>{{ kind==='groups'?dims[group]:'开始时间' }}</th><th data-metric="volume">到访</th><th data-metric="volume">帧样本</th><th v-for="[name,key] in metrics" :key="key" :data-metric="metricCategory(key)">{{ name }}</th></tr></thead>
             <tbody>
               <tr v-for="row in kind==='groups'?rows:[...data.trend].reverse()" :key="row.label">
                 <th scope="row">
@@ -140,9 +142,9 @@ onUnmounted(()=>{
                     <button v-if="row.linkName && !row.linkDeleted" type="button" class="quality-drill" :disabled="busy" @click="locateLink(row)">定位链接 #{{row.label}}</button>
                     <small v-else-if="row.linkDeleted">链接已删除</small>
                   </template>
-                  <button v-if="kind==='groups'" class="quality-drill" :disabled="busy" :aria-label="row.label+' · 查看转化'" @click="openConversion(row)">{{ group==='link' ? '查看转化' : row.label }} ↗</button><template v-else>{{ row.label }}</template></th><td>{{ row.visits }}</td><td>{{ row.frames }}</td>
+                  <button v-if="kind==='groups'" class="quality-drill" :disabled="busy" :aria-label="row.label+' · 查看转化'" @click="openConversion(row)">{{ group==='link' ? '查看转化' : row.label }} ↗</button><template v-else>{{ row.label }}</template></th><td :data-metric="metricTone('volume',row.visits)">{{ row.visits }}</td><td :data-metric="metricTone('volume',row.frames)">{{ row.frames }}</td>
                 <td v-for="item in presentMetrics(row)" :key="item.key" :title="item.detail">
-                  <span :data-metric="item.tone" :class="{ 'metric-tag': item.flag }">
+                  <span :data-category="item.category" :data-metric="item.tone" :class="{ 'metric-tag': item.flag }">
                     {{ item.value }}<em v-if="item.flag">{{ item.flag }}</em>
                   </span>
                 </td>

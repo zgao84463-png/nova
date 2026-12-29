@@ -255,18 +255,35 @@ def test(browser, role="admin"):
         return stats
 
     pg.mouse.move(1, 1)
+    assert pg.locator('html').get_attribute('data-studio-theme') == 'dim'
+    dim = verify_metrics()
+    # Highlight is local and reversible. It cannot change the report or its verdict.
+    tbody = pg.locator('#marketing-batches tbody')
+    values = tbody.inner_text()
+    key = pg.locator('.metric-key [data-metric=people]')
+    key.click()
+    assert key.get_attribute('aria-pressed') == 'true'
+    for selector in ['.marketing-kpis article', '#marketing-batches th', '#marketing-batches td']:
+        assert pg.locator(selector+'[data-metric=people]').first.evaluate(
+            'e=>getComputedStyle(e).outlineStyle === "solid"')
+    assert tbody.locator('td[data-metric=income]').first.evaluate(
+        'e=>getComputedStyle(e).outlineStyle === "none"')
+    key.click()
+    assert key.get_attribute('aria-pressed') == 'false' and tbody.inner_text() == values
+    pg.locator('[data-theme-choice=day]').click()
     light = verify_metrics()
+    assert dim['surface'] != light['surface']
     row = pg.locator("#marketing-batches tbody tr").nth(1)
     row.locator("td").nth(1).hover()
     highlighted = row.evaluate("el=>[...new Set([...el.cells].map(c=>getComputedStyle(c).backgroundColor))]")
     assert len(highlighted) == 1 and highlighted not in light['stripes']
     pg.mouse.move(1, 1)
-    pg.locator(".studio-theme-toggle").click()
+    pg.locator('[data-theme-choice=night]').click()
     pg.set_viewport_size(dict(width=390,height=844))
     night = verify_metrics()
     assert light['header'] != night['header']
     assert pg.locator('.marketing-overview').bounding_box()['y'] < pg.locator('.marketing-filter').bounding_box()['y']
-    pg.locator(".studio-theme-toggle").click()
+    pg.locator('[data-theme-choice=day]').click()
     pg.set_viewport_size(dict(width=1650,height=827))
 
     click("365 天批次热力表")

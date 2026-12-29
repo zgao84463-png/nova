@@ -2,11 +2,11 @@
    Sticky cells need the same opaque paint as the rest of their row. */
 .admin-shell .admin-workspace {
   --grid-head:var(--night-selected,#2b4163);
-  --grid-label:var(--night-info-soft,#dce6f5);
-  --grid-rule:var(--night-edge,#b9c8dd);
-  --grid-odd:var(--night-surface,var(--slate-1));
-  --grid-even:var(--night-subtle,#e6edf8);
-  --grid-active:var(--night-selected,var(--indigo-5));
+  --grid-label:var(--night-info-soft,#c9d7ec);
+  --grid-rule:var(--night-edge,#acbfd4);
+  --grid-odd:var(--night-surface,#edf2f7);
+  --grid-even:var(--night-subtle,#dae4f1);
+  --grid-active:var(--night-selected,#cadbfc);
   --row-fill:var(--grid-odd);
 }
 .admin-shell .admin-workspace :is(.table-wrap,.report-scroll,.roi-scroll,.quality-scroll,.studio-table-viewport,.sm-scroll,.od-scroll,.renewal-scroll) {
@@ -15,7 +15,7 @@
 }
 .admin-shell .admin-workspace table:not(.date-grid table,.dr table) > thead > tr > th {
   background:var(--grid-head);
-  color:white;
+  color:var(--night-ink,white);
   border-block-color:var(--grid-head);
   font-weight:650;
   font-size:14px;

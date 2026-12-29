@@ -1,9 +1,10 @@
 <script setup>
+import StudioMetricLegend from './StudioMetricLegend.vue'
 import { linkIdentity } from './traffic-link.js'
 import { downloadCsv } from './admin-csv.js'
 import { useReportPage } from './report-page.js'
 import { createSystemRead } from './system-query.js'
-import { metricTone, deliveryTone } from './admin-metrics.js'
+import { metricTone, deliveryTone, metricCategory, fieldTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { useDramaTitle } from './catalog-titles.js'
@@ -72,8 +73,8 @@ let orderVersion=0
 
 const columns=computed(()=>[
   {key:'label',label:'名称 / ID',pinned:true,group:'维度'},
-  ...[['visits','访问（次）'],['visitors','去重访客（人）'],['views','播放（次）'],['registrations','正式注册（人）'],['paywalls','套餐弹窗（次）']].map(([key,label])=>({key,label,group:'访问与行为',numeric:true,metric:key==='visitors'?'volume':undefined,format:num})),
-  ...[['orders','提交订单（笔）'],['paidOrders','成交（笔）'],['paidUsers','付费用户（人）']].map(([key,label])=>({key,label,group:'订单转化',numeric:true,metric:key==='paidOrders'?'rate':undefined,format:num})),
+  ...[['visits','访问（次）'],['visitors','去重访客（人）'],['views','播放（次）'],['registrations','正式注册（人）'],['paywalls','套餐弹窗（次）']].map(([key,label])=>({key,label,group:'访问与行为',numeric:true,metric:metricCategory(key),format:num})),
+  ...[['orders','提交订单（笔）'],['paidOrders','成交（笔）'],['paidUsers','付费用户（人）']].map(([key,label])=>({key,label,group:'订单转化',numeric:true,metric:metricCategory(key),format:num})),
   {key:'revenueMinor',metric:'income',label:'业务成交',numeric:true,group:'金额（USD）',format:v=>money(v)},
   {key:'sent',label:'平台接收（条）',group:'像素投递',numeric:true,format:num},
   {key:'failed',label:'失败（条）',group:'像素投递',numeric:true,format:num},
@@ -326,6 +327,7 @@ onBeforeUnmount(()=>{
       <button v-if="optionRead.failed" type="button" class="admin-secondary" @click="loadOptions">重试选项</button>
     </p>
     <p v-if="error" class="traffic-error" role="alert">{{ error }}</p>
+    <StudioMetricLegend :items="['volume', 'people', 'orders', 'income', 'rate']" />
     <AdminTrafficSummary :summary="report?.summary" :currency="applied.currency" :period-label="periodLabel"
       :initial-payments-only="initialPaymentsOnly" :can-inspect="may('details')" @inspect="openOrderDetails" />
     <section class="charges" :class="{scoped:initialPaymentsOnly}">
@@ -351,12 +353,12 @@ onBeforeUnmount(()=>{
           </article>
           <article>
             <span>全站续订到账</span>
-            <strong :data-metric="metricTone('income',breakdown ? renewals.paid + breakdown.priorPaid : null)">{{ breakdown ? num(renewals.paid + breakdown.priorPaid) : '—' }} <small>笔</small></strong>
+            <strong :data-metric="metricTone('orders',breakdown ? renewals.paid + breakdown.priorPaid : null)">{{ breakdown ? num(renewals.paid + breakdown.priorPaid) : '—' }} <small>笔</small></strong>
             <small v-if="breakdown">{{ periodLabel }}发起 {{ num(renewals.paid) }} · 往期发起 {{ num(breakdown.priorPaid) }}</small>
           </article>
           <article>
             <span>续订成功原单数</span>
-            <strong>{{ summary.renewalSuccess?.length ? num(summary.renewalSuccess[0].paid) : '—' }} <small>单</small></strong>
+            <strong :data-metric="metricTone('orders',summary.renewalSuccess?.[0]?.paid)">{{ summary.renewalSuccess?.length ? num(summary.renewalSuccess[0].paid) : '—' }} <small>单</small></strong>
             <small>仅含{{ periodLabel }}发起，按原单去重</small>
           </article>
         </template>
@@ -365,7 +367,7 @@ onBeforeUnmount(()=>{
       <AdminRenewalBreakdown v-else-if="renewals" :summary="summary" />
     </section>
     <section v-if="!initialPaymentsOnly && payback" class="admin-card traffic-payback">
-        <div class="section-head"><h2>投放回本测算</h2><strong :data-metric="payback.status==='INITIAL_PAYBACK' ? 'income' : payback.days != null ? 'rate' : 'muted'">{{ paybackLabel }}</strong></div>
+        <div class="section-head"><h2>投放回本测算</h2><strong data-category="forecast" :data-metric="payback.status==='INITIAL_PAYBACK' ? 'income' : payback.days != null ? 'rate' : 'muted'">{{ paybackLabel }}</strong></div>
         <dl>
           <div><dt>已录入账户消耗</dt><dd :data-metric="metricTone('spend',payback.spendMinor)">{{ money(payback.spendMinor) }}</dd></div>
           <div><dt>未含续费 ROI</dt><dd :data-metric="metricTone('rate',payback.spendMinor)">{{ ratio(payback.initialRevenueMinor,payback.spendMinor) }}</dd></div>
@@ -392,8 +394,8 @@ onBeforeUnmount(()=>{
         <span>{{ applied.from }}<template v-if="applied.from!==applied.to"> 至 {{ applied.to }}</template> · UTC−7 · {{ applied.currency }}</span>
         <span>更新于 {{ date(queriedAt).slice(-8) }}</span>
       </div>
-      <div class="analytics-panels"><section class="admin-card"><h2>转化漏斗</h2><div v-for="([label,value],i) in funnel" :key="label" class="analytics-funnel"><div><span>{{ label }}</span><b>{{ num(value) }}</b><small>{{ i ? '较上一步 '+ratio(value,funnel[i-1][1]) : '全局去重' }}</small></div><i><em :style="{width:meter(value,summary.visitors)}" /></i></div><p class="admin-hint">窗口内运营指标，非同批访客漏斗。账号与浏览器访客身份不同，跨日成交可使比例超过 100%。</p></section>
-        <section class="admin-card"><h2>回传健康度</h2><strong class="analytics-rate" :data-metric="metricTone('rate',deliveries.total ? deliveries.sent : null)">{{ ratio(deliveries.sent,deliveries.total) }}</strong><p class="admin-hint">平台接收率 · {{ num(deliveries.sent) }} / {{ num(deliveries.total) }} 条像素投递</p><div class="analytics-statuses"><span v-for="r in deliveries.rows" :key="r.status" class="metric-tag" :data-metric="deliveryTone(r.status,r.total)">{{ states[r.status]||r.status }} <b>{{ num(r.total) }}</b></span></div><p class="admin-hint">按业务事件发生日筛选，每像素一条投递。SENT 代表平台接收，不等同广告归因成功。未配置像素的事件不计投递总量。</p><p>金币充值 {{ num(summary.coinOrders) }} 笔 · 时间订阅 {{ num(summary.timeOrders) }} 笔</p></section></div>
+      <div class="analytics-panels"><section class="admin-card"><h2>转化漏斗</h2><div v-for="([label,value],i) in funnel" :key="label" class="analytics-funnel"><div><span>{{ label }}</span><b :data-metric="metricTone('people',value)">{{ num(value) }}</b><small>{{ i ? '较上一步 '+ratio(value,funnel[i-1][1]) : '全局去重' }}</small></div><i><em :style="{width:meter(value,summary.visitors)}" /></i></div><p class="admin-hint">窗口内运营指标，非同批访客漏斗。账号与浏览器访客身份不同，跨日成交可使比例超过 100%。</p></section>
+        <section class="admin-card"><h2>回传健康度</h2><strong class="analytics-rate" :data-metric="metricTone('rate',deliveries.total ? deliveries.sent : null)">{{ ratio(deliveries.sent,deliveries.total) }}</strong><p class="admin-hint">平台接收率 · {{ num(deliveries.sent) }} / {{ num(deliveries.total) }} 条像素投递</p><div class="analytics-statuses"><span v-for="r in deliveries.rows" :key="r.status" class="metric-tag" data-category="delivery" :data-metric="deliveryTone(r.status,r.total)">{{ states[r.status]||r.status }} <b>{{ num(r.total) }}</b></span></div><p class="admin-hint">按业务事件发生日筛选，每像素一条投递。SENT 代表平台接收，不等同广告归因成功。未配置像素的事件不计投递总量。</p><p>金币充值 {{ num(summary.coinOrders) }} 笔 · 时间订阅 {{ num(summary.timeOrders) }} 笔</p></section></div>
       <section class="admin-card analytics-trend">
         <div class="section-head">
           <h2>按日趋势</h2>
@@ -408,11 +410,11 @@ onBeforeUnmount(()=>{
           </div>
         </div>
         <div v-if="chart.points.length===1" class="trend-single">
-          <span>{{ applied.from }}</span><strong>{{ trendValue(chart.points[0].value) }}</strong><span>选择多天可查看变化趋势</span>
+          <span>{{ applied.from }}</span><strong :data-metric="fieldTone(metric,chart.points[0].value)">{{ trendValue(chart.points[0].value) }}</strong><span>选择多天可查看变化趋势</span>
         </div>
         <template v-else-if="chart.points.length">
           <div class="trend-axis">最高 {{ trendValue(chart.max) }}</div>
-          <div class="trend-plot">
+          <div class="trend-plot" :data-metric="metricCategory(metric)">
             <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" :aria-label="'按日趋势，最高值 '+trendValue(chart.max)">
               <polygon :points="'0,100 '+chart.line+' 100,100'" fill="var(--current)" fill-opacity=".08" />
               <polyline :points="chart.line" fill="none" stroke="var(--current)" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
@@ -461,7 +463,7 @@ onBeforeUnmount(()=>{
         明细读取失败，{{ detailError }} <span v-if="detailPage.query">以下为上次结果，暂不可操作。</span>
         <button v-if="detailPage.canRetry" class="admin-secondary" type="button" @click="detailPage.retry">重试明细</button>
       </p>
-      <div class="table-wrap"><table><thead><tr><th>事件 / 内容</th><th>链接 / 投手</th><th>身份 / 编号</th><th>国家</th><th>广告路径</th><th>状态 / 金额</th><th>发生时间</th><th></th></tr></thead><tbody><tr v-for="r in details.items" :key="r.deliveryId||r.id"><td>{{ eventLabels[r.event_name]||r.event_name||r.title||'访问触点' }}<small>{{ r.content_id||r.pixel_name||r.kind }}</small></td><td>{{ r.link_name }}<small>{{ r.operator_name||'未设置投手' }} · {{ r.account||'未设置账户' }}</small><small v-if="r.deleted">历史已删除链接</small></td><td class="analytics-code">{{ r.subject||r.visitor_id||'匿名行为' }}<small>{{ r.id }}</small></td><td>{{ r.country || '未知' }}</td><td>{{ r.campaignName }}<small>{{ r.campaignId }} / {{ r.adsetId }} / {{ r.adId }}</small></td><td><span v-if="r.status" class="metric-tag" :data-metric="deliveryTone(r.status,1)">{{ states[r.status]||r.status }}</span><template v-else>已记录</template><small v-if="r.currency">{{ money(r.price_minor??r.value_minor,r.currency) }}</small></td><td>{{ date(r.created_at) }}</td><td><button class="admin-secondary" :disabled="detailBlocked" aria-haspopup="dialog" @click="selected=r">详情</button></td></tr><tr v-if="!details.items.length"><td colspan="8" class="analytics-empty">{{ detailBusy?'查询中…':detailError?'明细暂不可用':'暂无符合条件的数据' }}</td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>事件 / 内容</th><th>链接 / 投手</th><th>身份 / 编号</th><th>国家</th><th>广告路径</th><th>状态 / 金额</th><th>发生时间</th><th></th></tr></thead><tbody><tr v-for="r in details.items" :key="r.deliveryId||r.id"><td>{{ eventLabels[r.event_name]||r.event_name||r.title||'访问触点' }}<small>{{ r.content_id||r.pixel_name||r.kind }}</small></td><td>{{ r.link_name }}<small>{{ r.operator_name||'未设置投手' }} · {{ r.account||'未设置账户' }}</small><small v-if="r.deleted">历史已删除链接</small></td><td class="analytics-code">{{ r.subject||r.visitor_id||'匿名行为' }}<small>{{ r.id }}</small></td><td>{{ r.country || '未知' }}</td><td>{{ r.campaignName }}<small>{{ r.campaignId }} / {{ r.adsetId }} / {{ r.adId }}</small></td><td><span v-if="r.status" class="metric-tag" data-category="delivery" :data-metric="deliveryTone(r.status,1)">{{ states[r.status]||r.status }}</span><template v-else>已记录</template><small v-if="r.currency"><b :data-metric="metricTone('income',r.price_minor??r.value_minor)">{{ money(r.price_minor??r.value_minor,r.currency) }}</b></small></td><td>{{ date(r.created_at) }}</td><td><button class="admin-secondary" :disabled="detailBlocked" aria-haspopup="dialog" @click="selected=r">详情</button></td></tr><tr v-if="!details.items.length"><td colspan="8" class="analytics-empty">{{ detailBusy?'查询中…':detailError?'明细暂不可用':'暂无符合条件的数据' }}</td></tr></tbody></table></div>
       <AdminPagination :page="details.page" :size="details.size" :total="details.total" :busy="busy||detailBlocked" @update:page="loadDetails($event)" @update:size="loadDetails(1,$event)" />
       </StudioTableFocus>
       <StudioDialog v-if="selected" size="wide" title="归因明细" :subtitle="selected.id || selected.deliveryId" @close="selected=null">
@@ -561,7 +563,7 @@ onBeforeUnmount(()=>{
 .analytics-panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}
 .analytics-funnel{margin:16px 0}
 .analytics-funnel div{display:flex;gap:12px;align-items:center;font-size:14px;color:var(--muted)}
-.analytics-funnel b{margin-left:auto;color:var(--ink)}
+.analytics-funnel b{margin-left:auto;color:var(--metric-ink,var(--ink))}
 .analytics-funnel small{font-size:13px}
 .analytics-funnel i{height:7px;background:var(--track);border-radius:5px;display:block;margin-top:9px;overflow:hidden}
 .analytics-funnel em{display:block;height:100%;background:var(--current);border-radius:5px}
@@ -570,9 +572,9 @@ onBeforeUnmount(()=>{
 .analytics-statuses span{padding:8px 10px;background:var(--wash);border-radius:8px;font-size:14px;color:var(--muted)}
 .trend-single,.trend-axis{display:flex;flex-wrap:wrap;align-items:center;gap:5px 15px;font-size:13px;color:var(--muted)}
 .trend-single{background:var(--wash);padding:12px 15px;border-radius:10px}
-.trend-single strong{font-size:20px;color:var(--ink)}
+.trend-single strong{font-size:20px;color:var(--metric-ink,var(--ink))}
 .trend-axis{justify-content:space-between;margin:8px 0}
-.trend-plot{position:relative;margin:0 6px;height:clamp(140px,18cqi,220px);background:repeating-linear-gradient(to top,var(--line) 0px 1px,transparent 1px 25%)}
+.trend-plot{--current:var(--metric-ink);position:relative;margin:0 6px;height:clamp(140px,18cqi,220px);background:repeating-linear-gradient(to top,var(--line) 0px 1px,transparent 1px 25%)}
 .trend-plot svg{width:100%;height:100%;display:block}
 .trend-point{position:absolute;transform:translate(-50%,-50%);width:9px;height:9px;border-radius:50%;background:var(--current);border:2px solid var(--paper)}
 .trend-point.dense:not(:hover){opacity:0}
@@ -616,7 +618,8 @@ onBeforeUnmount(()=>{
 @container traffic (max-width:480px){
  .toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto}
  .zone{display:block;margin-right:0;text-align:right;font-size:12px}
- .toolbar .period-switch,.tool-actions{grid-column:1/-1}
+ .toolbar :deep(.admin-date-range),.toolbar .period-switch,.tool-actions{grid-column:1/-1}
+ .toolbar .zone{text-align:left}
  .tool-actions{order:4;margin:0;justify-content:space-between}
  .tool-actions .control{flex:1;justify-content:center;min-height:34px;padding:6px 8px;font-size:13px}
  .toolbar .period-switch button{padding:0 6px;font-size:13px}

@@ -12,6 +12,28 @@ export function metricTone(tone, value) {
   return tone
 }
 
+// Keys are API fields, not column positions, localized labels or formatted values.
+const categories = {
+  visitors:'people', viewers:'people', registrations:'people', paidUsers:'people',
+  customers:'people', retainedCustomers:'people',
+  visits:'volume', views:'volume', sessions:'volume', paywalls:'volume', loginPopupViews:'volume',
+  completed:'volume', exits:'volume', frames:'volume',
+  orders:'orders', paidOrders:'orders',
+  watchedSeconds:'duration', averageSeconds:'duration', median:'duration', p90:'duration',
+  spendMinor:'spend', cumulativeSpendMinor:'spend',
+  revenueMinor:'income', firstRevenueMinor:'income', return365Minor:'income',
+  firstRoi:'rate', totalRoi:'rate', spendChange:'rate', plays:'rate',
+  stalled:'rate', failed:'rate', blocked:'rate', hits:'rate',
+}
+
+export function metricCategory(key) {
+  return Object.hasOwn(categories, key) ? categories[key] : undefined
+}
+
+export function fieldTone(key, value) {
+  return metricTone(metricCategory(key), value)
+}
+
 // Only the first-recharge ROI has a server verdict. Monthly and lifetime ROI
 // are descriptive ratios, not verdicts against the first-recharge threshold.
 const roiTones = { PROFIT: 'income', WATCH: 'warning', LOSS: 'danger' }
@@ -46,13 +68,13 @@ export function reportTone(column, row) {
 // Match PlaybackQualityServiceImpl. The selected range is a visual reference
 // only; actual alerts still come from the service's consecutive checks.
 const qualityRules = {
-  plays:    { samples:'visits',   min:85,   normal:'volume' },
+  plays:    { samples:'visits',   min:85 },
   median:   { samples:'frames',   max:2500 },
   p90:      { samples:'frames',   max:5000 },
   stalled:  { samples:'observed', max:5 },
   failed:   { samples:'visits',   max:2,    above:'danger' },
   blocked:  { samples:'visits',   max:5 },
-  hits:     { samples:'cached',   min:90,   normal:'income' },
+  hits:     { samples:'cached',   min:90 },
 }
 
 export function qualityReference(key, row) {
@@ -60,10 +82,11 @@ export function qualityReference(key, row) {
   const samples = row[rule.samples]
   const value = row[key]
   if (!numeric(value) || !numeric(samples) || Number(samples) <= 0) return {tone:'muted'}
-  if (!numeric(row.visits) || row.visits < 30 || samples < 30) return {}
+  const normal = {tone:fieldTone(key,value)}
+  if (!numeric(row.visits) || row.visits < 30 || samples < 30) return normal
   const scaled = rule.samples === 'frames' ? Number(value) : Number(value) * 100
   const base = rule.samples === 'frames' ? 1 : samples
   if (rule.min != null && scaled < rule.min * base) return {tone:'warning', flag:'偏低'}
   if (rule.max != null && scaled > rule.max * base) return {tone:rule.above || 'warning', flag:'偏高'}
-  return {tone:rule.normal}
+  return normal
 }

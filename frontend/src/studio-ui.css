@@ -202,7 +202,7 @@
   .admin-shell .studio-title {gap:0}
   .admin-shell .admin-workspace {padding-top:16px}
   .admin-shell .admin-header .admin-actions {gap:5px}
-  .admin-shell .admin-header .admin-actions :is(button,a) {display:inline-flex;min-height:40px;min-width:40px;justify-content:center}
+  .admin-shell .admin-header .admin-actions>:is(button,a) {display:inline-flex;min-height:40px;min-width:40px;justify-content:center}
   .admin-shell .admin-actions a {padding-inline:9px}
   .admin-shell .admin-actions a span {display:none}
   .admin-shell .studio-heading h1 {font-size:20px}

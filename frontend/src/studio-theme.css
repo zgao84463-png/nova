@@ -1,6 +1,5 @@
-/* The day palette lives in each component's fallback. Night tokens are active
-   only while the studio is mounted, including its body-level dialogs. */
-html[data-studio-theme="night"] {
+/* Dim and night reuse the same dark UI roles. Day uses the light fallbacks. */
+html[data-studio-theme] {
   color-scheme:dark;
   --night-surface:#161e2b;
   --night-raised:#1b2636;
@@ -58,50 +57,76 @@ html[data-studio-theme="night"] {
   background:var(--slate-2);
   scrollbar-color:var(--slate-7) var(--slate-2);
 }
-html[data-studio-theme="night"] :is(body,.admin-shell,.studio-popup,dialog) {
+/* A softer graphite canvas, distinct surfaces and restrained foregrounds. */
+html[data-studio-theme="dim"] {
+  --slate-1:#1b2028;
+  --slate-2:#20262e;
+  --night-surface:#29323d;
+  --night-raised:#303a47;
+  --night-subtle:#364150;
+  --night-selected:#414f64;
+  --night-glass:rgb(41 50 61 / 97%);
+  --night-line:#445263;
+  --night-edge:#596b80;
+  --night-ink:#e4ebf4;
+  --night-text:#d4dfea;
+  --night-muted:#bdcbda;
+  --night-accent:#c4bcff;
+  --night-info:#a1d2ff;
+  --night-success:#80e3bc;
+  --night-info-soft:#263f58;
+  --indigo-3:#2b3e5e;
+  --indigo-4:#304a70;
+  --indigo-9:#405bb9;
+  --indigo-11:#b5ccff;
+}
+html[data-studio-theme] :is(body,.admin-shell,.studio-popup,dialog) {
   color-scheme:dark;
   color:var(--night-ink);
 }
-html[data-studio-theme="night"] body {background:var(--slate-2)}
-html[data-studio-theme="night"] .admin-shell .studio-sidebar {background:#111a28}
-html[data-studio-theme="night"] .admin-shell {--ui-selected:var(--indigo-9)}
-html[data-studio-theme="night"] :is(input,textarea)::placeholder {color:#92a3bc;opacity:1}
-html[data-studio-theme="night"] :is(select,select option) {color-scheme:dark}
-html[data-studio-theme="night"] select option {background:var(--night-surface);color:var(--night-ink)}
-html[data-studio-theme="night"] :is(input,textarea):autofill {
+html[data-studio-theme] body {background:var(--slate-2)}
+html[data-studio-theme] .admin-shell .studio-sidebar {background:var(--slate-1)}
+html[data-studio-theme] .admin-shell {--ui-selected:var(--indigo-9)}
+html[data-studio-theme] :is(input,textarea)::placeholder {color:var(--night-muted);opacity:1}
+html[data-studio-theme] :is(select,select option) {color-scheme:dark}
+html[data-studio-theme] select option {background:var(--night-surface);color:var(--night-ink)}
+html[data-studio-theme] :is(input,textarea):autofill {
   -webkit-text-fill-color:var(--night-ink); box-shadow:inset 0 0 0 1000px var(--night-raised)
 }
-html[data-studio-theme="night"] :is(.studio-scrim,.operator-overlay,.traffic-overlay,.image-library-overlay,.series-modal-overlay),
-html[data-studio-theme="night"] body dialog::backdrop {background:rgb(3 8 17 / 70%)}
-html[data-studio-theme="night"] .studio-popup {border-color:var(--night-edge);box-shadow:0 24px 72px #04091299}
-html[data-studio-theme="night"] .admin-shell .dr {--accent:var(--indigo-11)}
-html[data-studio-theme="night"] .admin-shell .dr button.dr-main {background:var(--indigo-9);border-color:var(--indigo-9)}
-html[data-studio-theme="night"] .orders-total-cards article:first-child {background:linear-gradient(120deg,#48283a,#7c354a)}
-html[data-studio-theme="night"] .orders-total-cards article:nth-child(2) {background:linear-gradient(120deg,#302e54,#50418b)}
-html[data-studio-theme="night"] .orders-total-cards article:nth-child(3) {background:linear-gradient(120deg,#143937,#135b65)}
-html[data-studio-theme="night"] .quality-panel .cards article:first-child {
+html[data-studio-theme] :is(.studio-scrim,.operator-overlay,.traffic-overlay,.image-library-overlay,.series-modal-overlay),
+html[data-studio-theme] body dialog::backdrop {background:rgb(3 8 17 / 70%)}
+html[data-studio-theme] .studio-popup {border-color:var(--night-edge);box-shadow:0 24px 72px #04091299}
+html[data-studio-theme] .admin-shell .dr {--accent:var(--indigo-11)}
+html[data-studio-theme] .admin-shell .dr button.dr-main {background:var(--indigo-9);border-color:var(--indigo-9)}
+html[data-studio-theme] .orders-total-cards article:first-child {background:linear-gradient(120deg,#48283a,#7c354a)}
+html[data-studio-theme] .orders-total-cards article:nth-child(2) {background:linear-gradient(120deg,#302e54,#50418b)}
+html[data-studio-theme] .orders-total-cards article:nth-child(3) {background:linear-gradient(120deg,#143937,#135b65)}
+html[data-studio-theme] .quality-panel .cards article:first-child {
   background:var(--indigo-3);border-color:var(--indigo-5)
 }
-html[data-studio-theme="night"] .quality-panel .health {background:var(--night-success-soft);color:var(--night-success)}
-html[data-studio-theme="night"] .quality-panel .warning {background:var(--night-warning-soft);color:var(--night-warning)}
-html[data-studio-theme="night"] .admin-shell :is(input,select,textarea):not([type=checkbox],[type=radio],[type=range],[type=color]):focus-visible,
-html[data-studio-theme="night"] :is(.studio-popup,.admin-shell) button:focus-visible {outline:2px solid #91b2ff;outline-offset:2px}
+html[data-studio-theme] .quality-panel .health {background:var(--night-success-soft);color:var(--night-success)}
+html[data-studio-theme] .quality-panel .warning {background:var(--night-warning-soft);color:var(--night-warning)}
+html[data-studio-theme] .admin-shell :is(input,select,textarea):not([type=checkbox],[type=radio],[type=range],[type=color]):focus-visible,
+html[data-studio-theme] :is(.studio-popup,.admin-shell) button:focus-visible {outline:2px solid #91b2ff;outline-offset:2px}
 .admin-shell .admin-header .admin-actions {gap:10px}
-.admin-shell .admin-actions .studio-theme-toggle {
-  display:inline-flex; align-items:center; justify-content:center; gap:7px;
-  height:38px; padding:0 12px; border-radius:10px; border:1px solid var(--slate-6);
-  background:var(--night-surface,white); color:var(--slate-11); font-size:13px;
-  white-space:nowrap; flex-shrink:0;
+.admin-shell .studio-themes {
+  display:inline-flex;align-items:center;padding:3px;gap:2px;background:var(--ui-wash);
+  border:1px solid var(--ui-line);border-radius:11px
 }
-.admin-shell .studio-theme-toggle svg {color:var(--indigo-11)}
-.admin-shell .studio-theme-toggle[aria-pressed=true] svg {color:var(--night-warning)}
-.admin-shell .admin-actions .studio-theme-toggle:hover {background:var(--slate-3);color:var(--slate-12);border-color:var(--slate-8)}
-@media(max-width:820px) {
-  .admin-shell .admin-actions .studio-theme-toggle {width:38px;padding:0}
-  .admin-shell .studio-theme-toggle span {display:none}
+.admin-shell .admin-header .studio-themes .studio-theme-toggle {
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;
+  height:31px;padding:0 10px;border:0;border-radius:7px;font-size:13px;font-weight:550;
+  background:transparent;color:var(--ui-muted);transition:none
+}
+.admin-shell .admin-header .studio-themes .studio-theme-toggle:hover {color:var(--ui-ink);background:var(--ui-paper)}
+.admin-shell .admin-header .studio-themes .studio-theme-toggle[data-state=on] {
+  color:white;background:var(--ui-selected);box-shadow:0 1px 2px #10182824
+}
+@media(max-width:960px) {
+  .admin-shell .admin-header .studio-themes .studio-theme-toggle {padding:0 5px;min-width:38px;min-height:34px}
+  .admin-shell .studio-theme-toggle svg {display:none}
   .admin-shell .admin-header .admin-actions {gap:6px}
 }
 @media(max-width:480px) {
   .admin-shell .admin-header {flex-wrap:wrap;gap:10px}
-  .admin-shell .admin-actions .studio-theme-toggle {height:36px;width:36px}
 }

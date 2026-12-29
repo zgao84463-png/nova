@@ -2,11 +2,11 @@
    Limit these tokens to the back office and its dialogs. */
 .admin-shell,.studio-popup,.series-modal-overlay,.image-library-overlay,.traffic-overlay,.operator-overlay {
   --ui-ink:var(--night-ink,#12203a);
-  --ui-muted:var(--night-muted,#43546c);
-  --ui-line:var(--night-line,#c5d0e0);
-  --ui-paper:var(--night-surface,#f8faff);
-  --ui-wash:var(--night-raised,#e9eff8);
-  --ui-track:var(--night-subtle,#d6e0ef);
+  --ui-muted:var(--night-muted,#394b62);
+  --ui-line:var(--night-line,#adbed1);
+  --ui-paper:var(--night-surface,#e9eef5);
+  --ui-wash:var(--night-raised,#dae4f0);
+  --ui-track:var(--night-subtle,#c7d4e6);
   --ui-accent:var(--night-info,color-mix(in srgb,var(--indigo-11) 64%,var(--indigo-12)));
   --ui-tint:var(--indigo-3,#edf1ff);
   --ui-teal:var(--night-success,#096553);
@@ -15,11 +15,11 @@
   --ui-danger:var(--night-danger,#a21e3b);
   --ui-shadow:0 2px 5px #15234c0a;
   --ui-selected:var(--indigo-11);
-  --ui-selected-ink:var(--night-ink,white);
+  --ui-selected-ink:white;
   --studio-line:var(--ui-line);--studio-ink:var(--ui-ink);--studio-muted:var(--ui-muted);
 }
-.admin-shell{color:var(--ui-ink);font-variant-numeric:tabular-nums;background:#dfe7f3}
-html[data-studio-theme=night] .admin-shell{background:var(--slate-2)}
+.admin-shell{color:var(--ui-ink);font-variant-numeric:tabular-nums;background:#cdd8e6}
+html[data-studio-theme] .admin-shell{background:var(--slate-2)}
 .admin-shell .studio-sidebar{background:var(--ui-wash);border-color:var(--ui-line)}
 .admin-shell .studio-brand b,.admin-shell .studio-heading h1,.admin-shell .studio-nav button{color:var(--ui-ink)}
 .admin-shell .studio-nav .sidebar-label,.admin-shell .studio-section{color:var(--ui-muted);font-size:12px;font-weight:500;letter-spacing:.03em}
@@ -32,8 +32,8 @@ html[data-studio-theme=night] .admin-shell{background:var(--slate-2)}
 }
 .admin-shell .admin-header{margin-bottom:20px}
 .admin-shell .admin-header h1{line-height:1.3;margin-top:3px}
-.admin-shell .admin-header :is(.rail-toggle,.studio-theme-toggle,.admin-actions a,.mobile-logout){border-color:var(--ui-line);color:var(--ui-ink);background:var(--ui-paper);border-radius:10px}
-.admin-shell .admin-header :is(.rail-toggle,.studio-theme-toggle,.admin-actions a,.mobile-logout):hover{border-color:var(--indigo-7);color:var(--ui-accent)}
+.admin-shell .admin-header :is(.rail-toggle,.admin-actions a,.mobile-logout){border-color:var(--ui-line);color:var(--ui-ink);background:var(--ui-paper);border-radius:10px}
+.admin-shell .admin-header :is(.rail-toggle,.admin-actions a,.mobile-logout):hover{border-color:var(--indigo-7);color:var(--ui-accent)}
 .admin-shell .admin-workspace :is(.admin-card,.home-config-card,.series-library,.series-stats){min-width:0;border:1px solid var(--ui-line);border-radius:16px;background:var(--ui-paper);box-shadow:var(--ui-shadow)}
 .admin-shell .admin-card :is(h2,h3),.admin-shell .section-head h2{color:var(--ui-ink);letter-spacing:0;line-height:1.45}
 .admin-shell .admin-card h2{font-size:17px}
