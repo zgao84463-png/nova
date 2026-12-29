@@ -261,6 +261,22 @@ def exercise(browser, site, width):
         with download.value.path().open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))
         assert [(row["订单编号"], row["状态"]) for row in rows] == [("pending-1", "PENDING")]
+        date_field = form.get_by_label("列表日期依据")
+        date_field.select_option("paid")
+        action(form, "查询订单", "orders")
+        assert last("orders")["status"] == "PAID" and last("orders")["dateField"] == "paid"
+        assert last("orders")["orderId"] == "test-1" and last("orders")["registrationTiming"] == "FIRST_DAY"
+        pg.locator('.orders-list[aria-busy="false"]').wait_for()
+        assert "active" in button(pg, "已支付订单").get_attribute("class")
+        assert button(pg, "待支付").is_disabled()
+        date_field.select_option("created")
+        action(pg, "未支付订单", "orders")
+        assert last("orders")["status"] == "UNPAID" and last("orders")["dateField"] == "created"
+        form.get_by_label("订单类型").select_option("ACTIVE")
+        action(form, "查询订单", "orders")
+        assert last("orders")["status"] == "PAID" and last("orders")["purchaseType"] == "ACTIVE"
+        pg.locator('.orders-list[aria-busy="false"]').wait_for()
+        assert last("orders")["dateField"] == "created" and button(pg, "未支付订单").is_disabled()
         action(pg, "已支付订单", "orders")
         button(pg, "放大查看订单列表").click()
         pg.get_by_role("dialog", name="订单列表").wait_for()
@@ -271,6 +287,9 @@ def exercise(browser, site, width):
         payment = last("orders")
         assert payment["mode"] == "live" and payment["purchaseType"] == "ACTIVE"
         assert payment["dateField"] == "paid" and payment["status"] == "PAID"
+        pg.locator('.orders-list[aria-busy="false"]').wait_for()
+        for label in ("未支付订单", "待支付", "已过期", "已取消"):
+            assert button(pg, label).is_disabled()
         action(form, "重置筛选", "orders")
         assert not {"orderId", "status", "registrationTiming"}.intersection(last("orders"))
         assert form.is_visible()
@@ -285,6 +304,9 @@ def exercise(browser, site, width):
         pg.goto("https://" + HOST + "/admin?panel=users")
         users = pg.locator(".users-panel")
         users.get_by_text("previous", exact=True).wait_for()
+        paid = users.get_by_label("付费状态")
+        paid.select_option("no")
+        users.get_by_label("账户类型").select_option("EMAIL")
         failures["search/users"] = 500
         users.get_by_label("投手归属").select_option("missing")
         users.get_by_role("alert").wait_for()
@@ -294,7 +316,15 @@ def exercise(browser, site, width):
         action(users, "重试", "search/users")
         users.get_by_text("unassigned", exact=True).wait_for()
         assert last("search/users")["attribution"] == "missing"
+        assert paid.is_disabled() and paid.input_value() == "live"
+        assert "paid" not in last("search/users") and last("search/users")["accountKind"] == "EMAIL"
         assert button(users, "人工归属").is_enabled()
+        users.get_by_label("投手归属").select_option("")
+        users.get_by_text("previous", exact=True).wait_for()
+        assert paid.is_enabled() and paid.input_value() == "no"
+        assert last("search/users")["paid"] == "no" and "attribution" not in last("search/users")
+        users.get_by_label("投手归属").select_option("missing")
+        users.get_by_text("unassigned", exact=True).wait_for()
         failures["search/users"] = 403
         action(users, "查询", "search/users")
         users.get_by_role("alert").wait_for()

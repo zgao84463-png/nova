@@ -24,7 +24,7 @@ test('only selected bootstrap and workspace reads receive a deadline', () => {
 
 test('admin lists have bounded reads without adding timeouts to writes or transfers', () => {
   for (const suffix of ['orders/options', 'operator/watch-catalog', 'orders', 'orders/report',
-    'search/users', 'comments', 'playback-quality', 'playback-quality/funnel']) {
+    'search/users', 'search/jobs', 'operators', 'operators/links', 'comments', 'playback-quality', 'playback-quality/funnel']) {
     const url = '/api/admin/' + suffix + '?page=1'
     assert.equal(adminReadTimeout(url, 'GET'), ['orders/options', 'operator/watch-catalog'].includes(suffix) ? 20000 : 45000)
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) assert.equal(adminReadTimeout(url, method), 0)

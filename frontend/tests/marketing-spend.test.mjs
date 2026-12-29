@@ -90,17 +90,38 @@ test('an explicit rebase keeps drafts, adopts untouched changes and checks the r
 
 const source = await readFile(new URL('../src/MarketingSpendEntry.vue', import.meta.url), 'utf8')
 const setup = source.split('<script setup>')[1].split('</script>')[0].replace(/^import .*$/gm, '')
-function editor(api, confirm = async () => false) {
+function editor(api, confirm = async () => false, props = {}) {
   const events = []
   const context = vm.createContext({
     ...spend, ref, computed, watch, adminRange, URLSearchParams,
-    defineProps: () => ({ api, operator: true, options: { operators: [] } }),
+    defineProps: () => ({ api, operator: true, options: { operators: [] }, ...props }),
     defineEmits: () => (...args) => events.push(args),
     onMounted() {}, inject: (_, fallback) => fallback, useAdminConfirm: () => confirm
   })
   vm.runInContext(setup + '\nglobalThis.subject={accounts,day,save,load,accountSum,selectScope,closeEntry,resolveConflict,conflict,error}', context)
   return { ...context.subject, events }
 }
+
+test('administrator entry requires an explicit owner and preserves a selected operator', async () => {
+  const options = { operators: [{value: 99}, {value: 8}] }
+  for (const initial of [null, {operatorId: 0}, {operatorId: '0'}, {operatorId: '8'}]) {
+    const requests = []
+    const view = editor(async (url, init) => {
+      requests.push(init ? JSON.parse(init.body).operatorId : new URLSearchParams(url.split('?')[1]).get('operatorId'))
+      return fixture()
+    }, undefined, { operator: false, options, initial })
+    await view.load()
+    if (initial?.operatorId !== '8') {
+      await view.save()
+      assert.deepEqual(requests, [])
+      await view.selectScope('owner', '8')
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    view.accounts.value[0].total = 1060
+    await view.save()
+    assert.deepEqual(requests, ['8', '8'])
+  }
+})
 
 test('409 triggers one read, no silent retry, and no close until the editor explicitly submits again', async () => {
   let writes = 0, reads = 0

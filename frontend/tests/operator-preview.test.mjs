@@ -29,7 +29,7 @@ try {
   }
 
   const { default: Watch } = await server.ssrLoadModule('/src/AdminWatchAnalytics.vue')
-  test('watch drilldown keeps the applied episode on drama groups and ignores pending edits', async () => {
+  test('watch drilldown waits for matching filters and keeps the applied episode on drama groups', async () => {
     for (const [episode, rowEpisode, expected] of [[3, undefined, 3], ['', 8, 8], ['', undefined, '']]) {
       const row = { dramaId: 17, dramaTitle: 'Sample', episode: rowEpisode }
       const api = async path => path.includes('/report?') ? { summary: {} } : { items: [row], page: 1, size: 20, total: 1 }
@@ -39,6 +39,9 @@ try {
         state.dimension.value = rowEpisode ? 'episode' : 'drama'
         await state.query()
         state.filters.episode = 99
+        state.drill(state.groups.value.items[0])
+        assert.equal(state.drilldown.value, null)
+        state.filters.episode = episode
         state.drill(state.groups.value.items[0])
         drill = state.drilldown.value
         state.drilldown.value = null // Render the nested report separately with the captured scope.
