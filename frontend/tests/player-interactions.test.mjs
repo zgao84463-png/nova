@@ -75,6 +75,20 @@ test('horizontal intent cannot turn into an accidental vertical episode swipe', 
   swipe.start(event(150, 450)); swipe.move(event(200, 455, 50)); swipe.end(event(155, 250, 200)); assert.deepEqual(changes, [])
 })
 
+test('the play surface allows episode swipes without making a tap select another episode', () => {
+  const { swipe, changes, event } = fixture()
+  const target = { closest: selector => selector.includes('button') && !selector.includes(':not([data-episode-swipe])') ? {} : null }
+  swipe.start(event(150, 500, 0, { target }))
+  swipe.end(event(150, 501, 10))
+  assert.deepEqual(changes, [])
+  swipe.start(event(150, 500, 20, { target }))
+  const move = event(150, 220, 230)
+  swipe.move(move)
+  assert.equal(move.prevented, true)
+  swipe.end(event(150, 220, 260))
+  assert.deepEqual(changes, ['next'])
+})
+
 test('buttons and the native video controls strip are excluded', () => {
   for (const target of [{ closest: selector => selector.includes('button') ? {} : null },
     { closest: selector => selector === 'video' ? {} : null }]) {

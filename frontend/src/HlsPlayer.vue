@@ -55,9 +55,8 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
   if (!video || !src) return
   video.muted = props.muted
   // 封面等到视频帧提交显示才淡出。部分内置浏览器有帧回调接口却不触发，用真实 playing 兜底。
-  let frameId, frameTimer, gestureTimer, revealed = false
+  let frameId, frameTimer, gestureTimer, revealed = false, hasPlayed = false
   function stopFrameWatch() {
-    video.removeEventListener('playing', onPlaying)
     clearTimeout(frameTimer)
     if (cancelled && frameId != null) video.cancelVideoFrameCallback?.(frameId)
   }
@@ -69,7 +68,9 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
     if (!cancelled && element.value === video && props.src === src) emit('first-frame')
   }
   function onPlaying() {
-    frameTimer = setTimeout(reveal, frameId == null ? 0 : 300)
+    hasPlayed = true
+    clearTimeout(gestureTimer)
+    if (!revealed) frameTimer = setTimeout(reveal, frameId == null ? 0 : 300)
   }
   video.addEventListener('playing', onPlaying, { once: true })
   frameId = video.requestVideoFrameCallback?.(() => {
@@ -78,6 +79,7 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
   })
   onCleanup(() => {
     cancelled = true
+    video.removeEventListener('playing', onPlaying)
     clearTimeout(gestureTimer)
     stopFrameWatch()
   })
@@ -98,15 +100,27 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
     if (startedInline) {
       video.defaultMuted = true
       video.muted = true
+      // Some in-app browsers prepare the destination in a hidden tab.
+      // Keep loading the source, but wait for a visible page to request playback.
+      if (document.hidden) video.autoplay = false
     }
     video.src = src
-    if (startedInline) {
+    if (!startedInline) return
+    function startVisible() {
+      if (document.hidden) return
+      document.removeEventListener('visibilitychange', startVisible)
+      if (cancelled || hasPlayed || !video.paused || video.error || !props.autoplay) return
+      video.autoplay = true
       startPlayback()
       // A pending play promise is not evidence of a policy rejection.
       gestureTimer = setTimeout(() => {
-        if (!cancelled && !revealed && video.paused && !video.error) emit('needs-gesture')
+        if (!cancelled && !hasPlayed && video.paused && !video.error) emit('needs-gesture')
       }, 1800)
     }
+    if (document.hidden) {
+      document.addEventListener('visibilitychange', startVisible)
+      onCleanup(() => document.removeEventListener('visibilitychange', startVisible))
+    } else startVisible()
   }
   if (!/\.m3u8(?:\?|$)/i.test(src) || (native && !android)) {
     playNative()
@@ -176,7 +190,18 @@ defineExpose({
   get paused() { return element.value?.paused ?? true },
   get ended() { return element.value?.ended ?? false },
   pause() { element.value?.pause() },
-  play() { element.value?.play()?.catch(error => { if (!['NotAllowedError', 'AbortError'].includes(error.name)) emit('error', error) }) },
+  async play() {
+    const video = element.value
+    if (!video) return false
+    try {
+      // Invoke play synchronously in the native click. Only the playing event counts a view.
+      await video.play()
+      return true
+    } catch (error) {
+      if (element.value === video && !['NotAllowedError', 'AbortError'].includes(error.name)) emit('error', error)
+      return false
+    }
+  },
   setMuted(value) {
     if (!element.value) return
     element.value.muted = value; emit('mutedchange', value)

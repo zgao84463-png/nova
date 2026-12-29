@@ -8,12 +8,13 @@ const drama = { id: 886, title: 'Playback fixture', en: 'Playback fixture', genr
   image: '', likeCount: 0, favoriteCount: 0, episodes: 1, episodeList: [{ number: 1, title: 'Episode 1' }],
   pricing: { freeEpisodes: 1, coinPrice: 10 } }
 
-async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent, inline = false, pending = false }) {
+async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent, inline = false, pending = false, hidden = false }) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
     userAgent: inline ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0;]'
       : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36 [FBAN/FB4A]' })
   try {
-    await context.addInitScript(({ count, inline, pending }) => {
+    await context.addInitScript(({ count, inline, pending, hidden }) => {
+      if (hidden) Object.defineProperty(document, 'hidden', { configurable: true, value: true })
       if (inline) {
         Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('Denied', 'SecurityError') } })
         Object.defineProperty(AbortSignal, 'timeout', { value: undefined })
@@ -38,9 +39,15 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         setTimeout(() => this.dispatchEvent(new Event('playing')), 0)
         return Promise.resolve()
       }
-    }, { count: rejectedAttempts, inline, pending })
+    }, { count: rejectedAttempts, inline, pending, hidden })
     const page = await context.newPage(), requests = [], diagnostics = [], errors = []
     page.on('pageerror', error => errors.push(error.message))
+    // The direct opener must not fetch cover art on the successful autoplay path.
+    const posters = []
+    await page.route('**/fixture-poster.jpg', route => {
+      posters.push(route.request().url())
+      return route.fulfill({ status: 404, body: '' })
+    })
     await page.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname
       requests.push(path)
@@ -49,7 +56,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         '/api/dramas/genres': [],
         '/api/auth/me': { authenticated: false },
         '/api/auth/csrf': { token: 'fixture' },
-        '/api/dramas/886': drama,
+        '/api/dramas/886': { ...drama, image: '/fixture-poster.jpg' },
         '/api/dramas/886/engagement': { liked: false, likeCount: 0, favoriteCount: 0 },
         '/api/dramas/886/comments': { items: [], total: 0 },
         '/api/dramas/886/episodes/1/stream': { url: '/startup-fixture.mp4' },
@@ -66,6 +73,16 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     void finished.catch(() => {})
     await page.goto(`${origin}/?traffic_id=fixture&drama=886&episode=1`, { waitUntil: 'domcontentloaded' })
     await visit
+    if (hidden) {
+      await page.waitForFunction(() => window.inlineFlags)
+      assert.equal(await page.evaluate(() => window.playAttempts.length), 0)
+      assert.equal(await page.locator('video').evaluate(v => v.autoplay), false)
+      await page.evaluate(() => {
+        delete document.hidden
+        document.dispatchEvent(new Event('visibilitychange'))
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+    }
     if (earlyEvent) {
       // hls.js can finish a seek with readyState >= 3 before the first frame starts.
       await page.locator('video').evaluate((video, event) => {
@@ -89,12 +106,26 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       throw new Error(`Fixture player did not load. Requests: ${requests.join(', ')}. Errors: ${errors.join(', ')}.`, { cause: error })
     })
     const tap = page.getByRole('button', { name: 'Tap to play' })
-    const needsTap = inline ? rejectedAttempts === 1 || pending : rejectedAttempts === 2
+    const needsTap = inline ? rejectedAttempts >= 1 || pending : rejectedAttempts === 2
     if (needsTap) {
       await tap.waitFor({ state: 'visible' })
       assert.ok(!requests.includes('/api/traffic/view'), 'blocked autoplay cannot count as playback')
-      await tap.click()
+      const box = await tap.boundingBox()
+      assert.ok(box.width >= 380 && box.height >= 800, 'the fallback covers the mobile picture')
+      await page.waitForFunction(() => !document.querySelector('.start-poster'))
+      assert.ok(posters.length > 0, 'show the drama poster after denial')
+      await tap.tap({ position: { x: 36, y: 225 } })
+      if (inline && rejectedAttempts === 2) {
+        const retry = page.locator('.start-surface.retry')
+        await retry.waitFor()
+        assert.ok((await retry.boundingBox()).height <= box.height - 76, 'leave room for native controls')
+        assert.equal(requests.includes('/api/traffic/view'), false)
+        await retry.press('Enter')
+      }
       await tap.waitFor({ state: 'hidden' })
+    } else {
+      assert.equal(await tap.count(), 0)
+      assert.equal(posters.length, 0)
     }
     await finished
     if (earlyEvent) {
@@ -119,6 +150,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     assert.ok(requests.includes('/api/me/playback'))
     const expected = inline ? [true] : [false, true]
     if (needsTap) expected.push(true)
+    if (inline && rejectedAttempts === 2) expected.push(true)
     assert.deepEqual(await page.evaluate(() => window.playAttempts), expected)
     if (inline && !needsTap) {
       await page.getByRole('button', { name: 'Enable sound', exact: true }).click()
@@ -137,7 +169,8 @@ async function main() {
   const browser = await engine.launch(exe ? { executablePath: exe, headless: true }
     : engine === chromium ? { channel: 'chrome', headless: true } : {})
   try {
-    for (const options of [{rejectedAttempts:0}, {rejectedAttempts:1}, {rejectedAttempts:0,pending:true}]) {
+    for (const options of [{rejectedAttempts:0}, {rejectedAttempts:0,hidden:true}, {rejectedAttempts:1},
+      {rejectedAttempts:2}, {rejectedAttempts:0,pending:true}]) {
       await verify(browser, { ...options, inline: true, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     }
     for (const earlyEvent of ['seeked', 'visibilitychange']) {
