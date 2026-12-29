@@ -101,11 +101,19 @@ class OperatorAccessIntegrationTest {
             .andExpect(jsonPath("$.data.summary.paidUsers").value(1)).andExpect(jsonPath("$.data.summary.revenueMinor").value(500))
             .andExpect(jsonPath("$.data.summary.realRevenueMinor").value(500)).andExpect(jsonPath("$.data.summary.renewalSuccess").doesNotExist())
             .andExpect(jsonPath("$.data.delivery[0].total").value(1)).andReturn().getResponse().getContentAsString();
+        for(String column:Arrays.asList("submittedRenewalOrders","paidRenewalOrders","paidRenewalUsers")){
+            assertFalse(json.readTree(body).at("/data/summary").has(column),column);
+            for(com.fasterxml.jackson.databind.JsonNode row:json.readTree(body).at("/data/trend"))
+                assertFalse(row.has(column),column);
+        }
         long trendRevenue=0,trendOrders=0;
         for(com.fasterxml.jackson.databind.JsonNode row:json.readTree(body).path("data").path("trend")){trendRevenue+=row.path("revenueMinor").asLong();trendOrders+=row.path("orders").asLong();}
         assertEquals(500,trendRevenue);assertEquals(1,trendOrders);
         for(String dimension:Arrays.asList("link","operator","account","platform","campaign","adset","ad","drama"))
             mvc.perform(get("/api/admin/operator/analytics/groups").session(owner).param("from",from).param("to",to).param("dimension",dimension).param("initialPaymentsOnly","false"))
+                .andExpect(jsonPath("$.data.items[*].submittedRenewalOrders").doesNotExist())
+                .andExpect(jsonPath("$.data.items[*].paidRenewalOrders").doesNotExist())
+                .andExpect(jsonPath("$.data.items[*].paidRenewalUsers").doesNotExist())
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].orders").value(1)).andExpect(jsonPath("$.data.items[0].paidOrders").value(1))
                 .andExpect(jsonPath("$.data.items[0].paidUsers").value(1)).andExpect(jsonPath("$.data.items[0].revenueMinor").value(500)).andExpect(jsonPath("$.data.items[0].sent").value(1));
         for(String type:Arrays.asList("orders","events","deliveries")){
@@ -145,11 +153,46 @@ class OperatorAccessIntegrationTest {
         mvc.perform(get("/api/admin/operator/analytics/report").session(owner).param("from",date).param("to",date).param("linkId",String.valueOf(lb)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.summary.firstChargeAttempts").value(0)).andExpect(jsonPath("$.data.summary.firstChargePaid").value(0));
     }
+    @Test void renewalFailuresAttachedToAnOriginalOrderArePrivateAcrossBothDetailViews() throws Exception {
+        String order=jdbc.queryForObject("SELECT o.id FROM nova_payment_order o JOIN nova_ad_order a ON o.id=a.order_id "+
+            "JOIN nova_ad_visit v ON v.id=a.visit_id WHERE v.link_id=?",String.class,la);
+        jdbc.update("UPDATE nova_payment_order SET kind='TIME',mode='stripe',duration_hours=168 WHERE id=?",order);
+        String invoice="in_"+uuid(),intent="pi_"+uuid();
+        String insert="INSERT INTO nova_payment_failure(dedupe_key,order_id,environment,source,stage,event_type,"+
+            "code,decline_code,reason,advice,invoice_id,payment_intent_id,happened_at,created_at) "+
+            "VALUES(?,?,'live','STRIPE',?,?,?,?, 'test','test',?,?,?,?)";
+        LocalDateTime now=day.atTime(1,20);
+        jdbc.update(insert,uuid(),order,"INITIAL","payment_intent.payment_failed","card_declined","insufficient_funds","","pi_"+uuid(),now,now);
+        jdbc.update(insert,uuid(),order,"RENEWAL","invoice.payment_failed","invoice_payment_failed","expired_card",invoice,intent,now.plusMinutes(1),now);
+        // A second event for the same collection may carry the invoice or payment intent only.
+        jdbc.update(insert,uuid(),order,"INITIAL","charge.failed","expired_card","expired_card",invoice,"",now.plusMinutes(2),now);
+        jdbc.update(insert,uuid(),order,"INITIAL","payment_intent.payment_failed","authentication_required","do_not_honor","",intent,now.plusMinutes(3),now);
+        String from=day.minusDays(1).toString(),to=day.toString();
+        String cycle="in_"+uuid();
+        jdbc.update("INSERT INTO nova_stripe_invoice(id,subscription_id,order_id,billing_reason,period_end,created_at) "+
+            "VALUES (?,?,?,'subscription_update',?,?)",cycle,"sub_"+uuid(),uuid(),now.plusDays(8),now);
+        jdbc.update(insert,uuid(),order,"INITIAL","payment_intent.payment_failed","expired_card","expired_card",cycle,"",now,now);
+        // A later charge may arrive before the invoice webhook has identified the renewal.
+        jdbc.update(insert,uuid(),order,"INITIAL","charge.failed","card_declined","do_not_honor","","pi_"+uuid(),now.plusDays(7),now.plusDays(7));
+        for(String basis:Arrays.asList("created","paid")) {
+            mvc.perform(get("/api/admin/operator/analytics/details").session(owner).param("type","orders")
+                .param("dateField",basis).param("from",from).param("to",to).param("initialPaymentsOnly","false"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].failure_records").value(1))
+                .andExpect(jsonPath("$.data.items[0].failure_code").value("card_declined"))
+                .andExpect(jsonPath("$.data.items[0].failure_decline_code").value("insufficient_funds"));
+        }
+        MockHttpSession admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);
+        mvc.perform(get("/api/admin/traffic/analytics/details").session(admin).param("type","orders")
+            .param("operatorId",String.valueOf(a)).param("from",from).param("to",to))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].failure_records").value(6));
+    }
+
     @Test void renewalMetricsAreAdministratorOnlyAndCannotBeRequestedByOperators() throws Exception {
         mvc.perform(get("/api/admin/operator/analytics/report").session(owner))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.summary.firstChargeAttempts").isNumber())
             .andExpect(jsonPath("$.data.summary.firstChargePaid").isNumber()).andExpect(jsonPath("$.data.summary.renewalSuccess").doesNotExist());
-        for(String metric:Arrays.asList("renewalSuccess","renewal_count","续订成功率","续费金额")){
+        for(String metric:Arrays.asList("renewalSuccess","renewal_count","续订成功率","续费金额","paybackForecast","lifetimeRevenueMinor","checkedLifetimeMinor")){
             mvc.perform(get("/api/admin/operator/analytics/report").session(owner).param("metric",metric)).andExpect(status().isForbidden());
             mvc.perform(get("/api/admin/operator/analytics/groups").session(owner).param("sort",metric)).andExpect(status().isForbidden());
             mvc.perform(get("/api/admin/operator/analytics/details").session(owner).param("fields",metric)).andExpect(status().isForbidden());

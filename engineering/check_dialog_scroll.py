@@ -220,6 +220,18 @@ def test(browser, role="admin"):
 
     # A scoped table style used to cover the numeric colour even though the
     # correct semantic attribute was present. Test the rendered foreground.
+    def check_operator_view():
+        if role != "op":
+            return
+        visible = pg.locator(".marketing-workspace").evaluate("""root => [
+            root.innerText,
+            ...[...root.querySelectorAll('[title],[aria-label]')].filter(el=>el.getClientRects().length)
+              .map(el=>[el.title,el.getAttribute('aria-label')].join(' '))
+        ].join(' ')""")
+        # 手续费 means transaction fees, not a recurring payment.
+        assert not any(term in visible.replace('手续费','') for term in ('续订','续费','总充 ROI','留存客户','管理员专属'))
+        assert '仅主动充值' in visible
+
     pg.locator(".marketing-overview article").first.wait_for()
     pg.locator("#marketing-batches tbody td[data-metric]").first.wait_for()
     def verify_metrics():
@@ -257,6 +269,7 @@ def test(browser, role="admin"):
         receipts = pg.locator('.marketing-overview .receipt-card')
         labels = ['总回收','本月回收'] if role == 'op' else ['总充值','本月总充值']
         amounts = ['$820.00','$280.00'] if role == 'op' else ['$1,020.00','$380.00']
+        check_operator_view()
         assert receipts.locator('span').all_inner_texts() == labels
         assert receipts.locator('strong').all_inner_texts() == amounts
         assert receipts.locator('dd[data-category=people]').all_inner_texts() == ['105 人','15 人']
@@ -350,6 +363,7 @@ def test(browser, role="admin"):
     tbl.evaluate("e=>e.scrollTo(144,332)")
     click("统计说明")
     pg.get_by_role("heading", name="统计说明").wait_for()
+    check_operator_view()
     pg.keyboard.press("Escape")
     assert tbl.evaluate("e=>e.scrollTop") == 332
     # A failed request must not move controls away from the rows being shown.
@@ -376,6 +390,7 @@ def test(browser, role="admin"):
     pg.wait_for_function("document.querySelector('.insight-dialog .admin-pagination select').value==='20'")
     click("按日到账")
     pg.locator(".daily-receipts tbody tr").first.wait_for()
+    check_operator_view()
     inspect(390, 844)
     if role == "admin":
         pg.locator(".daily-receipts .heat-total button").first.click()

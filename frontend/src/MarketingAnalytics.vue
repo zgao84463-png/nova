@@ -418,7 +418,7 @@ onMounted(() => {
       <article :data-metric="roiTone(data.overview?.monthRoi)">
         <span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI（全部账户）</span>
         <strong>{{ roi(data.overview?.monthRoi) }}</strong>
-        <small title="按投手和到账日期核对，不含自动续订">已核对主动充值 ÷ 已核对消耗<br />
+        <small :title="operator ? '按投手和到账日期核对，仅计主动充值' : '按投手和到账日期核对，不含自动续订'">已核对主动充值 ÷ 已核对消耗<br />
           {{ money(data.overview?.monthCheckedRevenueMinor) }} ÷ {{ money(data.overview?.monthCheckedSpendMinor) }}
         </small>
       </article>
@@ -442,7 +442,7 @@ onMounted(() => {
         <div class="marketing-kpis" :class="{ compact: operator }">
           <article :data-metric="metricTone('spend', summary.spendMinor)"><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article>
           <article :data-metric="metricTone('people', summary.customers)"><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article>
-          <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>主动充值到账</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>按到账日期 · 不含自动续订</small></article>
+          <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>主动充值到账</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>{{ operator ? '按到账日期 · 含主动复购' : '按到账日期 · 不含自动续订' }}</small></article>
           <article data-category="rate" :data-metric="roiTone(summary.firstRoi, summary.health)"><span>{{ dramaView ? '当日充值 ROI' : '已核对 ROI' }}</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" data-category="verdict" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ performance(summary) || health(summary.health) }}</small></article>
           <article :data-metric="metricTone('income', summary.periodRevenueMinor)"><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article>
           <article :data-metric="metricTone('income',summary.return365Minor)"><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article>
@@ -459,7 +459,7 @@ onMounted(() => {
         </div>
       </section>
       <MarketingInsights v-if="summaryFilter && can('marketing.returns')" :api="api" :query="summaryFilter" :operator="operator" />
-      <MarketingRoiSummary v-if="summaryFilter && !dramaView" :api="api" :query="summaryFilter"
+      <MarketingRoiSummary v-if="summaryFilter && !dramaView" :operator="operator" :api="api" :query="summaryFilter"
         :daily="daily" :read-only="readOnly" :entry-disabled="entryDisabled" :exporting="exportsPanel?.busy('roi-summary')" @export="exportsPanel?.submit('roi-summary',summaryFilter)" @edit="edit({...$event,operatorId:applied?.operatorId})" />
 
       <div class="marketing-card"><div class="marketing-section-head"><h3>充值回报与消耗趋势 <small>{{ data.from }} — {{ data.to }}</small></h3><div class="marketing-actions"><button v-if="!dramaView" :class="{ selected: trendMode === 'firstRoi' }" @click="trendMode = 'firstRoi'">当日 ROI</button><button :class="{ selected: trendMode === 'spendMinor' }" @click="trendMode = 'spendMinor'">每日消耗</button><button :class="{ selected: trendMode === 'firstRevenueMinor' }" @click="trendMode = 'firstRevenueMinor'">每日充值</button></div></div><MarketingChart :rows="data.trend" :field="trendMode" :label="'投放批次趋势 ' + trendMode" :currency="data.currency" :ratio="trendMode === 'firstRoi'" /></div>

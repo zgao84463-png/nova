@@ -39,8 +39,11 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         for(String k:Arrays.asList("campaign_id","adset_id","ad_id"))if(!f.get(k).isEmpty())q.add(" AND "+json(k)+"=?",f.get(k));
         if(!f.get("q").isEmpty()) { q.sql+=" AND (l.name LIKE ? OR l.traffic_id LIKE ? OR l.account LIKE ? OR l.operator_name LIKE ?)";for(int i=0;i<4;i++)q.args.add("%"+f.get("q")+"%"); }
     }
-    private void payment(Query q,String alias,Filter f) { q.add(" AND "+alias+".currency=?",f.currency);q.sql+=" AND "+alias+".mode NOT IN ('mock','stripe_test')";if("true".equals(f.get("initialPaymentsOnly")))q.sql+=" AND "+SubmittedCardPayment.activePurchase(alias); }
-    private void eventPayments(Query q,String orderId,Filter f) {if("true".equals(f.get("initialPaymentsOnly")))q.sql+=" AND NOT EXISTS (SELECT 1 FROM nova_payment_order hidden_payment WHERE hidden_payment.id="+orderId+" AND NOT ("+SubmittedCardPayment.activePurchase("hidden_payment")+"))";}
+    private static boolean activeOnly(Filter f) {
+        return "true".equals(f.get("initialPaymentsOnly"));
+    }
+    private void payment(Query q,String alias,Filter f) { q.add(" AND "+alias+".currency=?",f.currency);q.sql+=" AND "+alias+".mode NOT IN ('mock','stripe_test')";if(activeOnly(f))q.sql+=" AND "+SubmittedCardPayment.activePurchase(alias); }
+    private void eventPayments(Query q,String orderId,Filter f) {if(activeOnly(f))q.sql+=" AND NOT EXISTS (SELECT 1 FROM nova_payment_order hidden_payment WHERE hidden_payment.id="+orderId+" AND NOT ("+SubmittedCardPayment.activePurchase("hidden_payment")+"))";}
     /** 合并有界事实行：下单按创建时间、收入按支付时间，行为按发生时间。 */
     private static final String SETTLED=SubmittedCardPayment.SETTLED;
     private static final String CHARGE="CASE WHEN "+SubmittedCardPayment.autoRenewal("o")+" THEN 'RENEWAL' ELSE o.charge_type END";
@@ -66,17 +69,20 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
             "WHERE 1=1");
         for(Query sub:Arrays.asList(v,e,r,o,p,mo,mp))q.args.addAll(sub.args);attribution(q,f);return q;
     }
-    private String metrics() {
+    private String metrics(Filter f) {
         String business="f.metric='PAID' AND f.mode NOT IN ('mock','stripe_test')";
+        // The trend CSV uses the response keys. Omit private columns from the SQL projection.
+        String renewalColumns=activeOnly(f)?"":
+          "SUM(f.metric='ORDER' AND f.charge_type='RENEWAL') AS submittedRenewalOrders,"+
+          "SUM("+business+" AND f.charge_type='RENEWAL') AS paidRenewalOrders,"+
+          "COUNT(DISTINCT CASE WHEN "+business+" AND f.charge_type='RENEWAL' THEN f.subject END) AS paidRenewalUsers,";
         return "SUM(f.metric='VISIT') AS visits,COUNT(DISTINCT CASE WHEN f.metric='VISIT' THEN v.visitor_id END) AS visitors,"+
           "SUM(f.metric='ViewContent') AS views,COUNT(DISTINCT CASE WHEN f.metric='ViewContent' THEN v.visitor_id END) AS viewers,"+
           "COUNT(DISTINCT CASE WHEN f.metric='MEMBER_REGISTERED' THEN f.subject END) AS registrations,SUM(f.metric='LoginPopupView') AS loginPopupViews,"+
           "SUM(f.metric='PaywallView') AS paywalls,COUNT(DISTINCT CASE WHEN f.metric='PaywallView' THEN v.visitor_id END) AS paywallUsers,"+
           "SUM(f.metric='ORDER') AS orders,COUNT(DISTINCT CASE WHEN f.metric='ORDER' THEN f.subject END) AS checkoutUsers,"+
           "SUM("+business+") AS paidOrders,COUNT(DISTINCT CASE WHEN "+business+" THEN f.subject END) AS paidUsers,"+
-          "SUM(f.metric='ORDER' AND f.charge_type='RENEWAL') AS submittedRenewalOrders,"+
-          "SUM("+business+" AND f.charge_type='RENEWAL') AS paidRenewalOrders,"+
-          "COUNT(DISTINCT CASE WHEN "+business+" AND f.charge_type='RENEWAL' THEN f.subject END) AS paidRenewalUsers,"+
+          renewalColumns+
           "SUM(CASE WHEN "+business+" THEN f.amount ELSE 0 END) AS revenueMinor,"+
           "SUM(f.metric='PAID' AND f.mode NOT IN ('mock','stripe_test')) AS realOrders,SUM(CASE WHEN f.metric='PAID' AND f.mode NOT IN ('mock','stripe_test') THEN f.amount ELSE 0 END) AS realRevenueMinor,"+
           "SUM(f.metric='PAID' AND f.mode IN ('mock','stripe_test')) AS mockOrders,SUM(CASE WHEN f.metric='PAID' AND f.mode IN ('mock','stripe_test') THEN f.amount ELSE 0 END) AS mockRevenueMinor,"+
@@ -86,7 +92,7 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
 
     private Map<String,Object> chargeRates(Filter f) {
         LocalDateTime start=AdminTime.utcStart(f.from),end=AdminTime.utcStart(f.to.plusDays(1));
-        boolean scoped="true".equals(f.get("initialPaymentsOnly"));
+        boolean scoped=activeOnly(f);
         Query initial=new Query(
             "SELECT COUNT(*) AS firstChargeAttempts,COUNT(CASE WHEN "+PAID_IN_WINDOW+
             " THEN 1 END) AS firstChargePaid FROM nova_payment_order o "+
@@ -388,15 +394,15 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         return revenue.divide(BigDecimal.valueOf(spend),4,RoundingMode.HALF_UP);
     }
 
-        private Map<String,Object> aggregate(Query q) { Map<String,Object> row=jdbc.queryForMap("SELECT "+metrics()+q.sql,q.args.toArray());row.replaceAll((k,v)->v==null?0:v);return row; }
+    private Map<String,Object> aggregate(Query q,Filter f) { Map<String,Object> row=jdbc.queryForMap("SELECT "+metrics(f)+q.sql,q.args.toArray());row.replaceAll((k,v)->v==null?0:v);return row; }
     @Override
     @Transactional(readOnly=true)
     public Map<String,Object> report(Map<String,String> values) {
         Filter f=new Filter(values);Query q=facts(f);Map<String,Object> result=new LinkedHashMap<>();
-        Map<String,Object> summary=aggregate(q);
+        Map<String,Object> summary=aggregate(q,f);
         summary.putAll(chargeRates(f));
         result.put("summary",summary);
-        result.put("trend",jdbc.queryForList("SELECT DATE_FORMAT(DATE_SUB(f.happened,INTERVAL 7 HOUR),'%Y-%m-%d') AS day,"+metrics()+q.sql+" GROUP BY day ORDER BY day",q.args.toArray()));
+        result.put("trend",jdbc.queryForList("SELECT DATE_FORMAT(DATE_SUB(f.happened,INTERVAL 7 HOUR),'%Y-%m-%d') AS day,"+metrics(f)+q.sql+" GROUP BY day ORDER BY day",q.args.toArray()));
         Query d=detailBase(f,"deliveries");
         result.put("delivery",jdbc.queryForList("SELECT d.status,COUNT(*) AS total"+d.sql+" GROUP BY d.status",d.args.toArray()));
         result.put("currency",f.currency);result.put("mockIncluded",billing.isMockConversionsEnabled());result.put("timezone",AdminTime.ZONE);return result;
@@ -416,7 +422,7 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         }
         String sort=f.get("sort");if(sort.isEmpty())sort="visits";
         if(!Arrays.asList("visits","visitors","views","registrations","paywalls","orders","paidOrders","paidUsers","revenueMinor","realRevenueMinor","firstChargePaid").contains(sort))bad("排序字段无效");
-        Query q=facts(f);String grouped="SELECT "+key+" AS dimensionId,MAX("+label+") AS label,"+metrics()+q.sql+" GROUP BY "+key;
+        Query q=facts(f);String grouped="SELECT "+key+" AS dimensionId,MAX("+label+") AS label,"+metrics(f)+q.sql+" GROUP BY "+key;
         // Count dimensions in the same grouped pass. Only an out-of-range page needs a second lookup.
         List<Object> params=new ArrayList<>(q.args);
         params.add(f.size);params.add((f.page-1)*f.size);
@@ -467,16 +473,28 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
     // Reuse the same classification for the page, count, drilldown, and export.
     private static final String ACTION_CODES="('requires_action','authentication_required','mobile_device_authentication_required',"+
         "'invoice_payment_intent_requires_action','payment_intent_action_required','authentication_or_other_action_required')";
-    private static final String ORDER_RESULT="CASE WHEN o.status='PAID' THEN 'SUCCESS' "+
+    // Failed subscription collections can be linked to the original checkout. Other
+    // notifications for the same invoice/intent may carry an INITIAL stage.
+    private static final String EXCLUDE_RENEWAL_EVENTS=
+        " AND NOT EXISTS (SELECT 1 FROM nova_payment_failure renewal"+
+        " WHERE renewal.order_id=a.order_id AND renewal.environment=a.environment AND renewal.stage='RENEWAL'"+
+        " AND ((a.invoice_id<>'' AND renewal.invoice_id=a.invoice_id)"+
+        " OR (a.payment_intent_id<>'' AND renewal.payment_intent_id=a.payment_intent_id)))"+
+        " AND NOT EXISTS (SELECT 1 FROM nova_stripe_invoice cycle"+
+        " WHERE cycle.id=CAST(a.invoice_id AS BINARY) AND cycle.billing_reason IN ('subscription_cycle','subscription_update'))";
+    private static final String ACTIVE_FAILURE=" AND a.stage<>'RENEWAL'"+EXCLUDE_RENEWAL_EVENTS;
+    private static String orderResult(Filter f) {
+        return "CASE WHEN o.status='PAID' THEN 'SUCCESS' "+
         "WHEN o.status IN ('CANCELLED','CANCELED','FAILED') THEN 'FAILED' "+
         "WHEN o.status='EXPIRED' OR (o.status='PENDING' AND o.expires_at<=UTC_TIMESTAMP(3)) THEN 'EXPIRED' "+
         "WHEN o.status='REQUIRES_ACTION' OR (o.status='PENDING' AND (SELECT CASE "+
         "WHEN a.event_type IN ('invoice.payment_action_required','payment_intent.requires_action') OR a.code IN "+ACTION_CODES+
         " OR a.decline_code IN "+ACTION_CODES+" THEN 1 ELSE 0 END FROM nova_payment_failure a "+
-        "WHERE a.order_id=o.id AND a.source IN ('STRIPE','BACKEND') AND a.stage<>'RENEWAL' "+
+        "WHERE a.order_id=o.id AND a.source IN ('STRIPE','BACKEND')"+
+        (activeOnly(f)?ACTIVE_FAILURE:" AND a.stage<>'RENEWAL'")+" "+
         "AND a.environment=CASE WHEN o.mode='stripe_test' THEN 'test' ELSE 'live' END "+
         "ORDER BY a.happened_at DESC,a.id DESC LIMIT 1)=1) THEN 'REQUIRES_ACTION' ELSE 'PENDING' END";
-
+    }
     private static final class FailureSummary {
         final Set<String> verified=new LinkedHashSet<>(),client=new LinkedHashSet<>();
         Map<String,Object> first;
@@ -522,14 +540,14 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         Filter f=new Filter(values);String type=f.get("type");if(type.isEmpty())type="events";Query q=detailBase(f,type);
         String columns,order;
         if("visits".equals(type)) {columns="v.id,v.visitor_id,v.created_at,v.source_url";order="v.created_at DESC,v.id DESC";}
-        else if("orders".equals(type)) {columns="o.id,o.subject,ma.subject IS NOT NULL AS manual_attribution,u.email,o.title,o.kind,o.status,"+ORDER_RESULT+" AS result,o.mode,o.price_minor,o.currency,o.created_at,o.paid_at,"+
+        else if("orders".equals(type)) {columns="o.id,o.subject,ma.subject IS NOT NULL AS manual_attribution,u.email,o.title,o.kind,o.status,"+orderResult(f)+" AS result,o.mode,o.price_minor,o.currency,o.created_at,o.paid_at,"+
                 "NULL AS failure_reason,NULL AS failure_code,NULL AS failure_decline_code,NULL AS failure_type,NULL AS failure_source,NULL AS failure_stage,NULL AS failure_happened_at";order="paid".equals(f.get("dateField"))?"o.paid_at DESC,o.id DESC":"o.created_at DESC,o.id DESC";
             if(!f.get("status").isEmpty()){
                 String result=f.get("status");
                 if(!Arrays.asList("SUCCESS","FAILED","PENDING","PAID","CANCELLED","EXPIRED","REQUIRES_ACTION").contains(result))bad("订单状态无效");
                 if("PAID".equals(result)||"SUCCESS".equals(result))q.sql+=" AND o.status='PAID'";
                 else if("CANCELLED".equals(result))q.add(" AND o.status=?",result);
-                else q.add(" AND ("+ORDER_RESULT+")=?",result);
+                else q.add(" AND ("+orderResult(f)+")=?",result);
             }
         } else {columns="e.id,e.event_name,e.subject,e.order_id,e.mode,e.content_id,e.value_minor,e.currency,e.created_at";order="e.created_at DESC,e.id DESC";
             if(!f.get("event").isEmpty()){if(!Arrays.asList("PageView","ViewContent","PaywallView","CompleteRegistration","InitiateCheckout","Purchase","Subscribe").contains(f.get("event")))bad("事件名称无效");q.add(" AND e.event_name=?",f.get("event"));}
@@ -548,10 +566,14 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
             for(Map<String,Object> row:detailRows)orderIds.add(row.get("id"));
             String marks=String.join(",",Collections.nCopies(orderIds.size(),"?"));
             // Batch only this authorized page. Keep untrusted reports separate from verified reasons.
+            // A paid subscription's subsequent collection attempts do not belong to its initial checkout.
+            String checkout=activeOnly(f)?" JOIN nova_payment_order purchase ON purchase.id=a.order_id"+
+                " AND (purchase.kind<>'TIME' OR purchase.paid_at IS NULL OR a.happened_at<=purchase.paid_at)":"";
             Map<String,FailureSummary> summaries=new HashMap<>();
             for(Map<String,Object> failure:jdbc.queryForList(
-                    "SELECT order_id,source,code,decline_code,error_type,message FROM nova_payment_failure"+
-                    " WHERE order_id IN ("+marks+") AND source IN ('BACKEND','STRIPE','BROWSER') ORDER BY happened_at ASC,id ASC",
+                    "SELECT a.order_id,a.source,a.code,a.decline_code,a.error_type,a.message FROM nova_payment_failure a"+checkout+
+                    " WHERE a.order_id IN ("+marks+") AND a.source IN ('BACKEND','STRIPE','BROWSER')"+
+                    (activeOnly(f)?ACTIVE_FAILURE:"")+" ORDER BY a.happened_at ASC,a.id ASC",
                     orderIds.toArray())){
                 summaries.computeIfAbsent(String.valueOf(failure.get("order_id")),k->new FailureSummary()).add(failure);
             }

@@ -242,9 +242,10 @@ class TrafficAnalyticsIntegrationTest {
 
         filter.put("initialPaymentsOnly", "true");
         stats = summary(analytics.report(filter));
-        assertEquals(0, n(stats, "submittedRenewalOrders"));
-        assertEquals(0, n(stats, "paidRenewalOrders"));
-        assertEquals(0, n(stats, "paidRenewalUsers"));
+        assertFalse(stats.containsKey("submittedRenewalOrders"));
+        assertFalse(stats.containsKey("paidRenewalOrders"));
+        assertFalse(stats.containsKey("paidRenewalUsers"));
+        assertEquals(1,n(stats,"paidOrders"));
     }
     @Test void countsOriginalOrdersReachingEachSuccessThresholdOverAllInitiatedInvoices(){
         LocalDate day=LocalDate.of(2031,4,7);

@@ -478,7 +478,16 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(1700,json.valueToTree(service.heatmap(query,null)).at("/items/0/cells/0/revenueMinor").asLong());
         assertEquals(800,json.valueToTree(service.returns(query,a)).get("return365Minor").asLong());
         query.put("columns","return365Minor");
-        assertTrue(service.export(query,a).contains("800"));
+        String csv=service.export(query,a);
+        assertTrue(csv.contains("800"));
+        assertFalse(csv.contains("总充 ROI") || csv.contains("续订") || csv.contains("续费"));
+        assertFalse(service.exportRoiSummary(query,a).contains("续订"));
+        JsonNode report=json.valueToTree(service.report(query,a));
+        assertEquals(2,report.at("/overview/totalPaidOrders").asLong());
+        assertEquals(1,report.at("/overview/totalPaidUsers").asLong());
+        assertFalse(report.path("overview").has("totalRechargeMinor"));
+        assertFalse(report.path("overview").has("monthRechargeMinor"));
+        assertTrue(service.export(query,null).contains("总充 ROI"));
     }
     @Test void return365IncludesDayZeroAnd364ButNot365AndFillsZeros() throws Exception {
         String first=pay(user,100,0,"stripe","USD");

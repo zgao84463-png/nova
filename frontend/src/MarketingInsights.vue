@@ -150,8 +150,8 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
         <button type="button" class="insight-help" aria-haspopup="dialog" @click="showNotes=true">统计说明</button>
       </div>
       <StudioDialog v-if="showNotes" title="统计说明" :subtitle="panelTitle+' · UTC−7'" @close="showNotes=false">
-        <p v-if="daily">按 UTC−7 到账日核对投手面板。含主动复购，不含自动续订。正式注册按建号日统计，游客结账不计注册。</p>
-        <p v-else-if="operator">按下单时的投流链接统计主动付款，含复购，不含自动续订。</p>
+        <p v-if="daily">按 UTC−7 到账日核对投手面板。{{ operator ? '仅统计主动付款，含复购。' : '含主动复购，不含自动续订。' }}正式注册按建号日统计，游客结账不计注册。</p>
+        <p v-else-if="operator">按下单时的投流链接统计主动付款，含主动复购。</p>
         <p v-else-if="basis==='ORDER'">按原始订单创建日分批，复购另计，续订归回原订单。</p>
         <p v-else>按首次有效广告访问日分批，汇总此后创建的订单和关联续订。缺少访问记录的客户不计入。</p>
         <p v-if="!daily && !operator">日期筛选同时应用于热力表和订阅分析，按 UTC−7 统计。</p>
