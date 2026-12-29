@@ -1,5 +1,6 @@
 <script setup>
 import StudioDialog from './StudioDialog.vue'
+import { adminDate } from './admin-time.js'
 import { useAdminConfirm } from './admin-confirm.js'
 const askAdmin = useAdminConfirm()
 import { computed, onMounted, ref } from 'vue'
@@ -37,7 +38,7 @@ async function submit() {
       <template v-if="user.attribution === 'manual'">
         <p>{{ user.owner_name }} · 剧目 #{{ user.assigned_drama }} · 操作时 {{ user.assigned_orders }} 笔订单</p>
         <p>{{ user.assignment_reason }}</p>
-        <small>操作账号 {{ user.assigned_by }} · {{ user.assigned_at }}</small>
+        <small>操作账号 {{ user.assigned_by }} · {{ adminDate(user.assigned_at) }} UTC−7</small>
       </template>
       <template v-else-if="data">
         <p>{{ data.site }} · {{ data.orders }} 笔未归因订单，其中 {{ data.paid }} 笔已支付</p>

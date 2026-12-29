@@ -392,3 +392,47 @@ test('cancelling maintenance never calls the write endpoint', async () => {
   assert.equal(requests.length, 1)
   assert.equal(requests[0].path, '/api/admin/logs/status')
 })
+
+test('a failed comment refresh after a review removes stale actions and only retries the applied page', async () => {
+  const item = { id: 'reply', parentId: 'root', status: 'PENDING' }
+  const writes = [], reads = []
+  async function api(path, options) {
+    if (options?.method === 'PUT') {
+      writes.push({ path, body: JSON.parse(options.body) })
+      return { publiclyVisible: false, parentStatus: 'HIDDEN' }
+    }
+    reads.push(path)
+    if (reads.length === 2) throw new TypeError('offline')
+    return { items: reads.length === 1 ? [item] : [], page: 2, size: 50, total: 51 }
+  }
+  const s = await fixture('AdminComments', { api }, 'load,filters,openReview,review,read,reason,message,reviewing')
+  await s.load(3, 50, { q: 'original +', status: 'PENDING', type: 'REPLY' })
+  s.filters.q = 'unsent'
+  s.openReview(item, 'APPROVED')
+  s.reason.value = ' checked '
+  await Promise.all([s.review(), s.review()])
+  assert.equal(s.reviewing.value, null)
+  assert.match(s.message.value, /主评未公开/)
+  assert.match(s.read.error, /网络/)
+  assert.equal(s.read.data.items.length, 0)
+  assert.equal(s.read.applied, null)
+  await s.read.retry()
+  assert.deepEqual(Object.fromEntries(new URL(reads[1], 'https://studio.invalid').searchParams),
+    { q: 'original +', status: 'PENDING', type: 'REPLY', page: '2', size: '50' })
+  assert.equal(reads[2], reads[1])
+  assert.equal(s.read.error, '')
+  assert.equal(s.filters.q, 'unsent')
+  assert.deepEqual(writes, [{ path: '/api/admin/comments/reply/review',
+    body: { expectedStatus: 'PENDING', status: 'APPROVED', reason: 'checked' } }])
+})
+
+
+test('receipt lookup never uses today for an omitted payment timestamp', async () => {
+  for (const order of [{ id: 'test' }, { id: 'test', paid_at: null }, { id: 'test', paid_at: 'invalid' }]) {
+    let calls = 0
+    const s = await fixture('AdminOrderDetail', { order, api: async () => { calls++ } }, 'load,error')
+    await s.load()
+    assert.equal(calls, 0)
+    assert.match(s.error.value, /缺少订单编号或到账日/)
+  }
+})

@@ -4,11 +4,14 @@ export function adminReadTimeout(path, method) {
   if (method !== 'GET') return 0
   const endpoint = path.split('?')[0]
   if (['/api/admin/me', '/api/admin/sites', '/api/admin/operator/permissions',
-    '/api/admin/catalog-titles', '/api/admin/marketing/options', '/api/admin/marketing/exports'].includes(endpoint)) {
+    '/api/admin/catalog-titles', '/api/admin/marketing/options', '/api/admin/marketing/exports',
+    '/api/admin/orders/options', '/api/admin/operator/watch-catalog'].includes(endpoint)) {
     return 20000
   }
   if (endpoint.startsWith('/api/admin/logs/archives/')) return 90000
   if (endpoint.startsWith('/api/admin/stripe-monitor/')) return 20000
+  if (['/api/admin/orders', '/api/admin/orders/report', '/api/admin/search/users', '/api/admin/comments',
+    '/api/admin/playback-quality', '/api/admin/playback-quality/funnel'].includes(endpoint)) return 45000
   if (endpoint === '/api/admin/logs' || endpoint.startsWith('/api/admin/logs/') ||
       endpoint === '/api/admin/bot-traffic' || endpoint.startsWith('/api/admin/bot-traffic/')) return 45000
   return /^\/api\/admin\/(?:marketing|watch|(?:operator|traffic)\/analytics)\//.test(endpoint) ? 45000 : 0

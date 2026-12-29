@@ -1,5 +1,6 @@
 """Exercise compiled system pages in Chromium. Only synthetic responses, never a real archive or maintenance operation."""
 
+import csv
 import re
 import sys
 from collections import Counter
@@ -34,9 +35,17 @@ def fixture(endpoint, q):
         return dict(enabled=False, current=HOST, items=[])
     if endpoint == "orders/options":
         return dict(products=[], operators=[dict(name="示例投手")], currencies=["USD"])
+    if endpoint == "orders/report":
+        return dict(summary=dict(revenueMinor=4567), **q)
     if endpoint == "orders":
-        return page([dict(id="test-1", status="PAID", currency="USD", mode="live",
-                          price_minor=200, created_at=now, paid_at=now)], q)
+        pending = q.get("status") == "PENDING"
+        return page([dict(id="pending-1" if pending else "test-1", status="PENDING" if pending else "PAID",
+                          currency="USD", mode="live", price_minor=200, created_at=now,
+                          paid_at=None if pending else now)], q)
+    if endpoint == "search/users":
+        user = "unassigned" if q.get("attribution") == "missing" else "previous"
+        return dict(items=[dict(subject=user, status="ACTIVE", account_kind="EMAIL")],
+                    page=1, pageSize=int(q["size"]), total=1)
     if endpoint in ("billing/failures", "traffic/analytics/groups", "traffic/analytics/details"):
         return page([], q)
     if endpoint == "playback-quality":
@@ -211,7 +220,11 @@ def exercise(browser, site, width):
             button(scope, name).click()
 
     try:
+        failures["orders/options"] = 500
         pg.goto("https://" + HOST + "/admin/orders")
+        pg.locator(".orders-error[role=alert]").wait_for()
+        action(pg, "重新查询", "orders")
+        assert sum(name == "orders/options" for name, _ in requests) == 2
         form = pg.get_by_role("form", name="订单查询")
         form.get_by_label("订单编号", exact=True).wait_for()
         assert form.locator(".orders-fields > :visible").count() == 10
@@ -233,6 +246,22 @@ def exercise(browser, site, width):
         assert last("orders")["currency"] == "USD" and last("orders")["mode"] == "all"
         action(pg, "已支付订单", "orders")
         assert last("orders")["status"] == "PAID" and last("orders")["orderId"] == "test-1"
+        failures["orders"] = 500
+        action(pg, "待支付", "orders")
+        pg.locator(".orders-error[role=alert]").wait_for()
+        assert "active" in button(pg, "已支付订单").get_attribute("class")
+        assert button(pg.locator(".orders-list"), "导出当前页").is_disabled()
+        assert button(pg.locator(".orders-list"), "详情").is_disabled()
+        action(pg, "重新查询", "orders")
+        assert last("orders")["status"] == "PENDING"
+        pg.locator(".orders-list tbody").get_by_text("pending-1").wait_for()
+        assert button(pg.locator(".orders-list"), "导出当前页").is_enabled()
+        with pg.expect_download() as download:
+            button(pg.locator(".orders-list"), "导出当前页").click()
+        with download.value.path().open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        assert [(row["订单编号"], row["状态"]) for row in rows] == [("pending-1", "PENDING")]
+        action(pg, "已支付订单", "orders")
         button(pg, "放大查看订单列表").click()
         pg.get_by_role("dialog", name="订单列表").wait_for()
         pg.keyboard.press("Escape")
@@ -245,6 +274,33 @@ def exercise(browser, site, width):
         action(form, "重置筛选", "orders")
         assert not {"orderId", "status", "registrationTiming"}.intersection(last("orders"))
         assert form.is_visible()
+
+        failures["orders"] = 403
+        action(pg, "待支付", "orders")
+        pg.locator(".orders-error[role=alert]").wait_for()
+        assert not pg.locator(".orders-list .orders-identity").count()
+        assert "$45.67" not in pg.locator(".orders-summary").inner_text()
+        assert button(pg.locator(".orders-list"), "导出当前页").is_disabled()
+
+        pg.goto("https://" + HOST + "/admin?panel=users")
+        users = pg.locator(".users-panel")
+        users.get_by_text("previous", exact=True).wait_for()
+        failures["search/users"] = 500
+        users.get_by_label("投手归属").select_option("missing")
+        users.get_by_role("alert").wait_for()
+        assert users.get_by_text("previous", exact=True).is_visible()
+        assert not button(users, "人工归属").count()
+        assert button(users, "改昵称").is_disabled()
+        action(users, "重试", "search/users")
+        users.get_by_text("unassigned", exact=True).wait_for()
+        assert last("search/users")["attribution"] == "missing"
+        assert button(users, "人工归属").is_enabled()
+        failures["search/users"] = 403
+        action(users, "查询", "search/users")
+        users.get_by_role("alert").wait_for()
+        assert not users.get_by_text("unassigned", exact=True).count()
+        assert not button(users, "改昵称").count()
+        dimensions(pg)
 
         pg.goto("https://" + HOST + "/admin/traffic")
         traffic = pg.get_by_role("form", name="投流数据筛选")

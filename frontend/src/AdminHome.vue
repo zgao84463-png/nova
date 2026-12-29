@@ -4,7 +4,7 @@ import { GalleryHorizontal, LayoutGrid, LogOut, ArrowUpRight, Save } from '@luci
 import { computed, onMounted, ref } from 'vue'
 import SearchableSelect from './SearchableSelect.vue'
 import ImagePicker from './ImagePicker.vue'
-const props = defineProps({ api: Function, dramas: Array, tags: Object })
+const props = defineProps({ api: Function, dramas: Array, tags: Object, homepage: { type: String, default: '/' } })
 const config = ref(null), busy = ref(false), imageBusy = ref(false), error = ref(''), message = ref('')
 const picks = ref({})
 const options = computed(() => props.dramas.map(d => ({ value: d.id, label: `${d.title} · #${d.id}`, keywords: d.en })))
@@ -47,7 +47,7 @@ onMounted(load)
 </script>
 <template>
   <div class="home-config">
-    <div class="home-config-toolbar"><div><h2 class="studio-panel-title"><LayoutGrid :size="18" aria-hidden="true" />首页展示配置</h2><p>前台标题请填写英文。More 会打开按该版块类型和排序展示的完整片单。</p></div><a class="admin-soft-button" href="/" target="_blank" rel="noopener">预览首页<ArrowUpRight :size="15" aria-hidden="true" /></a></div>
+    <div class="home-config-toolbar"><div><h2 class="studio-panel-title"><LayoutGrid :size="18" aria-hidden="true" />首页展示配置</h2><p>前台标题请填写英文。More 会打开按该版块类型和排序展示的完整片单。</p></div><a class="admin-soft-button" :href="homepage" target="_blank" rel="noopener">预览首页<ArrowUpRight :size="15" aria-hidden="true" /></a></div>
     <div v-if="error" class="admin-alert error" role="alert">{{ error }}</div><div v-if="message" class="admin-alert success" role="status">{{ message }}</div>
     <p v-if="busy && !config">正在加载配置…</p><button v-if="!config && !busy" class="admin-soft-button" @click="load">重新加载</button>
     <form v-if="config" @submit.prevent="save">

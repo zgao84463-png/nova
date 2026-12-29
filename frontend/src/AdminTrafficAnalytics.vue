@@ -2,6 +2,7 @@
 import { linkIdentity } from './traffic-link.js'
 import { downloadCsv } from './admin-csv.js'
 import { useReportPage } from './report-page.js'
+import { createSystemRead } from './system-query.js'
 import { metricTone, deliveryTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
@@ -49,7 +50,10 @@ function removeFilter(key){
   return query()
 }
 const defaults=()=>({from:adminDay(),to:adminDay(),platform:'',linkId:'',productId:'',dramaId:'',operator:'',account:'',campaign_id:'',adset_id:'',ad_id:'',q:'',currency:'USD'})
-const filters=reactive(defaults()),applied=ref(defaults()),options=ref({links:[],operators:[],accounts:[],currencies:[]})
+const filters=reactive(defaults()),applied=ref({...filters})
+const optionRead = createSystemRead(props.api, () => '/api/admin/traffic/analytics/options',
+  props.initialOptions || { links: [], operators: [], accounts: [], currencies: [] })
+const options = computed(() => optionRead.data)
 const report=ref(null)
 const groupPage = useReportPage(props.api, '/api/admin/traffic/analytics/groups')
 const detailPage = useReportPage(props.api, '/api/admin/traffic/analytics/details')
@@ -80,7 +84,10 @@ async function backDrill(){const previous=historyStack.value.pop();if(!previous)
 let generation=0
 const dimensions=[['link','投流链接'],['operator','投手'],['account','广告账户'],['platform','平台'],['campaign','Campaign'],['adset','Ad set'],['ad','Ad'],['drama','短剧']]
 const events={PageView:'页面浏览',ViewContent:'播放',PaywallView:'套餐弹窗（站内）',CompleteRegistration:'正式注册成功',InitiateCheckout:'点击购买进入支付',Purchase:'支付成功',Subscribe:'订阅成功（历史）'}
-const states={PENDING:'待处理',SENDING:'发送中',READY:'已暂停',RETRY:'重试中',FAILED:'失败',SKIPPED:'已停止',SENT:'平台已接收',PAID:'已付款',CANCELLED:'已取消',EXPIRED:'已过期',SUCCESS:'成功'}
+// The detail endpoint accepts a smaller set of filters than the events it returns.
+const eventLabels={...events,LoginPopupView:'登录/注册弹窗（站内）'}
+const deliveryStates={PENDING:'待处理',SENDING:'发送中',READY:'已暂停',RETRY:'重试中',FAILED:'失败',SKIPPED:'已停止',SENT:'平台已接收'}
+const states={...deliveryStates,PAID:'已付款',CANCELLED:'已取消',EXPIRED:'已过期',SUCCESS:'成功'}
 const summary=computed(()=>report.value?.summary||{})
 const money=(value,currency=applied.value.currency)=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(Number(value||0)/100)
 const num=v=>Number(v||0).toLocaleString('zh-CN')
@@ -250,20 +257,23 @@ onMounted(async()=>{
     await loadDetails()
     return
   }
-  try {
-    clockTimer=setInterval(updateDay,15000)
-    document.addEventListener('visibilitychange',updateDay)
-    options.value=props.initialOptions || await props.api('/api/admin/traffic/analytics/options')
-    if (personal && review?.last?.scope === scope.value) {
-      Object.assign(filters,review.last.filters)
-      dimension.value=review.last.dimension
-      sort.value=review.last.sort
-    }
-    await query()
-  } catch(e){error.value=e.message}
+  clockTimer=setInterval(updateDay,15000)
+  document.addEventListener('visibilitychange',updateDay)
+  if (personal && review?.last?.scope === scope.value) {
+    Object.assign(filters,review.last.filters)
+    dimension.value=review.last.dimension
+    sort.value=review.last.sort
+  }
+  applied.value={...filters}
+  await loadOptions()
 })
+async function loadOptions() {
+  if (!props.initialOptions && !await optionRead.run()) return
+  // Late options (including retries) must not submit drafts or supersede a manual report.
+  if (generation === 0) await loadResults()
+}
 onBeforeUnmount(()=>{
-  generation++;orderVersion++;reportController?.abort()
+  generation++;orderVersion++;reportController?.abort();optionRead.clear()
   clearInterval(clockTimer)
   document.removeEventListener('visibilitychange',updateDay)
 })
@@ -311,6 +321,10 @@ onBeforeUnmount(()=>{
         </button>
       </div>
     </form>
+    <p v-if="optionRead.error" class="traffic-error" role="alert">
+      筛选选项加载失败，{{ optionRead.error }}
+      <button v-if="optionRead.failed" type="button" class="admin-secondary" @click="loadOptions">重试选项</button>
+    </p>
     <p v-if="error" class="traffic-error" role="alert">{{ error }}</p>
     <AdminTrafficSummary :summary="report?.summary" :currency="applied.currency" :period-label="periodLabel"
       :initial-payments-only="initialPaymentsOnly" :can-inspect="may('details')" @inspect="openOrderDetails" />
@@ -442,12 +456,12 @@ onBeforeUnmount(()=>{
     <section v-if="may('details')" class="admin-card">
       <StudioTableFocus title="行为与订单明细" :subtitle="applied.from+' 至 '+applied.to+' · UTC−7'" :page="details.page" :error="error">
       <template #heading><div class="section-head"><div><h2>行为与订单明细</h2><p class="admin-hint">沿用上方已应用筛选。行为和投递按事件时间。国家为归因访问时的 IP 所属地；未识别显示“未知”。<a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a></p></div><button v-if="may('export')" class="admin-secondary" :disabled="busy||detailBlocked||!details.items.length" @click="exportPage(details.items,'明细当前页')">导出当前页</button></div>
-      <form class="analytics-actions" @submit.prevent="loadDetails()"><select :value="detailType" aria-label="明细类型" :disabled="busy||detailBusy" @change="typeChanged"><option value="events">业务行为（事件去重）</option><option value="visits">访问触点</option><option value="orders">归因订单</option><option value="deliveries">像素回传</option></select><select v-if="['events','deliveries'].includes(detailType)" v-model="event"><option value="">全部事件</option><option v-for="(label,value) in events" :key="value" :value="value">{{ label }}</option></select><select v-if="detailType==='deliveries'" v-model="status"><option value="">全部结果</option><option v-for="(s,key) in states" :key="key" :value="key">{{ s }}</option></select><input v-model.trim="detailId" maxlength="100" :placeholder="detailType==='visits'?'搜索访客编号':'搜索事件编号'" /><button class="admin-secondary" :disabled="busy||detailBusy">查询明细</button></form></template>
+      <form class="analytics-actions" @submit.prevent="loadDetails()"><select :value="detailType" aria-label="明细类型" :disabled="busy||detailBusy" @change="typeChanged"><option value="events">业务行为（事件去重）</option><option value="visits">访问触点</option><option value="orders">归因订单</option><option value="deliveries">像素回传</option></select><select v-if="['events','deliveries'].includes(detailType)" v-model="event"><option value="">全部事件</option><option v-for="(label,value) in events" :key="value" :value="value">{{ label }}</option></select><select v-if="detailType==='deliveries'" v-model="status"><option value="">全部结果</option><option v-for="(s,key) in deliveryStates" :key="key" :value="key">{{ s }}</option></select><input v-model.trim="detailId" maxlength="100" :placeholder="detailType==='visits'?'搜索访客编号':'搜索事件编号'" /><button class="admin-secondary" :disabled="busy||detailBusy">查询明细</button></form></template>
       <p v-if="detailError" class="traffic-error" role="alert">
         明细读取失败，{{ detailError }} <span v-if="detailPage.query">以下为上次结果，暂不可操作。</span>
         <button v-if="detailPage.canRetry" class="admin-secondary" type="button" @click="detailPage.retry">重试明细</button>
       </p>
-      <div class="table-wrap"><table><thead><tr><th>事件 / 内容</th><th>链接 / 投手</th><th>身份 / 编号</th><th>国家</th><th>广告路径</th><th>状态 / 金额</th><th>发生时间</th><th></th></tr></thead><tbody><tr v-for="r in details.items" :key="r.deliveryId||r.id"><td>{{ events[r.event_name]||r.title||'访问触点' }}<small>{{ r.content_id||r.pixel_name||r.kind }}</small></td><td>{{ r.link_name }}<small>{{ r.operator_name||'未设置投手' }} · {{ r.account||'未设置账户' }}</small><small v-if="r.deleted">历史已删除链接</small></td><td class="analytics-code">{{ r.subject||r.visitor_id||'匿名行为' }}<small>{{ r.id }}</small></td><td>{{ r.country || '未知' }}</td><td>{{ r.campaignName }}<small>{{ r.campaignId }} / {{ r.adsetId }} / {{ r.adId }}</small></td><td><span v-if="r.status" class="metric-tag" :data-metric="deliveryTone(r.status,1)">{{ states[r.status]||r.status }}</span><template v-else>已记录</template><small v-if="r.currency">{{ money(r.price_minor??r.value_minor,r.currency) }}</small></td><td>{{ date(r.created_at) }}</td><td><button class="admin-secondary" :disabled="detailBlocked" aria-haspopup="dialog" @click="selected=r">详情</button></td></tr><tr v-if="!details.items.length"><td colspan="8" class="analytics-empty">{{ detailBusy?'查询中…':detailError?'明细暂不可用':'暂无符合条件的数据' }}</td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>事件 / 内容</th><th>链接 / 投手</th><th>身份 / 编号</th><th>国家</th><th>广告路径</th><th>状态 / 金额</th><th>发生时间</th><th></th></tr></thead><tbody><tr v-for="r in details.items" :key="r.deliveryId||r.id"><td>{{ eventLabels[r.event_name]||r.event_name||r.title||'访问触点' }}<small>{{ r.content_id||r.pixel_name||r.kind }}</small></td><td>{{ r.link_name }}<small>{{ r.operator_name||'未设置投手' }} · {{ r.account||'未设置账户' }}</small><small v-if="r.deleted">历史已删除链接</small></td><td class="analytics-code">{{ r.subject||r.visitor_id||'匿名行为' }}<small>{{ r.id }}</small></td><td>{{ r.country || '未知' }}</td><td>{{ r.campaignName }}<small>{{ r.campaignId }} / {{ r.adsetId }} / {{ r.adId }}</small></td><td><span v-if="r.status" class="metric-tag" :data-metric="deliveryTone(r.status,1)">{{ states[r.status]||r.status }}</span><template v-else>已记录</template><small v-if="r.currency">{{ money(r.price_minor??r.value_minor,r.currency) }}</small></td><td>{{ date(r.created_at) }}</td><td><button class="admin-secondary" :disabled="detailBlocked" aria-haspopup="dialog" @click="selected=r">详情</button></td></tr><tr v-if="!details.items.length"><td colspan="8" class="analytics-empty">{{ detailBusy?'查询中…':detailError?'明细暂不可用':'暂无符合条件的数据' }}</td></tr></tbody></table></div>
       <AdminPagination :page="details.page" :size="details.size" :total="details.total" :busy="busy||detailBlocked" @update:page="loadDetails($event)" @update:size="loadDetails(1,$event)" />
       </StudioTableFocus>
       <StudioDialog v-if="selected" size="wide" title="归因明细" :subtitle="selected.id || selected.deliveryId" @close="selected=null">

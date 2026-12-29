@@ -66,6 +66,19 @@ class SharedCatalogIntegrationTest {
         at(GLOWS,()->{assertEquals("Shared "+token,catalog.get(glows).get("title"));DramaEntity d=value("Updated "+token);admin.update(glows,d,Arrays.asList("Shared tag"));EpisodeEntity e=new EpisodeEntity();e.setTitle("New episode");e.setVideoUrl("https://cdn.example/new.mp4");admin.saveEpisode(glows,2,e);});
         at(NOVA,()->{assertEquals("Updated "+token,catalog.get(nova).get("title"));assertEquals(2,catalog.episodes(nova).size());assertEquals("https://glowsshort.com/poster.png",catalog.get(nova).get("image"));});
     }
+    @Test void metadataUpdatesLeaveLocalPlaysAloneUnlessExplicitlySet(){
+        at(NOVA,()->jdbc.update("UPDATE nova_drama SET views=12 WHERE id=?",nova));
+        at(GLOWS,()->{
+            jdbc.update("UPDATE nova_drama SET views=7 WHERE id=?",glows);
+            admin.update(glows,value("Metadata "+token),Collections.emptyList());
+            assertEquals(7L,jdbc.queryForObject("SELECT views FROM nova_catalog_local WHERE id=?",Long.class,glows));
+            DramaEntity edited=value("Edit "+token);
+            edited.setViews(0L);
+            admin.update(glows,edited,Collections.emptyList());
+            assertEquals(0L,jdbc.queryForObject("SELECT views FROM nova_catalog_local WHERE id=?",Long.class,glows));
+        });
+        at(NOVA,()->assertEquals(12L,jdbc.queryForObject("SELECT views FROM nova_catalog_local WHERE id=?",Long.class,nova)));
+    }
     @Test void publicationViewsAndPricingStayLocal(){
         at(NOVA,()->{jdbc.update("UPDATE nova_drama SET views=views+1 WHERE id=?",nova);jdbc.update("INSERT INTO nova_drama_pricing(drama_id,free_episodes,coin_price) VALUES (?,3,25)",nova);shared.published(nova,false);assertThrows(ResponseStatusException.class,()->catalog.get(nova));assertTrue(catalog.selected(Arrays.asList(nova)).isEmpty());});
         at(GLOWS,()->{assertNotNull(catalog.get(glows));assertEquals(0L,((Number)catalog.get(glows).get("views")).longValue());assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_drama_pricing WHERE drama_id=?",Integer.class,glows));});

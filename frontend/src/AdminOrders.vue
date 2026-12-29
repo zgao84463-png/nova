@@ -10,12 +10,13 @@ import AdminDateRange from './AdminDateRange.vue'
 import AdminPaymentFailures from './AdminPaymentFailures.vue'
 import { ADMIN_TIME_ZONE, ADMIN_TIME_LABEL, adminDate, adminExportValue, adminRange } from './admin-time.js'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { changedFilters, emptyPage } from './system-query.js'
 import AdminPagination from './AdminPagination.vue'
 import SearchableSelect from './SearchableSelect.vue'
 const props=defineProps({api:Function, sourceOrder:Object})
 const dateInZone=(value,zone=ADMIN_TIME_ZONE)=>{const parts=Object.fromEntries(new Intl.DateTimeFormat('en',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(value).map(p=>[p.type,p.value]));return `${parts.year}-${parts.month}-${parts.day}`}
 const defaults=()=>({from:dateInZone(new Date()),to:dateInZone(new Date()),timezone:ADMIN_TIME_ZONE,currency:'USD',mode:'all',dateField:'created',orderId:'',subject:'',email:'',registeredFrom:'',registeredTo:'',operator:'',platform:'',kind:'',productId:'',purchaseType:'',registrationTiming:''})
-const filters=reactive(defaults()),applied=ref(defaults()),report=ref(null),orders=ref({items:[],total:0,page:1,size:20})
+const filters=reactive(defaults()),applied=ref({...filters}),report=ref(null),orders=ref(emptyPage())
 const options=ref({operators:[]}),status=ref(''),busy=ref(false),listBusy=ref(false),error=ref(''),selected=ref(null),metric=ref('revenueMinor')
 const summary=computed(()=>report.value?.summary||{}),lifetime=computed(()=>report.value?.lifetime||{})
 const num=v=>Number(v||0).toLocaleString('zh-CN')
@@ -32,50 +33,90 @@ const trend=computed(()=>{if(!report.value)return [];const byDay=new Map((report
 const chart=computed(()=>{const max=Math.max(0,...trend.value.map(v=>v.value));return {max,points:trend.value.map((v,i)=>({x:50+i*900/Math.max(1,trend.value.length-1),y:180-v.value/(max||1)*140,...v}))}})
 const quickActive=computed(()=>{const today=dateInZone(new Date(),filters.timezone);const yesterday=adminRange(1,1).from;if(filters.from===yesterday&&filters.to===yesterday)return -1;if(filters.to!==today)return 0;return Math.round((Date.parse(today)-Date.parse(filters.from))/86400000)+1})
 const queryForm=ref(null)
-const dirty=computed(()=>Object.keys(filters).some(key=>filters[key]!==applied.value[key]))
+const dirty=computed(()=>changedFilters(filters, applied.value))
+const blocked=computed(()=>busy.value || listBusy.value || dirty.value || !!error.value || !report.value)
 function focusQuery(){
   queryForm.value?.scrollIntoView({block:'start'})
   queryForm.value?.focus({preventScroll:true})
 }
-let generation=0,listVersion=0
+let request, failed, optionsReady = false
 function params(values,extra={}){return new URLSearchParams({...values,...extra})}
 function valid(){if(!filters.from||!filters.to||filters.to<filters.from||(Date.parse(filters.to)-Date.parse(filters.from))/86400000>365){error.value='请选择 1–366 天的有效日期范围';return false}if(filters.registeredFrom&&filters.registeredTo&&filters.registeredTo<filters.registeredFrom){error.value='注册结束日期不能早于开始日期';return false}return true}
-async function query(){
-  if(busy.value||!valid())return
-  const version=++generation;++listVersion;busy.value=true;listBusy.value=false;error.value='';selected.value=null
-  const snapshot={...filters}
-  try{const [stats,list]=await Promise.all([props.api('/api/admin/orders/report?'+params(snapshot)),props.api('/api/admin/orders?'+params(snapshot,{status:status.value,page:1,size:orders.value.size}))]);if(version===generation){report.value=stats;orders.value=list;applied.value=snapshot}}
-  catch(e){if(version===generation)error.value=e.message+(report.value?'；以下仍为上次成功查询的结果':'')}
-  finally{if(version===generation)busy.value=false}
+// Commit the tab, filters and rows together. A failed read may only retry its
+// own page while the operator has not edited the filters again.
+async function readOrders(nextStatus, page, size, refresh) {
+  if (request || !valid()) return
+  const snapshot = { ...filters }
+  request = new AbortController()
+  const { signal } = request
+  busy.value = refresh
+  listBusy.value = !refresh
+  error.value = ''
+  selected.value = null
+  failed = null
+  try {
+    if (!optionsReady) {
+      const choices = await props.api('/api/admin/orders/options', { signal })
+      if (signal.aborted) return
+      if (!Array.isArray(choices?.operators)) throw new Error('投手选项加载失败')
+      options.value = choices
+      optionsReady = true
+    }
+    const [stats, list] = await Promise.all([
+      refresh ? props.api('/api/admin/orders/report?' + params(snapshot), { signal }) : report.value,
+      props.api('/api/admin/orders?' + params(snapshot, { status: nextStatus, page, size }), { signal })
+    ])
+    if (signal.aborted) return
+    if (!stats || !Array.isArray(list?.items)) throw new Error('订单数据不完整')
+    report.value = stats
+    orders.value = list
+    applied.value = snapshot
+    status.value = nextStatus
+  } catch (e) {
+    if (signal.aborted) return
+    request.abort()
+    if (e.status === 401 || e.status === 403) {
+      report.value = null
+      orders.value = emptyPage()
+      options.value = { operators: [] }
+      optionsReady = false
+    } else {
+      failed = { snapshot, nextStatus, page, size, refresh }
+    }
+    error.value = e.message + (report.value ? '；仍显示上次查询的结果，请重试。' : '')
+  } finally {
+    request = null
+    busy.value = listBusy.value = false
+  }
 }
-async function loadOrders(page=1,size=orders.value.size){
-  if(busy.value)return
-  const version=++listVersion;listBusy.value=true;error.value='';selected.value=null
-  try{const list=await props.api('/api/admin/orders?'+params(applied.value,{status:status.value,page,size}));if(version===listVersion)orders.value=list}
-  catch(e){if(version===listVersion)error.value=e.message+'；列表未更新'}finally{if(version===listVersion)listBusy.value=false}
+function query() { return readOrders(status.value, 1, orders.value.size, true) }
+function retry() {
+  if (!failed || changedFilters(filters, failed.snapshot)) return query()
+  return readOrders(failed.nextStatus, failed.page, failed.size, failed.refresh)
+}
+function loadOrders(page, size = orders.value.size) {
+  if (!blocked.value) return readOrders(status.value, page, size, false)
 }
 function quick(days,ago=0){Object.assign(filters,adminRange(days,ago));query()}
 function reconcile(){
   Object.assign(filters,{mode:'live',dateField:'paid',purchaseType:'ACTIVE',registrationTiming:''})
-  status.value='PAID'
-  void query()
+  void readOrders('PAID', 1, orders.value.size, true)
 }
-function reset(){Object.assign(filters,defaults());status.value='';query()}
-function changeStatus(value){status.value=value;return dirty.value ? query() : loadOrders()}
-function exportPage(){const keys=[['id','订单编号'],['subject','用户ID'],['email','用户邮箱'],['registered_at','注册时间（UTC−7）'],['title','套餐'],['purchase_type','购买类型'],['price_minor','金额（最小货币单位）'],['currency','币种'],['status','状态'],['mode','模式'],['operator_name','投手'],['created_at','创建时间（UTC−7）'],['paid_at','支付时间（UTC−7）']];const cell=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';const csv='\uFEFF'+[keys.map(k=>k[1]),...orders.value.items.map(r=>keys.map(k=>k[0]==='purchase_type'?purchaseLabel(r):adminExportValue(k[0],r[k[0]])))].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=`支付订单-${applied.value.from}-${applied.value.to}-第${orders.value.page}页.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-onMounted(async () => {
+function reset(){Object.assign(filters,defaults());return readOrders('',1,orders.value.size,true)}
+function changeStatus(value){return readOrders(value,1,orders.value.size,dirty.value || !report.value)}
+function exportPage(){
+  if (blocked.value || !orders.value.items.length) return
+  const keys=[['id','订单编号'],['subject','用户ID'],['email','用户邮箱'],['registered_at','注册时间（UTC−7）'],['title','套餐'],['purchase_type','购买类型'],['price_minor','金额（最小货币单位）'],['currency','币种'],['status','状态'],['mode','模式'],['operator_name','投手'],['created_at','创建时间（UTC−7）'],['paid_at','支付时间（UTC−7）']];const cell=v=>'"'+String(v??'').replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';const csv='\uFEFF'+[keys.map(k=>k[1]),...orders.value.items.map(r=>keys.map(k=>k[0]==='purchase_type'?purchaseLabel(r):adminExportValue(k[0],r[k[0]])))].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=`支付订单-${applied.value.from}-${applied.value.to}-第${orders.value.page}页.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+onMounted(() => {
   if (props.sourceOrder) Object.assign(filters, props.sourceOrder, { dateField:'paid', mode:'live' })
-  try {
-    options.value = await props.api('/api/admin/orders/options')
-    await query()
-  } catch (e) { error.value = e.message }
+  return query()
 })
-onUnmounted(()=>{++generation;++listVersion})
+onUnmounted(()=>request?.abort())
 </script>
 
 <template>
   <div class="order-management" :aria-busy="busy"><p v-if="sourceOrder"><a class="admin-secondary" :href="adminBase + '/marketing'">← 返回消耗与 ROI（保留筛选与页码）</a></p>
-    <p v-if="error" class="orders-error" role="alert">{{ error }} <button type="button" :disabled="busy" @click="query">重新查询</button></p>
+    <p v-if="error" class="orders-error" role="alert">{{ error }} <button type="button" :disabled="busy||listBusy" @click="retry">重新查询</button></p>
     <form class="orders-period-form" aria-label="支付订单数据" @submit.prevent="query">
       <AdminDateRange calendar-only v-model:from="filters.from" v-model:to="filters.to" label="日期范围" :disabled="busy||listBusy" :max-days="366" @change="query" />
       <div class="orders-quick" role="group" aria-label="快捷日期">
@@ -90,7 +131,7 @@ onUnmounted(()=>{++generation;++listVersion})
         <button class="admin-secondary" :disabled="busy||listBusy"><RefreshCw :size="15"/>{{ busy?'查询中…':'查询数据' }}</button>
       </div>
     </form>
-    <p class="orders-scope">{{ report?`${report.from} 至 ${report.to} · ${report.timezone===ADMIN_TIME_ZONE ? ADMIN_TIME_LABEL : report.timezone} · ${applied.currency}`:'正在加载统计…' }} · {{ applied.mode==='all'?'包含测试及正式订单':applied.mode==='mock'?'仅测试订单':'仅正式订单' }}<span v-if="report">更新于 {{ dates(report.generatedAt) }}</span></p>
+    <p class="orders-scope">{{ report?`${report.from} 至 ${report.to} · ${report.timezone===ADMIN_TIME_ZONE ? ADMIN_TIME_LABEL : report.timezone} · ${applied.currency}`:error?'统计暂不可用':'正在加载统计…' }} · {{ applied.mode==='all'?'包含测试及正式订单':applied.mode==='mock'?'仅测试订单':'仅正式订单' }}<span v-if="report">更新于 {{ dates(report.generatedAt) }}</span></p>
     <div class="orders-dashboard">
       
         <section class="admin-card orders-summary" :class="{loading:busy}">
@@ -143,13 +184,13 @@ onUnmounted(()=>{++generation;++listVersion})
     </form>
     <section class="admin-card orders-list" :aria-busy="listBusy||busy">
       <div class="section-head"><nav class="orders-tabs" aria-label="订单状态"><button v-for="[value,label] in [['','全部订单'],['PAID','已支付订单'],['UNPAID','未支付订单'],['PENDING','待支付'],['EXPIRED','已过期'],['CANCELLED','已取消']]" :key="value" :class="{active:status===value}" :disabled="busy||listBusy" @click="changeStatus(value)">{{ label }}</button></nav><div class="order-table-tools">
-        <button class="admin-secondary" :disabled="busy||listBusy||dirty||!orders.items.length" @click="exportPage"><Download :size="15"/>导出当前页</button></div></div>
+        <button class="admin-secondary" :disabled="blocked||!orders.items.length" @click="exportPage"><Download :size="15"/>导出当前页</button></div></div>
       <StudioTableFocus title="订单列表" :subtitle="applied.from+' 至 '+applied.to+' · UTC−7 · '+applied.currency" :page="orders.page" :error="error">
       <template #heading><p class="admin-hint"><strong v-if="applied.purchaseType==='ACTIVE'">当前列表仅含主动付款，请对照上方「当日充值总金额」。</strong>下单与注册日期、订单类型和支付状态用于筛选列表。游客按首次进入结账的时间注册。注册日按 UTC−7 比较，非注册当日下单只含注册日之后创建的订单。未支付包括待支付、已取消、已过期。列表按{{ applied.dateField==='created'?'创建':'支付' }}时间筛选。</p></template>
       <div class="table-wrap studio-order-scroll" tabindex="0" role="region" aria-label="订单列表"><table><thead><tr><th>订单 / 用户</th><th>套餐 / 类型</th><th class="studio-money">金额</th><th>状态</th><th>支付模式</th><th>投手 / 来源</th><th>创建 / 支付时间</th><th>操作</th></tr></thead><tbody>
-        <tr v-for="o in orders.items" :key="o.id"><td class="orders-identity"><strong>{{ o.email||o.display_name||'历史账户' }}<AdminCopy :value="o.email" label="邮箱"/></strong><small>{{ o.id }}<AdminCopy :value="o.id" label="订单编号"/></small><small>用户 {{ o.subject }}</small></td><td>{{ o.title }}<small>{{ purchaseLabel(o) }}</small></td><td class="orders-amount" :data-metric="o.status==='PAID' ? metricTone('income',o.price_minor) : undefined">{{ money(o.price_minor,o.currency) }}</td><td><span class="orders-status" :class="o.status.toLowerCase()">{{ states[o.status]||o.status }}</span></td><td><span :class="{'orders-mock':['mock','stripe_test'].includes(o.mode)}">{{ ['mock','stripe_test'].includes(o.mode)?'测试支付':o.mode }}</span></td><td>{{ o.operator_name||'未设置投手' }}<small>{{ platformNames[o.platform]||'自然 / 未归因' }}</small></td><td>{{ dates(o.created_at) }}<small>{{ o.paid_at?dates(o.paid_at):o.status==='PAID'?'支付时间未记录':'未支付' }}</small></td><td><button class="admin-secondary" aria-haspopup="dialog" @click="selected=o">详情</button></td></tr>
-        <tr v-if="!orders.items.length"><td colspan="8" class="orders-empty">{{ busy||listBusy?'正在查询订单…':'没有匹配的订单，请调整日期或筛选条件。' }}</td></tr>
-      </tbody></table></div><AdminPagination :page="orders.page" :size="orders.size" :total="orders.total" :busy="busy||listBusy||dirty" @update:page="loadOrders($event)" @update:size="loadOrders(1,$event)" />
+        <tr v-for="o in orders.items" :key="o.id"><td class="orders-identity"><strong>{{ o.email||o.display_name||'历史账户' }}<AdminCopy :value="o.email" label="邮箱"/></strong><small>{{ o.id }}<AdminCopy :value="o.id" label="订单编号"/></small><small>用户 {{ o.subject }}</small></td><td>{{ o.title }}<small>{{ purchaseLabel(o) }}</small></td><td class="orders-amount" :data-metric="o.status==='PAID' ? metricTone('income',o.price_minor) : undefined">{{ money(o.price_minor,o.currency) }}</td><td><span class="orders-status" :class="o.status.toLowerCase()">{{ states[o.status]||o.status }}</span></td><td><span :class="{'orders-mock':['mock','stripe_test'].includes(o.mode)}">{{ ['mock','stripe_test'].includes(o.mode)?'测试支付':o.mode }}</span></td><td>{{ o.operator_name||'未设置投手' }}<small>{{ platformNames[o.platform]||'自然 / 未归因' }}</small></td><td>{{ dates(o.created_at) }}<small>{{ o.paid_at?dates(o.paid_at):o.status==='PAID'?'支付时间未记录':'未支付' }}</small></td><td><button class="admin-secondary" :disabled="blocked" aria-haspopup="dialog" @click="selected=o">详情</button></td></tr>
+        <tr v-if="!orders.items.length"><td colspan="8" class="orders-empty">{{ busy||listBusy?'正在查询订单…':error?'订单暂不可用':'没有匹配的订单，请调整日期或筛选条件。' }}</td></tr>
+      </tbody></table></div><AdminPagination :page="orders.page" :size="orders.size" :total="orders.total" :busy="blocked" @update:page="loadOrders($event)" @update:size="loadOrders(1,$event)" />
       </StudioTableFocus>
       <AdminOrderDetail v-if="selected" :order="selected" :diagnostics-api="api" @close="selected=null" />
     </section>

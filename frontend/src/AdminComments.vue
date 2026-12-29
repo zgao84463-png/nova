@@ -7,23 +7,23 @@ import AdminDateRange from './AdminDateRange.vue'
 import { adminDate } from './admin-time.js'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AdminPagination from './AdminPagination.vue'
+import SystemReadNotice from './SystemReadNotice.vue'
+import { createSystemRead, emptyPage, queryUrl } from './system-query.js'
 import SearchableSelect from './SearchableSelect.vue'
 
 const props = defineProps({ api: Function, dramas: { type: Array, default: () => [] } })
 const defaults = () => ({ status: 'PENDING', type: '', dramaId: '', q: '', from: '', to: '' })
-const filters = reactive(defaults()), applied = ref(defaults())
-const result = ref({ items: [], total: 0, page: 1, size: 20 }), busy = ref(false), saving = ref(false), error = ref(''), message = ref(''), reviewing = ref(null), reason = ref('')
+const filters = reactive(defaults())
+const read = createSystemRead(props.api, args => queryUrl('/api/admin/comments', args), emptyPage())
+const result = computed(() => read.data), busy = computed(() => read.busy)
+const saving = ref(false), error = ref(''), message = ref(''), reviewing = ref(null), reason = ref('')
 const commentDetail = ref(null)
+const blocked = computed(() => busy.value || saving.value || !!read.error)
 const statuses = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '已拒绝', HIDDEN: '已隐藏' }
 const dramaOptions = computed(() => [{ value: '', label: '全部短剧' }, ...props.dramas.map(d => ({ value: d.id, label: d.title, keywords: `${d.en || ''} ${d.id}` }))])
-let version = 0
-async function load(page = 1, size = result.value.size, query = applied.value) {
-  const generation = ++version; busy.value = true; error.value = ''
-  try {
-    const data = await props.api('/api/admin/comments?' + new URLSearchParams({ ...query, page, size }))
-    if (generation === version) { result.value = data; applied.value = { ...query } }
-  } catch (e) { if (generation === version) error.value = e.message }
-  finally { if (generation === version) busy.value = false }
+function load(page = 1, size = result.value.size, query = read.applied || defaults()) {
+  error.value = ''
+  return read.run({ ...query, page, size })
 }
 function search() {
   if (filters.from && filters.to && filters.to < filters.from) { error.value = '结束日期不能早于开始日期'; return }
@@ -40,18 +40,23 @@ async function review() {
       outcome?.publiclyVisible === true ? '审核通过，访客可见' :
       item.parentId && outcome?.parentStatus !== 'APPROVED' ? '回复审核通过，主评未公开，访客暂时看不到这条回复' :
       '审核通过，请刷新确认公开状态'
-    reviewing.value = null; await load(result.value.page)
+    reviewing.value = null
+    // A completed review invalidates even the last successful page. Retry the GET only.
+    if (!read.applied) return
+    const refresh = { ...read.applied, page: result.value.page, size: result.value.size }
+    read.clear()
+    await read.run(refresh)
   } catch (e) { error.value = e.message }
   finally { saving.value = false }
 }
 const date = adminDate
 onMounted(() => load())
-onBeforeUnmount(() => { version++ })
+onBeforeUnmount(() => read.clear())
 </script>
 
 <template>
   <section class="admin-card admin-comments">
-    <div class="section-head"><div><h2 class="studio-panel-title"><MessageSquareText :size="18" aria-hidden="true" />评论审核</h2><p class="admin-hint">发布者可以立即看到自己的评论。审核通过后其他用户才能看到，审核操作会留下记录。</p></div><span class="studio-count">{{ result.total }} 条评论</span></div>
+    <div class="section-head"><div><h2 class="studio-panel-title"><MessageSquareText :size="18" aria-hidden="true" />评论审核</h2><p class="admin-hint">发布者可以立即看到自己的评论。审核通过后其他用户才能看到，审核操作会留下记录。</p></div><span v-if="read.applied" class="studio-count">{{ result.total }} 条评论</span></div>
     <form class="admin-filter-grid" @submit.prevent="search">
       <label>审核状态<select v-model="filters.status"><option value="">全部状态</option><option v-for="(name, status) in statuses" :key="status" :value="status">{{ name }}</option></select></label>
       <label>评论类型<select v-model="filters.type"><option value="">全部类型</option><option value="ROOT">主评论</option><option value="REPLY">回复</option></select></label>
@@ -60,7 +65,7 @@ onBeforeUnmount(() => { version++ })
       <AdminDateRange v-model:from="filters.from" v-model:to="filters.to" label="提交日期" :disabled="busy" optional @change="search" />
       <div class="review-controls"><button class="admin-primary" :disabled="busy || saving"><Search :size="15" aria-hidden="true" />查询</button><button type="button" class="admin-secondary" :disabled="busy || saving" @click="reset">重置</button></div>
     </form>
-    <p v-if="error && !reviewing" class="admin-error" role="alert">{{ error }}</p><p v-if="message" class="admin-hint" role="status">{{ message }}</p>
+    <p v-if="error && !reviewing" class="admin-error" role="alert">{{ error }}</p>
     <StudioDialog v-if="commentDetail" title="评论详情" :subtitle="commentDetail.dramaTitle" @close="commentDetail=null">
       <blockquote v-if="commentDetail.parentId" class="admin-comment-reference">{{ commentDetail.replyToContent || '原评论已删除' }}</blockquote>
       <blockquote class="review-text">{{ commentDetail.content }}</blockquote>
@@ -88,11 +93,13 @@ onBeforeUnmount(() => { version++ })
       </form>
     </StudioDialog>
     <StudioTableFocus adaptive title="评论列表" :page="result.page" :total="result.total" :error="error">
+      <p v-if="message" class="admin-hint" role="status">{{ message }}</p>
+      <SystemReadNotice class="admin-error" :query="read" label="评论列表" />
       <div class="table-wrap" :aria-busy="busy"><table><thead><tr><th>用户</th><th>短剧 / 集数</th><th>评论内容</th><th>状态</th><th>提交时间</th><th>最近审核</th><th>操作</th></tr></thead><tbody>
-      <tr v-for="item in result.items" :key="item.id"><td>{{ item.author }}<small>{{ item.email }}</small><small>{{ item.subject }}</small></td><td>{{ item.dramaTitle }}<small>{{ item.episode ? 'EP.' + item.episode : '整剧评论' }}</small></td><td class="admin-comment-content"><blockquote v-if="item.parentId" class="admin-comment-reference"><strong>回复 {{ item.replyToAuthor || '已删除的评论' }}</strong><p>{{ item.replyToContent || '原评论已删除' }}</p></blockquote><p class="admin-comment-text">{{ item.content }}</p><small>点赞 {{ item.likeCount || 0 }} · {{ item.parentId ? '回复' : '主评论' }}</small><button type="button" class="comment-detail-action" aria-haspopup="dialog" @click="commentDetail=item">评论详情</button></td><td><span class="comment-state" :class="item.status">{{ statuses[item.status] }}</span><small v-if="item.parentId && item.parentStatus!=='APPROVED'">主评未公开，回复暂不可见</small></td><td>{{ date(item.createdAt) }}</td><td>{{ item.reviewedBy || '—' }}<small>{{ date(item.reviewedAt) }}</small><small>{{ item.reviewReason }}</small></td><td><div class="comment-admin-actions"><button v-if="item.status !== 'APPROVED'" class="admin-secondary" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'APPROVED')">通过</button><button v-if="item.status === 'PENDING'" class="danger-link" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'REJECTED')">拒绝</button><button v-if="item.status === 'APPROVED'" class="danger-link" :disabled="busy || saving" aria-haspopup="dialog" @click="openReview(item, 'HIDDEN')">隐藏</button></div></td></tr>
-      <tr v-if="!result.items.length"><td colspan="7" class="admin-hint">{{ busy ? '正在查询…' : '没有匹配的评论' }}</td></tr>
+      <tr v-for="item in result.items" :key="item.id"><td>{{ item.author }}<small>{{ item.email }}</small><small>{{ item.subject }}</small></td><td>{{ item.dramaTitle }}<small>{{ item.episode ? 'EP.' + item.episode : '整剧评论' }}</small></td><td class="admin-comment-content"><blockquote v-if="item.parentId" class="admin-comment-reference"><strong>回复 {{ item.replyToAuthor || '已删除的评论' }}</strong><p>{{ item.replyToContent || '原评论已删除' }}</p></blockquote><p class="admin-comment-text">{{ item.content }}</p><small>点赞 {{ item.likeCount || 0 }} · {{ item.parentId ? '回复' : '主评论' }}</small><button type="button" class="comment-detail-action" aria-haspopup="dialog" @click="commentDetail=item">评论详情</button></td><td><span class="comment-state" :class="item.status">{{ statuses[item.status] }}</span><small v-if="item.parentId && item.parentStatus!=='APPROVED'">主评未公开，回复暂不可见</small></td><td>{{ date(item.createdAt) }}</td><td>{{ item.reviewedBy || '—' }}<small>{{ date(item.reviewedAt) }}</small><small>{{ item.reviewReason }}</small></td><td><div class="comment-admin-actions"><button v-if="item.status !== 'APPROVED'" class="admin-secondary" :disabled="blocked" aria-haspopup="dialog" @click="openReview(item, 'APPROVED')">通过</button><button v-if="item.status === 'PENDING'" class="danger-link" :disabled="blocked" aria-haspopup="dialog" @click="openReview(item, 'REJECTED')">拒绝</button><button v-if="item.status === 'APPROVED'" class="danger-link" :disabled="blocked" aria-haspopup="dialog" @click="openReview(item, 'HIDDEN')">隐藏</button></div></td></tr>
+      <tr v-if="!result.items.length"><td colspan="7" class="admin-hint">{{ busy ? '正在查询…' : read.error ? '评论列表暂不可用' : '没有匹配的评论' }}</td></tr>
     </tbody></table></div>
-    <AdminPagination :page="result.page" :size="result.size" :total="result.total" :busy="busy || saving" @update:page="load($event)" @update:size="load(1, $event)" />
+    <AdminPagination v-if="read.applied" :page="result.page" :size="result.size" :total="result.total" :busy="blocked" @update:page="load($event)" @update:size="load(1, $event)" />
       </StudioTableFocus>
   </section>
 </template>

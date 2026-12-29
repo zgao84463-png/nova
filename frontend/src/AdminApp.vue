@@ -14,6 +14,8 @@ import { provideTrafficDraft } from './traffic-draft.js'
 import { adminReadTimeout, fetchAdminJson } from './admin-read.js'
 import AdminDateRange from './AdminDateRange.vue'
 import { adminDate } from './admin-time.js'
+import { changedFilters, createSystemRead } from './system-query.js'
+import SystemReadNotice from './SystemReadNotice.vue'
 import AdminPagination from './AdminPagination.vue'
 import { usePagination } from './use-pagination.js'
 import SearchableSelect from './SearchableSelect.vue'
@@ -65,6 +67,10 @@ const workspaceKey='nova-admin-site'
 const selectedSite=ref(sessionStorage.getItem(workspaceKey)||location.hostname.replace(/^www\./,''))
 const siteOptions=ref([]),siteWorkspacesEnabled=ref(false)
 const workspace=computed(()=>siteOptions.value.find(s=>s.key===selectedSite.value)||{key:selectedSite.value,name:'NOVA'})
+const homepage = computed(() => {
+  const site = siteWorkspacesEnabled.value && siteOptions.value.find(s => s.key === selectedSite.value)
+  return site && site.key !== location.hostname.replace(/^www\./, '') ? 'https://' + site.key + '/' : '/'
+})
 provide('adminSite',selectedSite)
 function switchSite(value){
   if(busy.value||value===selectedSite.value||!siteOptions.value.some(s=>s.key===value))return
@@ -92,7 +98,6 @@ provide('trafficReview', trafficReview)
 const overview = ref({ dramaCount: 0, episodeCount: 0, activeJobs: 0 })
 const dramas = ref([])
 const jobs = ref([])
-const users = ref([])
 const activityUser = ref(null)
 const tags = ref({ genres: [], tags: [] })
 const taxonomyItems = ref([])
@@ -136,7 +141,7 @@ function editDrama(create=false) {
   if (create) dramaForm.value=blankDrama()
   else {
     const { episodes, episodeNumbers, ...fields }=currentDrama.value
-    dramaForm.value={...blankDrama(),...fields,tags:parseTags(fields.tags).join(', ')}
+    dramaForm.value={...blankDrama(),...fields,originalViews:fields.views,tags:parseTags(fields.tags).join(', ')}
   }
   originalDrama = JSON.stringify(dramaPayload())
   openEditor('drama',{id:create ? null : editingDramaId.value})
@@ -153,18 +158,35 @@ const userQuery = ref('')
 const userStatusFilter = ref('')
 const assignmentUser=ref(null),userAttribution=ref('')
 const userKind=ref(''),userPaid=ref(''),userFrom=ref(''),userTo=ref('')
-const appliedUsers=ref({})
 const userFilters=()=>({q:userQuery.value.trim(),status:userStatusFilter.value,accountKind:userKind.value,paid:userPaid.value,attribution:userAttribution.value,from:userFrom.value,to:userTo.value})
-function queryUsers(){appliedUsers.value=userFilters();return searchUsers(1)}
-function resetUsers(){userQuery.value='';userStatusFilter.value='';userKind.value='';userPaid.value='';userAttribution.value='';userFrom.value='';userTo.value='';queryUsers()}
+function queryUsers(){return searchUsers(1, userSize.value, userFilters())}
+function clearUserFilters(){userQuery.value='';userStatusFilter.value='';userKind.value='';userPaid.value='';userAttribution.value='';userFrom.value='';userTo.value=''}
+function resetUsers(){clearUserFilters();return queryUsers()}
 const dramaGenre=ref(''),dramaTag=ref(''),dramaStatus=ref(''),dramaEpisodes=ref(''),dramaSort=ref('default')
 const dramaStatuses=computed(()=>[...new Set(dramas.value.map(d=>d.status).filter(Boolean))])
 function resetDramas(){dramaQuery.value='';dramaGenre.value='';dramaTag.value='';dramaStatus.value='';dramaEpisodes.value='';dramaSort.value='default'}
-const userSize=ref(20)
-const userPage = ref(1)
-const userTotal = ref(0)
-const usersLoading = ref(false)
 const busy = ref(false)
+const userRead = createSystemRead(async (url, options) => {
+  const result = await api(url, options)
+  // A deletion may remove the last page. Resolve the fallback before displaying it.
+  if (!options.signal.aborted && !result.items.length && result.total > 0 && result.page > 1) {
+    const params = new URLSearchParams(url.split('?')[1])
+    params.set('page', Math.ceil(result.total / result.pageSize))
+    return api('/api/admin/search/users?' + params, options)
+  }
+  return result
+}, args => '/api/admin/search/users?' + new URLSearchParams(args), { items: [], page: 1, pageSize: 20, total: 0 })
+const users = computed(() => userRead.data.items)
+const userSize = computed(() => userRead.data.pageSize)
+const userPage = computed(() => userRead.data.page)
+const userTotal = computed(() => userRead.data.total)
+const appliedUsers = computed(() => userRead.applied || {})
+const userFiltersChanged = computed(() => changedFilters(userFilters(), userRead.applied))
+const userActionsBlocked = computed(() => busy.value || userRead.busy || userFiltersChanged.value || !!userRead.error)
+watch(activePanel, panel => {
+  if (panel !== 'users') userRead.clear()
+}, { flush: 'sync' })
+const usersLoading = computed(() => userRead.busy)
 const imageBusy = ref(false)
 const message = ref('')
 const error = ref('')
@@ -277,13 +299,12 @@ function selectPanel(id) {
   else if(paths[id]) history.replaceState({},'',paths[id])
   else if(id==='library') history.replaceState({},'',isOperator.value?(adminBase + '?panel=library'):adminBase)
   else if(['/admin/disputes',(adminBase + '/orders'),(adminBase + '/comments')].includes(location.pathname)) history.replaceState({},'',adminBase)
-  if (id === 'users') searchUsers()
+  if (id === 'users') queryUsers()
 }
 function posterFailed(event) { event.target.style.display = 'none' }
 let csrfToken = null
 let pollTimer
 let polling = false
-let userSearchVersion = 0
 
 async function api(path, options = {}) {
   const method = options.method || 'GET'
@@ -366,32 +387,42 @@ async function ensureDramaOptions() {
 }
 watch([user, needsDramaOptions], () => { void ensureDramaOptions() })
 
+let catalogVersion = 0
 async function loadCatalog(hydrate = false, initial = false) {
   const owner = user.value
-  const [catalog, options, dictionary, stats, translations, initialJobs] = await Promise.all([
-    api('/api/admin/dramas?compact=true'), api('/api/admin/tags'), api('/api/admin/taxonomy'), api('/api/admin/overview'),
-    initial ? loadTitles() : api('/api/admin/catalog-titles'), initial ? api('/api/admin/jobs') : null
-  ])
-  if (!owner || owner !== user.value) return
-  if (initial) jobs.value = initialJobs
-  if (dramaTag.value && !dictionary.some(t=>t.kind==='TAG' && t.id===dramaTag.value)) dramaTag.value=''
-  if (dramaGenre.value && !dictionary.some(t=>t.kind==='GENRE' && t.id===dramaGenre.value)) dramaGenre.value=''
-  optionsError.value = ''
-  // Refresh an open episode list before replacing its compact parent row. An
-  // intermediate empty list would reset the paginator and remove the opener.
-  if(!initial && activePanel.value==='library' && currentDrama.value?.episodes){
-    const row=catalog.find(d=>d.id===editingDramaId.value)
-    if(row && !Array.isArray(row.episodes)){
-      row.episodes=await api('/api/admin/dramas/'+row.id+'/episodes')
-      row.episodeNumbers=row.episodes.map(ep=>ep.number)
-      if(owner!==user.value)return
+  const version = ++catalogVersion
+  const current = () => owner && owner === user.value && version === catalogVersion
+  // A poll can finish after a publication change or a newer editor refresh.
+  // Do not commit part of a response while the selected episodes are still pending.
+  try {
+    const [catalog, options, dictionary, stats, translations, initialJobs] = await Promise.all([
+      api('/api/admin/dramas?compact=true'), api('/api/admin/tags'), api('/api/admin/taxonomy'), api('/api/admin/overview'),
+      initial ? loadTitles() : api('/api/admin/catalog-titles'), initial ? api('/api/admin/jobs') : null
+    ])
+    if (!current()) return
+    if (!initial && activePanel.value === 'library' && currentDrama.value?.episodes) {
+      const row = catalog.find(d => d.id === editingDramaId.value)
+      if (row && !Array.isArray(row.episodes)) {
+        row.episodes = await api('/api/admin/dramas/' + row.id + '/episodes')
+        if (!current()) return
+        row.episodeNumbers = row.episodes.map(ep => ep.number)
+      }
     }
+    if (initial) jobs.value = initialJobs
+    if (dramaTag.value && !dictionary.some(t=>t.kind==='TAG' && t.id===dramaTag.value)) dramaTag.value=''
+    if (dramaGenre.value && !dictionary.some(t=>t.kind==='GENRE' && t.id===dramaGenre.value)) dramaGenre.value=''
+    optionsError.value = ''
+    setCatalogTitles(translations)
+    dramas.value = catalog.map(d => ({ ...d, chineseTitle: translations[d.id] || '' }))
+    tags.value = options
+    taxonomyItems.value = dictionary
+    overview.value = stats
+    if (!catalog.some(d => d.id === selectedDrama.value)) selectedDrama.value = catalog[0]?.id ?? null
+    if (editingDramaId.value && !catalog.some(d => d.id === editingDramaId.value)) startNewDrama()
+    if (hydrate) chooseDrama(catalog.find(d => d.id === editingDramaId.value) || catalog[0])
+  } catch (e) {
+    if (current()) throw e
   }
-  setCatalogTitles(translations)
-  dramas.value = catalog.map(d => ({ ...d, chineseTitle: translations[d.id] || '' })); tags.value = options; taxonomyItems.value = dictionary; overview.value = stats
-  if (!catalog.some(d => d.id === selectedDrama.value)) selectedDrama.value = catalog[0]?.id ?? null
-  if (editingDramaId.value && !catalog.some(d => d.id === editingDramaId.value)) startNewDrama()
-  if (hydrate) chooseDrama(catalog.find(d => d.id === editingDramaId.value) || catalog[0])
 }
 // Allow direct entry into reports without fetching the entire drama list, jobs
 // and taxonomy. Keep a single initial request for catalog consumers in this session.
@@ -420,13 +451,17 @@ watch([user,needsCatalog], ([current]) => {
   permissions.value = []
   optionsRequest = null
   optionsError.value = ''
+  catalogVersion++
+  publicationUnknown.value = null
+  titleRequest = null
   catalogReady.value = false
   catalogLoading.value = false
   catalogError.value = ''
   qualityCount.value = 0
   jobs.value = []
   dramas.value = []
-  users.value = []
+  userRead.clear()
+  clearUserFilters()
   activityUser.value = null
   assignmentUser.value = null
   editor.value = null
@@ -526,9 +561,9 @@ async function load() {
     if(isOperator.value){const [p,t]=await Promise.all([api('/api/admin/operator/permissions'),api('/api/admin/catalog-titles')]);permissions.value=p.granted;setCatalogTitles(t)}
     // Defer panel mounting until the selected site and operator permissions are known.
     user.value = { operatorId: access.operator?.id, name: isOperator.value?access.operator.name:'管理员账户' }
-    if(isOperator.value){dramas.value=[];jobs.value=[];users.value=[];selectPanel(new URLSearchParams(location.search).get('panel')==='library'?'library':['traffic','watch','marketing','manager-analysis'].includes(activePanel.value)?activePanel.value:'my-traffic');if(!panels.value.some(p=>p.id===activePanel.value))activePanel.value=panels.value[0]?.id||'';return}
+    if(isOperator.value){dramas.value=[];jobs.value=[];userRead.clear();selectPanel(new URLSearchParams(location.search).get('panel')==='library'?'library':['traffic','watch','marketing','manager-analysis'].includes(activePanel.value)?activePanel.value:'my-traffic');if(!panels.value.some(p=>p.id===activePanel.value))activePanel.value=panels.value[0]?.id||'';return}
     if(!panels.value.some(p=>p.id===activePanel.value)) selectPanel('library')
-    else if(activePanel.value==='users') searchUsers()
+    else if(activePanel.value==='users') queryUsers()
     void refreshQualityCount()
   } catch (e) {
     if (activePanel.value === 'orders' && new URLSearchParams(location.search).get('source') === 'marketing') {
@@ -646,16 +681,10 @@ async function removeTaxonomy(item) {
   if (busy.value || !(await askAdmin('确定删除「' + item.name + '」？短剧中的对应类型或标签会同步移除。', '删除分类', true))) return
   await action(async () => { await api('/api/admin/taxonomy/' + item.id, { method: 'DELETE' }); await loadCatalog(true) }, '已删除并移除关联')
 }
-async function searchUsers(page = 1,size=userSize.value) {
-  const version = ++userSearchVersion
-  usersLoading.value = true; error.value = ''
-  try {
-    const params = new URLSearchParams({ ...appliedUsers.value,size, page: String(typeof page === 'number' ? page : 1) })
-    const result = await api('/api/admin/search/users?' + params)
-    if (version !== userSearchVersion) return
-    users.value = result.items; userTotal.value = result.total; userPage.value = result.page;userSize.value=result.pageSize
-    if (!result.items.length && result.total > 0 && result.page > 1) await searchUsers(Math.ceil(result.total / userSize.value))
-  } catch (e) { if (version === userSearchVersion) error.value = e.message } finally { if (version === userSearchVersion) usersLoading.value = false }
+function searchUsers(page = 1, size = userSize.value, filters = appliedUsers.value) {
+  if (!user.value || activePanel.value !== 'users' || isOperator.value) return
+  error.value = ''
+  return userRead.run({ ...filters, size, page })
 }
 async function saveUser(item) {
   const expectedDisplayName = editor.value.originalName
@@ -683,19 +712,20 @@ function formatDate(value) {
   if (!value) return '—'
   return adminDate(value)
 }
-async function refreshJobs() {
-  if (!allowed.value || isOperator.value || loginBusy.value || polling) return
+async function refreshJobs(refreshCatalog = true) {
+  if (!allowed.value || isOperator.value || loginBusy.value || busy.value || polling) return
   polling = true
   const owner = user.value
+  const version = catalogVersion
   try {
     const [newJobs, stats] = await Promise.all([api('/api/admin/jobs'), api('/api/admin/overview')])
-    if (!allowed.value || loginBusy.value || user.value !== owner) return
+    if (!allowed.value || loginBusy.value || busy.value || user.value !== owner || version !== catalogVersion) return
     const finished = newJobs.some(j => j.status === 'COMPLETED' && jobs.value.find(old => old.id === j.id)?.status !== 'COMPLETED')
     jobs.value = newJobs; overview.value = stats
-    if (finished) await loadCatalog()
-  } catch (e) { error.value = e.message } finally { polling = false }
+    if (finished && refreshCatalog) await loadCatalog()
+  } catch (e) { if (user.value === owner) error.value = e.message } finally { polling = false }
 }
-async function refreshStorage() { await Promise.all([refreshJobs(), loadCatalog()]) }
+async function refreshStorage() { await Promise.all([loadCatalog(), refreshJobs(false)]) }
 async function logout() {
   await action(async () => { await api('/api/admin/logout', { method: 'POST' }); user.value = null; allowed.value = false; csrfToken = null }, '已退出登录')
 }
@@ -773,6 +803,7 @@ onMounted(() => {
   }
 })
 onUnmounted(() => {
+  userRead.clear()
   document.removeEventListener('visibilitychange', refreshOnReturn)
   document.removeEventListener('visibilitychange', verifyOnReturn)
   window.removeEventListener('focus', verifyOnReturn)
@@ -818,7 +849,7 @@ onUnmounted(() => {
       <component :is="nightMode ? Sun : Moon" :size="17" :stroke-width="1.85" aria-hidden="true" />
       <span>{{ nightMode ? '日间模式' : '夜间模式' }}</span>
     </button>
-    <a :href="'https://'+workspace.key+'/'" aria-label="返回前台" title="返回前台"><span>返回前台</span><ArrowUpRight :size="15" /></a><button v-if="user" class="mobile-logout" aria-label="退出登录" @click="logout"><LogOut :size="18" /></button></div>
+    <a :href="homepage" aria-label="返回前台" title="返回前台"><span>返回前台</span><ArrowUpRight :size="15" /></a><button v-if="user" class="mobile-logout" aria-label="退出登录" @click="logout"><LogOut :size="18" /></button></div>
 </header>
 <AdminPanelStatus v-if="booting" message="正在打开工作台…" />
 <AdminPanelStatus v-else-if="bootFailure && !user" :error="bootFailure" retryable @retry="load" />
@@ -903,12 +934,14 @@ onUnmounted(() => {
       <AdminWatchAnalytics v-else-if="activePanel === 'watch'" :api="api" :dramas="dramas" />
       <AdminComments v-else-if="activePanel === 'comments'" :api="api" :dramas="dramas" />
       <AdminTraffic v-else-if="activePanel === 'traffic'" :api="api" :dramas="dramas" :quality-link="qualityLink" />
-      <AdminHome v-else-if="activePanel === 'home'" :api="api" :dramas="dramas" :tags="tags" />
+      <AdminHome v-else-if="activePanel === 'home'" :homepage="homepage" :api="api" :dramas="dramas" :tags="tags" />
       <AdminLogs v-else-if="activePanel==='logs'" :api="api" />
       <AdminPlaybackQuality v-else-if="activePanel==='quality' && !isOperator && !isDemoAdmin()" :key="selectedSite" :api="api" :site="workspace.name" @alerts="qualityCount=$event" @locate-link="locateQualityLink" />
       <AdminBotTraffic v-else-if="activePanel==='bot-traffic'" :api="api" />
       <section v-else class="admin-card users-panel"><div class="section-head"><div><h2 class="studio-panel-title"><Users :size="18" aria-hidden="true" />用户管理 <span class="studio-count">{{ Number(userTotal || 0).toLocaleString('zh-CN') }} 人</span></h2><p class="admin-hint">注册归属以建号时的有效广告点击为准。游客首次结账单独记录。</p></div></div><form class="admin-filter-grid" @submit.prevent="queryUsers"><label>昵称 / 邮箱 / 用户编号 / 完整订单号<input v-model="userQuery" maxlength="255" placeholder="可粘贴完整订单号" /></label><label>账户状态<select v-model="userStatusFilter"><option value="">全部状态</option><option value="ACTIVE">正常</option><option value="DISABLED">已禁用</option></select></label><label>账户类型<select v-model="userKind"><option value="">全部类型</option><option value="GUEST">游客</option><option value="EMAIL">邮箱</option><option value="GOOGLE">Google</option></select></label><label>付费状态<select v-model="userPaid"><option value="">全部用户</option><option value="live">仅正式到账</option><option value="yes">有成功订单（含沙盒和模拟）</option><option value="no">无成功订单（含测试）</option></select></label><label>投手归属<select v-model="userAttribution" @change="userPaid='';queryUsers()"><option value="">全部来源</option><option value="missing">未归因付费用户</option><option value="manual">人工归属</option></select></label><AdminDateRange v-model:from="userFrom" v-model:to="userTo" label="注册日期" :disabled="usersLoading" optional @change="queryUsers" /><button class="admin-primary" :disabled="usersLoading"><Search :size="15" aria-hidden="true" />查询</button><button type="button" class="admin-secondary" :disabled="usersLoading" @click="resetUsers">重置</button></form><StudioTableFocus adaptive title="用户列表" :page="userPage" :total="userTotal" :error="error">
-      <div class="table-wrap"><table><thead><tr><th>用户</th><th>邮箱</th><th>账户类型</th><th>投手归因</th><th>状态</th><th>注册 / 首次结账时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in users" :key="item.subject"><td><div class="member-cell"><span class="member-avatar">{{ (item.display_name || 'U').slice(0,1).toUpperCase() }}</span><div><strong>{{ item.display_name || '未设置昵称' }}</strong><small>{{ item.subject }}</small><small v-if="item.paid_environments">成功订单 · {{ item.paid_environments }}</small></div></div></td><td>{{ item.email || '—' }}<AdminCopy :value="item.email" label="邮箱"/></td><td>{{ ({ GUEST: '游客', EMAIL: '邮箱注册', GOOGLE: 'Google' })[item.account_kind] || item.account_kind }}</td><td><div v-if="item.account_kind!=='GUEST'">{{ item.attribution==='manual' ? '人工归属' : '正式注册' }} · {{ item.registration_operator_name || (item.registration_traffic_id ? '未分配' : '未归因') }}<small v-if="Number(item.registration_inferred)">根据注册前访问推断</small></div><small v-if="item.registration_traffic_id && item.attribution!=='manual'">注册链接 · {{ item.registration_traffic_id }}</small><div>最近有效点击 · {{ item.active_operator_name || '—' }}</div><small v-if="item.attribution!=='manual'">首次来源 · {{ item.owner_name || '—' }}</small><button v-if="item.attribution==='manual'" @click="assignmentUser=item">人工归属 · 记录</button><button v-else-if="!item.attribution && appliedUsers.attribution==='missing' && item.account_kind!=='GUEST'" @click="assignmentUser=item" :disabled="busy">人工归属</button><small v-else-if="!item.attribution && appliedUsers.attribution==='missing'">待注册</small></td><td><span :class="['user-status', item.status.toLowerCase()]">{{ item.status==='ACTIVE' ? '正常' : '已禁用' }}</span></td><td><div v-if="item.account_kind!=='GUEST'">注册 · {{ formatDate(item.formal_at) }}</div><small v-if="item.account_kind==='GUEST' || (item.registered_at && new Date(item.registered_at).getTime() < new Date(item.formal_at).getTime())">首次结账 · {{ formatDate(item.registered_at) }}</small></td><td class="user-row-actions"><button :disabled="busy" aria-haspopup="dialog" @click="activityUser = item">行为</button><button :disabled="busy" aria-haspopup="dialog" @click="openEditor('user',item)">改昵称</button><button :disabled="busy" aria-haspopup="dialog" @click="toggleUser(item)">{{ item.status==='ACTIVE'?'禁用':'重新启用' }}</button><button class="danger-link" :disabled="busy" @click="removeUser(item)"><AdminIcon name="trash" :size="15" />删除</button></td></tr><tr v-if="!users.length"><td colspan="7" class="admin-hint">{{ usersLoading ? '正在加载…' : '没有匹配的用户' }}</td></tr></tbody></table></div><AdminPagination :page="userPage" :size="userSize" :total="userTotal" :busy="usersLoading" @update:page="searchUsers($event)" @update:size="searchUsers(1,$event)" />
+      <SystemReadNotice :query="userRead" label="用户列表" />
+      <p v-if="userFiltersChanged && !usersLoading && !userRead.error" class="admin-hint" role="status">筛选已修改，请查询后再翻页或操作用户。</p>
+      <div class="table-wrap"><table><thead><tr><th>用户</th><th>邮箱</th><th>账户类型</th><th>投手归因</th><th>状态</th><th>注册 / 首次结账时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in users" :key="item.subject"><td><div class="member-cell"><span class="member-avatar">{{ (item.display_name || 'U').slice(0,1).toUpperCase() }}</span><div><strong>{{ item.display_name || '未设置昵称' }}</strong><small>{{ item.subject }}</small><small v-if="item.paid_environments">成功订单 · {{ item.paid_environments }}</small></div></div></td><td>{{ item.email || '—' }}<AdminCopy :value="item.email" label="邮箱"/></td><td>{{ ({ GUEST: '游客', EMAIL: '邮箱注册', GOOGLE: 'Google' })[item.account_kind] || item.account_kind }}</td><td><div v-if="item.account_kind!=='GUEST'">{{ item.attribution==='manual' ? '人工归属' : '正式注册' }} · {{ item.registration_operator_name || (item.registration_traffic_id ? '未分配' : '未归因') }}<small v-if="Number(item.registration_inferred)">根据注册前访问推断</small></div><small v-if="item.registration_traffic_id && item.attribution!=='manual'">注册链接 · {{ item.registration_traffic_id }}</small><div>最近有效点击 · {{ item.active_operator_name || '—' }}</div><small v-if="item.attribution!=='manual'">首次来源 · {{ item.owner_name || '—' }}</small><button v-if="item.attribution==='manual'" :disabled="userActionsBlocked" @click="assignmentUser=item">人工归属 · 记录</button><button v-else-if="!item.attribution && appliedUsers.attribution==='missing' && item.account_kind!=='GUEST'" @click="assignmentUser=item" :disabled="userActionsBlocked">人工归属</button><small v-else-if="!item.attribution && appliedUsers.attribution==='missing'">待注册</small></td><td><span :class="['user-status', item.status.toLowerCase()]">{{ item.status==='ACTIVE' ? '正常' : '已禁用' }}</span></td><td><div v-if="item.account_kind!=='GUEST'">注册 · {{ formatDate(item.formal_at) }}</div><small v-if="item.account_kind==='GUEST' || (item.registered_at && new Date(item.registered_at).getTime() < new Date(item.formal_at).getTime())">首次结账 · {{ formatDate(item.registered_at) }}</small></td><td class="user-row-actions"><button :disabled="userActionsBlocked" aria-haspopup="dialog" @click="activityUser = item">行为</button><button :disabled="userActionsBlocked" aria-haspopup="dialog" @click="openEditor('user',item)">改昵称</button><button :disabled="userActionsBlocked" aria-haspopup="dialog" @click="toggleUser(item)">{{ item.status==='ACTIVE'?'禁用':'重新启用' }}</button><button class="danger-link" :disabled="userActionsBlocked" @click="removeUser(item)"><AdminIcon name="trash" :size="15" />删除</button></td></tr><tr v-if="!users.length"><td colspan="7" class="admin-hint">{{ usersLoading ? '正在加载…' : userRead.error ? '用户列表暂不可用' : '没有匹配的用户' }}</td></tr></tbody></table></div><AdminPagination :page="userPage" :size="userSize" :total="userTotal" :busy="userActionsBlocked" @update:page="searchUsers($event)" @update:size="searchUsers(1,$event)" />
       </StudioTableFocus></section>
     </template>
       <StudioDialog v-if="activePanel==='users' && editor?.kind==='user'" title="修改观众昵称" size="small"

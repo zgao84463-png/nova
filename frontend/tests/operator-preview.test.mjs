@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
-import { createSSRApp, effectScope } from 'vue'
+import { createRenderer, createSSRApp, effectScope, ssrContextKey } from 'vue'
 import { useReportPage } from '../src/report-page.js'
+import { createSystemRead } from '../src/system-query.js'
 import { renderToString } from '@vue/server-renderer'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 
-const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
+const server = await createServer({ server: { middlewareMode: true, ws: false }, appType: 'custom' })
 globalThis.window = { addEventListener() {}, removeEventListener() {} }
 try {
   const { default: Analytics } = await server.ssrLoadModule('/src/AdminTrafficAnalytics.vue')
@@ -18,6 +19,140 @@ try {
     assert.doesNotMatch(html, /全站扣款分析|本期发起的续订成功率|续订成交对账|续订成交/)
     for (const label of ['分维度表现', '行为与订单明细', '导出当前页']) assert.ok(html.includes(label), label)
   })
+  // Run the SFC setup and its actual query handlers before rendering the resulting controls.
+  function prepared(Component, props, run) {
+    return renderToString(createSSRApp({ ...Component, async setup(input, context) {
+      const state = Component.setup(input, context)
+      await run(state)
+      return state
+    } }, props))
+  }
+
+  const { default: Watch } = await server.ssrLoadModule('/src/AdminWatchAnalytics.vue')
+  test('watch drilldown keeps the applied episode on drama groups and ignores pending edits', async () => {
+    for (const [episode, rowEpisode, expected] of [[3, undefined, 3], ['', 8, 8], ['', undefined, '']]) {
+      const row = { dramaId: 17, dramaTitle: 'Sample', episode: rowEpisode }
+      const api = async path => path.includes('/report?') ? { summary: {} } : { items: [row], page: 1, size: 20, total: 1 }
+      let drill
+      await prepared(Watch, { api }, async state => {
+        state.filters.episode = episode
+        state.dimension.value = rowEpisode ? 'episode' : 'drama'
+        await state.query()
+        state.filters.episode = 99
+        state.drill(state.groups.value.items[0])
+        drill = state.drilldown.value
+        state.drilldown.value = null // Render the nested report separately with the captured scope.
+      })
+      assert.equal(drill.scope.episode, expected)
+      assert.equal(drill.title, expected ? 'Sample · 第 ' + expected + ' 集' : 'Sample')
+      const sent = []
+      await prepared(Watch, { drillScope: drill.scope, api(path) {
+        sent.push(new URL(path, 'https://site.invalid').searchParams)
+        return api(path)
+      } }, state => state.query())
+      assert.equal(sent.length, 3)
+      for (const params of sent) {
+        assert.equal(params.get('dramaId'), '17')
+        assert.equal(params.get('episode'), String(expected))
+      }
+    }
+  })
+
+  test('pixel delivery filters offer only statuses accepted by the delivery endpoint', async () => {
+    const api = async () => ({ items: [], page: 1, size: 20, total: 0 })
+    const html = await prepared(Analytics, { api }, state => state.typeChanged({ target: { value: 'deliveries' } }))
+    const options = html.split('全部结果')[1].split('</select>')[0]
+    assert.deepEqual([...options.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]),
+      ['PENDING', 'SENDING', 'READY', 'RETRY', 'FAILED', 'SKIPPED', 'SENT'])
+  })
+
+  test('event rows distinguish login popups from visits without offering unsupported filters', async () => {
+    const api = async () => ({ items: [{ id: 'e', event_name: 'LoginPopupView' }], page: 1, size: 20, total: 1 })
+    const html = await prepared(Analytics, { api }, state => state.loadDetails())
+    assert.match(html, /<td[^>]*>登录\/注册弹窗/)
+    assert.doesNotMatch(html, /<option value="LoginPopupView"/)
+  })
+
+  const { default: Attribution } = await server.ssrLoadModule('/src/AdminAttribution.vue')
+  test('manual attribution records format UTC timestamps on the previous business day when appropriate', async () => {
+    const user = { attribution: 'manual', assigned_by: 'operator', assigned_at: '2026-12-28T05:42:00Z' }
+    const html = await renderToString(createSSRApp(Attribution, { user, dramas: [] }))
+    assert.match(html, /2026-12-27 22:42:00 UTC−7/)
+  })
+
+  // Exercise real mount/unmount hooks without a DOM or network calls.
+  function pendingOptions(t) {
+    let resolve, reject, state, closed = false
+    const requests = []
+    const api = (url, init) => {
+      requests.push({ url, signal: init?.signal })
+      if (url.endsWith('/options')) return new Promise((ok, fail) => { resolve = ok; reject = fail })
+      return Promise.resolve(url.includes('/report?') ? { summary: {} } : { items: [], page: 1, size: 20, total: 0 })
+    }
+    const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+    const app = renderer.createApp({ ...Analytics, setup(props, context) {
+      state = Analytics.setup(props, context)
+      return () => null
+    } }, { api })
+    app.provide(ssrContextKey, {})
+    const close = () => { if (!closed) { app.unmount(); closed = true } }
+    const previous = globalThis.document
+    globalThis.document = { addEventListener() {}, removeEventListener() {} }
+    t.after(() => {
+      close()
+      if (previous === undefined) delete globalThis.document
+      else globalThis.document = previous
+    })
+    app.mount({})
+    return { state, requests, close, fail: async () => {
+      reject(new TypeError('offline'))
+      await new Promise(done => setImmediate(done))
+    }, finish: async () => {
+      resolve({ links: [{ id: 42 }] })
+      await new Promise(done => setImmediate(done))
+    } }
+  }
+  test('late traffic options still populate choices but do not submit draft changes', async t => {
+    const { state, requests, finish } = pendingOptions(t)
+    state.filters.platform = 'tiktok'
+    await state.query()
+    state.filters.platform = 'google'
+    await finish()
+    assert.equal(state.options.value.links[0].id, 42)
+    assert.equal(state.applied.value.platform, 'tiktok')
+    assert.equal(state.filters.platform, 'google')
+    assert.equal(requests.length, 4)
+  })
+  test('initial traffic read uses the original filters until the user applies their draft', async t => {
+    const { state, requests, finish } = pendingOptions(t)
+    state.filters.platform = 'google'
+    await finish()
+    assert.equal(requests.length, 4)
+    assert.equal(state.applied.value.platform, '')
+    assert.equal(state.filters.platform, 'google')
+  })
+  test('closing the traffic page cancels options and prevents a late response from starting reports', async t => {
+    const { requests, close, finish } = pendingOptions(t)
+    close()
+    await finish()
+    assert.equal(requests.length, 1)
+    assert.ok(requests[0].signal.aborted)
+  })
+
+  test('retrying failed traffic options restores choices without submitting an edited filter', async t => {
+    const { state, requests, fail, finish } = pendingOptions(t)
+    await fail()
+    assert.ok(state.optionRead.error)
+    state.filters.platform = 'google'
+    const retry = state.loadOptions()
+    await finish()
+    await retry
+    assert.equal(state.optionRead.error, '')
+    assert.equal(state.options.value.links[0].id, 42)
+    assert.equal(requests.length, 5)
+    assert.equal(state.applied.value.platform, '')
+  })
+
   const { default: Overview } = await server.ssrLoadModule('/src/AdminTrafficSummary.vue')
   const overview = (summary, overrides = {}) => renderToString(createSSRApp(Overview, {
     summary, currency: 'USD', periodLabel: '当日', canInspect: true, ...overrides
@@ -98,7 +233,7 @@ try {
   test('fixed initial-only and owner filters survive every request override', () => {
     const fixedFilters = { operatorId: '12', initialPaymentsOnly: 'true' }
     const context = vm.createContext({
-      useReportPage, defineProps: () => ({ fixedFilters }), useDramaTitle: () => () => '',
+      useReportPage, createSystemRead, defineProps: () => ({ fixedFilters }), useDramaTitle: () => () => '',
       useOperatorPermission: () => () => true, adminDay: () => '2026-11-16',
       adminDate: () => '', ref: value => ({ value }), reactive: x => x,
       computed: get => ({ get value() { return get() } }), inject: (_, fallback) => fallback,

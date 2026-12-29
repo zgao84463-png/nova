@@ -53,7 +53,7 @@ public class SharedCatalogServiceImpl implements SharedCatalogService {
     @Override @Transactional public void update(int local,DramaEntity d){
         List<Object> args=new ArrayList<>(Arrays.asList(values(d)));args.add(canonical(local));
         jdbc.update("UPDATE "+t("drama")+" SET title=?,en=?,genre=?,description=?,image=?,rating=?,status=?,color=?,tags=?,like_base=?,favorite_base=?,view_base=? WHERE id=?",args.toArray());
-        jdbc.update("UPDATE nova_catalog_local SET views=? WHERE id=?",d.getViews(),local);
+        if (d.getViews() != null) jdbc.update("UPDATE nova_catalog_local SET views=? WHERE id=?",d.getViews(),local);
     }
     @Override @Transactional public void episode(int id,int number,EpisodeEntity e){
         jdbc.update("INSERT INTO "+t("episode")+"(drama_id,number,title,video_url,sample) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE title=VALUES(title),video_url=VALUES(video_url),sample=VALUES(sample)",canonical(id),number,e.getTitle(),media(e.getVideoUrl()),Boolean.TRUE.equals(e.getSample()));

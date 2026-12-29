@@ -55,6 +55,30 @@ class AdminIntegrationTest {
         mvc.perform(get("/api/admin/taxonomy").session(session)).andExpect(status().isForbidden());
     }
 
+    @Test void editingMetadataPreservesNewPlaysUnlessViewsWereEdited() throws Exception {
+        MockHttpSession session = admin();
+        int id = drama(session);
+        String path = "/api/admin/dramas/" + id;
+        String views = "SELECT views FROM nova_drama WHERE id=?";
+        assertEquals(0L, jdbc.queryForObject(views, Long.class, id));
+        jdbc.update("UPDATE nova_drama SET views=107 WHERE id=?", id);
+        // The editor opened at 100 views. Seven more plays arrived before the title was saved.
+        mvc.perform(put(path).session(session).with(csrf()).contentType("application/json")
+            .content("{\"title\":\"更新标题\",\"originalViews\":100,\"views\":100}")).andExpect(status().isOk());
+        assertEquals(107L, jdbc.queryForObject(views, Long.class, id));
+        mvc.perform(put(path).session(session).with(csrf()).contentType("application/json")
+            .content("{\"title\":\"只改标题\"}")).andExpect(status().isOk());
+        assertEquals(107L, jdbc.queryForObject(views, Long.class, id));
+        mvc.perform(put(path).session(session).with(csrf()).contentType("application/json")
+            .content("{\"title\":\"手动调整\",\"originalViews\":107,\"views\":0}")).andExpect(status().isOk());
+        assertEquals(0L, jdbc.queryForObject(views, Long.class, id));
+        mvc.perform(put(path).session(session).with(csrf()).contentType("application/json")
+            .content("{\"title\":\"旧版表单\",\"views\":42}")).andExpect(status().isOk());
+        mvc.perform(put(path).session(session).with(csrf()).contentType("application/json")
+            .content("{\"title\":\"无效\",\"views\":-1}")).andExpect(status().isBadRequest());
+        assertEquals(42L, jdbc.queryForObject(views, Long.class, id));
+    }
+
     /** 完整验证新增、读取、更新、删除；结束任务与外键关联能够一并清理。 */
     @Test void dramaEpisodeCrudAndValidation() throws Exception {
         MockHttpSession session = admin();

@@ -115,7 +115,14 @@ public class AdminController {
     @PutMapping("/dramas/{id}/publication") public R publication(HttpSession session,@PathVariable int id,@RequestBody Publication request){access.requireAdmin(session);if(!com.shortdrama.config.SharedCatalogContext.enabled())throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"共享片库尚未启用");if(request.published==null)throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,"请选择上架状态");sharedCatalog.published(id,request.published);return R.ok();}
     public static class Publication { public Boolean published; }
     /** 修改短剧资料和标签。 */
-    @PutMapping("/dramas/{id}") public R updateDrama(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int id, @RequestBody DramaRequest request) { access.requireAdmin(session); catalogAdmin.update(id, request.entity(), request.tags); return R.ok(); }
+    @PutMapping("/dramas/{id}") public R updateDrama(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int id, @RequestBody DramaRequest request) {
+        access.requireAdmin(session);
+        DramaEntity value = request.entity();
+        // 未编辑播放量时不写入表单里的旧快照。旧客户端仍可显式设置播放量。
+        if (request.originalViews != null && request.originalViews.equals(request.views)) value.setViews(null);
+        catalogAdmin.update(id, value, request.tags);
+        return R.ok();
+    }
     /** 删除短剧及其关联数据。 */
     @DeleteMapping("/dramas/{id}") public R deleteDrama(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int id) { access.requireAdmin(session); catalogAdmin.delete(id); return R.ok(); }
     /** 新增或修改剧集元数据；视频上传完成后也会更新同一条记录。 */
@@ -176,7 +183,18 @@ public class AdminController {
     /** 后台登录请求体。 */
     public static class Login { private String username; private String password; public String getUsername() { return username; } public void setUsername(String v) { username = v; } public String getPassword() { return password; } public void setPassword(String v) { password = v; } }
     /** 管理短剧请求体；tags 使用 JSON 数组。 */
-    public static class DramaRequest { public String title, en, genre, description, image, rating, status, color; public Long views, likeBase, favoriteBase, viewBase; public List<String> tags = new ArrayList<>(); DramaEntity entity() { DramaEntity d = new DramaEntity(); d.setTitle(title); d.setEn(en); d.setGenre(genre); d.setDescription(description); d.setImage(image); d.setRating(rating); d.setStatus(status); d.setColor(color); d.setViews(views); d.setLikeBase(likeBase); d.setFavoriteBase(favoriteBase); d.setViewBase(viewBase); return d; } }
+    public static class DramaRequest {
+        public String title, en, genre, description, image, rating, status, color;
+        public Long views, originalViews, likeBase, favoriteBase, viewBase;
+        public List<String> tags = new ArrayList<>();
+        DramaEntity entity() {
+            DramaEntity d = new DramaEntity();
+            d.setTitle(title); d.setEn(en); d.setGenre(genre); d.setDescription(description);
+            d.setImage(image); d.setRating(rating); d.setStatus(status); d.setColor(color);
+            d.setViews(views); d.setLikeBase(likeBase); d.setFavoriteBase(favoriteBase); d.setViewBase(viewBase);
+            return d;
+        }
+    }
     /** 剧集元数据请求体。 */
     public static class EpisodeRequest { public Integer episodeId; public String title, videoUrl; public Boolean sample = false; }
     /** 用户资料请求体。 */

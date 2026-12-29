@@ -16,7 +16,7 @@ const loading = ref(false), error = ref('')
 const states = {PAID:'已支付',PENDING:'待支付',CANCELLED:'已取消',EXPIRED:'已过期'}
 const types = {COINS:'金币充值',SUBSCRIPTION:'首订',RENEWAL:'主动续购'}
 const params = computed(()=>{
-  const day = adminDay(props.order.paid_at)
+  const day = adminDay(props.order.paid_at ?? null)
   return new URLSearchParams({from:day,to:day,orderId:props.order.id,currency:props.order.currency || 'USD'})
 })
 async function load() {

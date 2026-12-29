@@ -23,6 +23,7 @@ frontend-inventory.json 记录双方独立入口、每个资源的内容摘要�
 ## 隔离回归
 
 - 前端以 node --test 执行 frontend/tests 的 .test.js 和 .test.mjs，以及 frontend/src 的 .test.js。
+- 双站构建后运行 `python engineering/check_system_views.py work/dual-local` 和 `python engineering/check_admin_edits.py work/dual-local`。前者测试查询、失败重试及权限变化，后者测试片库编辑、上下架、评论复核和会话切换。两者使用 Playwright 拦截请求，访问本地静态构建和模拟接口，无需真实账号。
 - 后端使用全新 MySQL 8 测试库，按 backend/sql 的编号顺序初始化。在隔离副本内运行，禁用真实回传、真实支付、远端存储和线上配置导入。不要把开发应用直接连到待保护的库。前端托管测试从 ../frontend/dist 读取测试构建。
 - 主套件不含 SiteWorkspaceIntegrationTest、SharedCatalogIntegrationTest、DemoAdminIntegrationTest。三组另用匹配的双库、共享片库和演示库测试夹具运行。不要将准备库时的测试计入总数。
 - 真实支付与广告平台、真实手机、对象存储带宽、生产高峰负载不在本地测试覆盖范围。

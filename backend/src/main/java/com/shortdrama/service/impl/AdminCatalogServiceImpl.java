@@ -83,6 +83,7 @@ public class AdminCatalogServiceImpl implements AdminCatalogService {
     @Override
     @Transactional
     public DramaEntity create(DramaEntity value, List<String> tags) {
+        if (value.getViews() == null) value.setViews(0L);
         normalize(value, tags);
         if(com.shortdrama.config.SharedCatalogContext.enabled()) return sharedCatalog.create(value);
         jdbc.update("UPDATE nova_catalog_sequence SET next_id = next_id + 1 WHERE name = 'DRAMA'");
@@ -193,8 +194,7 @@ public class AdminCatalogServiceImpl implements AdminCatalogService {
             if (score.compareTo(BigDecimal.ZERO) < 0 || score.compareTo(BigDecimal.TEN) > 0 || score.stripTrailingZeros().scale() > 1) bad("评分应为 0～10，最多一位小数");
             value.setRating(score.toPlainString());
         } catch (NumberFormatException e) { bad("评分格式无效"); }
-        if (value.getViews() == null) value.setViews(0L);
-        if (value.getViews() < 0) bad("播放量不能为负数");
+        if (value.getViews() != null && value.getViews() < 0) bad("播放量不能为负数");
         value.setLikeBase(counter(value.getLikeBase(), "点赞展示基数"));
         value.setFavoriteBase(counter(value.getFavoriteBase(), "收藏展示基数"));
         value.setViewBase(counter(value.getViewBase(), "播放展示基数"));

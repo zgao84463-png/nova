@@ -9,7 +9,7 @@ const hanging = signal => new Promise((resolve, reject) => {
   else signal.addEventListener('abort', () => reject(signal.reason), { once: true })
 })
 
-test('only bootstrap and marketing reads receive a deadline', () => {
+test('only selected bootstrap and workspace reads receive a deadline', () => {
   assert.equal(adminReadTimeout(path, 'GET'), 45000)
   for (const suffix of ['me', 'sites', 'catalog-titles', 'operator/permissions', 'marketing/options', 'marketing/exports']) {
     assert.equal(adminReadTimeout('/api/admin/' + suffix, 'GET'), 20000)
@@ -20,6 +20,17 @@ test('only bootstrap and marketing reads receive a deadline', () => {
     }
   }
   assert.equal(adminReadTimeout('/api/admin/billing/subscriptions', 'GET'), 0)
+})
+
+test('admin lists have bounded reads without adding timeouts to writes or transfers', () => {
+  for (const suffix of ['orders/options', 'operator/watch-catalog', 'orders', 'orders/report',
+    'search/users', 'comments', 'playback-quality', 'playback-quality/funnel']) {
+    const url = '/api/admin/' + suffix + '?page=1'
+    assert.equal(adminReadTimeout(url, 'GET'), ['orders/options', 'operator/watch-catalog'].includes(suffix) ? 20000 : 45000)
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) assert.equal(adminReadTimeout(url, method), 0)
+  }
+  assert.equal(adminReadTimeout('/api/admin/orders/export', 'GET'), 0)
+  assert.equal(adminReadTimeout('/api/admin/comments/123/review', 'PUT'), 0)
 })
 
 test('read timeout covers connection and body, and performs no retries', async () => {

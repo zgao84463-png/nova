@@ -100,8 +100,8 @@ function reset() { Object.assign(filters, defaults()); dimension.value = 'drama'
 function quick(days, ago = 0) { Object.assign(filters, adminRange(days, ago)); void query() }
 function drill(row) {
   if (groupBlocked.value) return
-  const scope={...applied.value, dramaId:String(row.dramaId),episode:row.episode || ''}
-  drilldown.value={title:watchDramaTitle(row)+(row.episode?' · 第 '+row.episode+' 集':''),scope}
+  const scope={...applied.value, dramaId:String(row.dramaId),episode:row.episode || applied.value.episode || ''}
+  drilldown.value={title:watchDramaTitle(row)+(scope.episode?' · 第 '+scope.episode+' 集':''),scope}
 }
 function exportPage() {
   if (!can('watch.export') || sessionBlocked.value || !sessions.value.items.length) return

@@ -47,8 +47,9 @@ public class DramaEntity {
      */
     private String tags;
     /**
-     * 用于热度排序的播放量；当前项目不自动累加该值。
+     * 本站播放量随观看累加。后台未编辑该字段时，更新资料须跳过此列。
      */
+    @TableField(updateStrategy = FieldStrategy.NOT_NULL)
     private Long views;
     /** 管理员设置的点赞展示基数，实际点赞记录另行统计。 */
     private Long likeBase;
