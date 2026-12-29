@@ -11,13 +11,19 @@ const settings = ref(false), preferences = ref([]), sort = ref(''), descending =
 const settingsId = useId(), viewport = ref(null), table = ref(null)
 const width = ref(0), canLeft = ref(false), canRight = ref(false)
 const labels = computed(()=>new Map(props.columns.map(c=>[c.key,c.label])))
-const visible = computed(()=>reportColumns(props.columns, preferences.value, width.value))
+const visible = computed(()=>reportColumns(props.columns, preferences.value, width.value).map((col,i,cols)=>({
+  ...col, cellClass:{fixed:col.fixed, numeric:col.numeric,
+    'group-start':i > 0 && groupLabel(cols[i-1]) !== groupLabel(col)}
+})))
 const fewerPins = computed(()=>visible.value.some(c=>c.pinned && !c.fixed))
 const ordered = computed(()=>sortReportRows(props.rows || [], props.columns.find(c=>c.key===sort.value), descending.value))
+function groupLabel(col) {
+  return col.group || '基本信息'
+}
 const grouped = computed(()=>{
   const groups=[]
   for (const c of visible.value) {
-    const last=groups.at(-1),label=c.group || '基本信息'
+    const last=groups.at(-1),label=groupLabel(c)
     if (last?.label===label) last.span++
     else groups.push({label,span:1})
   }
@@ -128,7 +134,7 @@ watch([()=>props.rows,sort,descending],()=>{
             <th v-for="(g,i) in grouped" :key="i" :colspan="g.span" scope="colgroup">{{ g.label }}</th>
           </tr>
           <tr>
-            <th v-for="col in visible" :key="col.key" scope="col" :class="{fixed:col.fixed,numeric:col.numeric}"
+            <th v-for="col in visible" :key="col.key" scope="col" :class="col.cellClass"
               :style="col.style" :aria-sort="sort===col.key?(descending?'descending':'ascending'):'none'">
               <button v-if="col.sortable!==false" type="button" @click="sortBy(col)">{{ col.label }}{{ sort===col.key?(descending?' ↓':' ↑'):'' }}</button>
               <span v-else>{{ col.label }}</span>
@@ -137,7 +143,7 @@ watch([()=>props.rows,sort,descending],()=>{
         </thead>
         <tbody>
           <tr v-for="(row,i) in ordered" :key="rowKey?rowKey(row):i">
-            <td v-for="col in visible" :key="col.key" :class="{fixed:col.fixed,numeric:col.numeric}" :style="col.style"
+            <td v-for="col in visible" :key="col.key" :class="col.cellClass" :style="col.style"
                 :data-metric="reportTone(col, row)">
               <slot :name="'cell-'+col.key" :row="row" :column="col">{{ col.format ? col.format(row[col.key],row) : row[col.key] ?? '—' }}</slot>
             </td>
@@ -172,7 +178,7 @@ watch([()=>props.rows,sort,descending],()=>{
 .report-scroll {max-height:min(680px,67dvh);overflow:auto;border:1px solid var(--slate-6);border-radius:10px;position:relative;isolation:isolate;scroll-padding-top:96px}
 .report-grid table {width:100%;border-collapse:separate;border-spacing:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 .report-grid th,.report-grid td {
-  box-sizing:border-box;overflow-wrap:anywhere;padding:12px 13px;border-bottom:1px solid var(--slate-5);
+  box-sizing:border-box;overflow-wrap:anywhere;padding:12px 10px;border-bottom:1px solid var(--slate-5);
   text-align:left;font-size:15px;background:var(--night-surface,white);color:var(--slate-12)
 }
 .report-grid thead {position:sticky;top:0;z-index:3}
@@ -184,7 +190,6 @@ watch([()=>props.rows,sort,descending],()=>{
 .report-grid .numeric {text-align:right}
 .report-grid td[data-metric] {color:var(--metric-ink,var(--slate-12))}
 .report-grid td.fixed,.report-grid th.fixed {position:sticky;z-index:1;white-space:normal;box-shadow:1px 0 var(--slate-6)}
-.report-grid tr:hover td {background:var(--indigo-2)}
 .report-grid .report-empty {text-align:center;padding:40px;color:var(--slate-11)}
 @media(max-width:720px) {
   .report-grid th,.report-grid td {font-size:14px;padding-inline:10px}

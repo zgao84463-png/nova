@@ -978,3 +978,4 @@ onUnmounted(() => {
 <style src="./studio-theme.css"></style>
 <style src="./studio-design.css"></style>
 <style src="./studio-metrics.css"></style>
+<style src="./studio-tables.css"></style>

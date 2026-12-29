@@ -334,6 +334,10 @@ onUnmounted(()=>request?.abort())
  .lifetime-strip small{grid-column:1/-1}
  .orders-trend .section-head{gap:8px}
 }
+@container orders (max-width:406px){
+ .orders-period-form :deep(.admin-date-range){flex-basis:100%}
+ .orders-scope{ text-wrap:pretty }
+}
 @container orders (max-width:339px){
  .orders-fields{grid-template-columns:minmax(0,1fr)}
 }

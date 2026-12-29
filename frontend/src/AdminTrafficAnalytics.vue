@@ -478,9 +478,9 @@ onBeforeUnmount(()=>{
 </template>
 <style scoped>
 .traffic-analytics{
-  --ink:var(--night-ink,#17223a);--muted:var(--night-muted,#5f6c81);--line:var(--night-line,#e3e8f0);
-  --paper:var(--night-surface,#fff);--wash:var(--night-raised,#f4f6fa);--track:var(--night-subtle,#edf0f6);
-  --accent:var(--indigo-11,#405acc);--current:var(--night-accent,#5065dd);--prior:var(--night-success,#07977f);
+  --ink:var(--ui-ink);--muted:var(--ui-muted);--line:var(--ui-line);
+  --paper:var(--ui-paper);--wash:var(--ui-wash);--track:var(--ui-track);
+  --accent:var(--ui-accent);--current:var(--night-accent,#5065dd);--prior:var(--night-success,#07977f);
   display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;color:var(--ink);font-variant-numeric:tabular-nums;
   container:traffic / inline-size
 }

@@ -1,0 +1,74 @@
+/* Keep data grids separate from calendar grids and the standalone dispute UI.
+   Sticky cells need the same opaque paint as the rest of their row. */
+.admin-shell .admin-workspace {
+  --grid-head:var(--night-selected,#2b4163);
+  --grid-label:var(--night-info-soft,#dce6f5);
+  --grid-rule:var(--night-edge,#b9c8dd);
+  --grid-odd:var(--night-surface,var(--slate-1));
+  --grid-even:var(--night-subtle,#e6edf8);
+  --grid-active:var(--night-selected,var(--indigo-5));
+  --row-fill:var(--grid-odd);
+}
+.admin-shell .admin-workspace :is(.table-wrap,.report-scroll,.roi-scroll,.quality-scroll,.studio-table-viewport,.sm-scroll,.od-scroll,.renewal-scroll) {
+  border-color:var(--grid-rule);
+  scrollbar-color:var(--slate-9) var(--ui-wash);
+}
+.admin-shell .admin-workspace table:not(.date-grid table,.dr table) > thead > tr > th {
+  background:var(--grid-head);
+  color:white;
+  border-block-color:var(--grid-head);
+  font-weight:650;
+  font-size:14px;
+}
+.admin-shell .admin-workspace .roi-scroll thead th small {color:inherit}
+/* Keep table actions legible throughout a day/night switch. */
+.admin-shell .admin-workspace table:not(.date-grid table,.dr table) button {transition-property:border-color,box-shadow}
+.admin-shell .admin-workspace .report-grid .report-groups th {
+  border-right-color:#ffffff40;
+  text-align:center;
+}
+.admin-shell .admin-workspace .report-grid thead th[scope=col] {
+  background:var(--grid-label);
+  border-color:var(--grid-rule);
+  color:var(--ui-ink);
+}
+.admin-shell .admin-workspace .report-grid thead th[scope=col]:is([aria-sort=ascending],[aria-sort=descending]) {
+  background:var(--ui-selected);
+  color:var(--ui-selected-ink);
+}
+.admin-shell .admin-workspace .report-grid th[aria-sort] button:hover {
+  color:inherit;
+  background:transparent;
+  text-decoration:underline;
+  text-underline-offset:4px;
+}
+.admin-shell .admin-workspace .report-grid :is(th,td).group-start {border-left:1px solid var(--grid-rule)}
+.admin-shell .admin-workspace table > tbody > tr:nth-child(even) {--row-fill:var(--grid-even)}
+.admin-shell .admin-workspace table > tbody > tr:is(:hover,:focus-within) {--row-fill:var(--grid-active)}
+.admin-shell .admin-workspace .sys-table tbody tr {background-color:var(--row-fill)}
+.admin-shell .admin-workspace table:not(.date-grid table,.dr table) > tbody > tr > :is(th,td):not(.heat-rate,.future,[colspan]) {
+  background-color:var(--row-fill);
+  border-bottom-color:var(--ui-line);
+}
+.admin-shell .admin-workspace :is(.report-scroll,.quality-scroll,.roi-scroll) tbody :is(th[scope=row],td.fixed) {
+  font-weight:600;
+  box-shadow:1px 0 var(--grid-rule);
+}
+@media (hover:hover) {
+  .admin-shell .admin-workspace :is(.report-scroll,.quality-scroll,.roi-scroll) tbody td:hover {
+    outline:2px solid var(--indigo-8);
+    outline-offset:-2px;
+  }
+}
+.admin-shell .admin-workspace :is(.report-scroll,.quality-scroll,.studio-order-scroll,.roi-scroll) tbody td {
+  font-size:15px;
+  font-variant-numeric:tabular-nums;
+}
+.admin-shell .admin-workspace .roi-scroll tfoot :is(th,td) {
+  background:var(--grid-label);
+  border-top:2px solid var(--indigo-8);
+  font-weight:650;
+}
+@media(max-width:720px) {
+  .admin-shell .admin-workspace :is(.report-scroll,.quality-scroll,.studio-order-scroll,.roi-scroll) tbody td {font-size:14px}
+}

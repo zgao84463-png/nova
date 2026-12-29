@@ -229,17 +229,38 @@ def test(browser, role="admin"):
                 header: fields.map(key => getComputedStyle(pick(header,key).querySelector('strong')).color),
                 surface: fields.map(key => getComputedStyle(pick(header,key)).backgroundColor),
                 columns: ['spend','income'].map(key => getComputedStyle(pick(table,key)).color),
+                stripes: [...document.querySelectorAll(table+' tr')].slice(0,3).map(row =>
+                  [...new Set([...row.cells].map(cell=>getComputedStyle(cell).backgroundColor))]),
+                heads: [...document.querySelectorAll('#marketing-batches thead tr')].map(row =>
+                  getComputedStyle(row.cells[0]).backgroundColor),
+                edges: ['thead tr:last-child','tbody tr:first-child'].map(selector =>
+                  [...document.querySelector('#marketing-batches '+selector).cells]
+                    .filter(cell=>cell.classList.contains('group-start')).map(cell=>cell.cellIndex)),
                 overflow: document.documentElement.scrollWidth - innerWidth,
             }
         }""")
         assert len(set(stats['header'])) == len(set(stats['surface'])) == 3
         assert stats['columns'] == stats['header'][:2]
+        # Stripes include pinned dates on wide screens and unpinned dates on mobile.
+        odd, even, third = stats['stripes']
+        assert odd == third and odd != even and len(odd) == len(even) == 1
+        assert 'rgba(0, 0, 0, 0)' not in odd + even
+        assert len(set(stats['heads'] + odd + even)) == 4
+        assert stats['edges'][0] and stats['edges'][0] == stats['edges'][1]
         assert stats['overflow'] <= 1
-        assert pg.locator('.marketing-kpis [data-metric="danger"] .metric-tag').inner_text()=="亏损"
+        assert pg.locator('.marketing-kpis [data-metric="danger"] .metric-tag').inner_text() == (
+            "尚未覆盖广告费 · 距目标 70 个百分点"
+        )
         assert pg.locator('.marketing-kpis > article').count()==(6 if role=="op" else 8)
         return stats
 
+    pg.mouse.move(1, 1)
     light = verify_metrics()
+    row = pg.locator("#marketing-batches tbody tr").nth(1)
+    row.locator("td").nth(1).hover()
+    highlighted = row.evaluate("el=>[...new Set([...el.cells].map(c=>getComputedStyle(c).backgroundColor))]")
+    assert len(highlighted) == 1 and highlighted not in light['stripes']
+    pg.mouse.move(1, 1)
     pg.locator(".studio-theme-toggle").click()
     pg.set_viewport_size(dict(width=390,height=844))
     night = verify_metrics()

@@ -59,9 +59,6 @@
 .admin-shell :is(.admin-card,.admin-pagination,.section-head) :where(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=hidden]),textarea,select) {border-radius:9px;border-color:var(--slate-7);font-variant-numeric:tabular-nums}
 .admin-shell :is(input,textarea,select):focus-visible,.studio-popup :focus-visible,.admin-shell button:focus-visible {outline:3px solid var(--indigo-6);outline-offset:1px;border-color:var(--indigo-9)}
 .admin-shell :is(.table-wrap,.report-scroll) {scrollbar-width:thin;scrollbar-color:var(--slate-7) transparent}
-.admin-shell :is(.table-wrap,.report-scroll) th {background:var(--slate-3);color:var(--slate-11);font-weight:600}
-.admin-shell :is(.table-wrap,.report-scroll) td {border-color:var(--slate-5);font-variant-numeric:tabular-nums}
-.admin-shell :is(.table-wrap,.report-scroll) tbody tr:hover>td:not([class*=selected]) {background-color:var(--indigo-2)}
 .admin-shell .admin-pagination {gap:8px;font-size:13px;color:var(--slate-11);flex-wrap:wrap}
 .admin-shell .admin-pagination button:not(:disabled):hover {background:var(--indigo-3);color:var(--indigo-11)}
 .admin-shell .admin-pagination button:disabled {cursor:default;opacity:.48}
@@ -127,7 +124,7 @@
 }
 .admin-shell .orders-list .studio-order-scroll{max-height:clamp(320px,65vh,850px);overflow:auto;isolation:isolate;scrollbar-gutter:stable;scroll-padding-top:54px}
 .admin-shell .studio-order-scroll table{border-collapse:separate;border-spacing:0;min-width:1180px}
-.admin-shell .studio-order-scroll th{position:sticky;top:0;z-index:3;background:var(--slate-3);box-shadow:0 1px var(--slate-6)}
+.admin-shell .studio-order-scroll th{position:sticky;top:0;z-index:3;box-shadow:0 1px var(--slate-6)}
 .admin-shell .studio-order-scroll :is(.studio-money,.orders-amount){text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .admin-shell .studio-order-scroll td.orders-identity{max-width:315px;min-width:230px;white-space:normal;overflow-wrap:anywhere}
 .admin-shell .studio-order-scroll .orders-identity :is(small,strong){overflow-wrap:anywhere;white-space:normal}
@@ -137,14 +134,10 @@
 .admin-shell .studio-order-scroll .orders-status.cancelled{color:var(--red-11);background:var(--red-3)}
 .admin-shell .orders-list[aria-busy=true] .studio-order-scroll tbody{opacity:.6}
 .admin-shell .studio-order-scroll tr>:last-child:not([colspan]){position:sticky;right:0;z-index:2;box-shadow:-1px 0 var(--slate-6)}
-.admin-shell .studio-order-scroll tr>td:last-child:not([colspan]){background:var(--night-surface,white)}
 @media(min-width:980px) {
  .admin-shell .studio-order-scroll tr>:first-child:not([colspan]){position:sticky;left:0;z-index:2;box-shadow:1px 0 var(--slate-6)}
- .admin-shell .studio-order-scroll tr>td:first-child:not([colspan]){background:var(--night-surface,white)}
 }
 .admin-shell .studio-order-scroll tr>th:is(:first-child,:last-child):not([colspan]){z-index:4}
-.admin-shell .studio-order-scroll tr:hover>td:not([colspan]){background:var(--indigo-2)}
-.admin-shell .orders-dashboard .orders-metrics-group strong{font-variant-numeric:tabular-nums;letter-spacing:-.025em}
 .admin-shell .admin-pagination button:not(:disabled):active{transform:translateY(1px)}
 @media(max-width:720px) {
  .admin-shell .studio-sidebar .studio-nav {display:none}
@@ -162,7 +155,7 @@
   max-height:clamp(340px,68vh,930px);overflow:auto;scroll-padding-top:56px;isolation:isolate
 }
 .admin-shell .table-wrap:not(.studio-order-scroll)>table>thead>tr:only-child>th{
-  position:sticky;top:0;z-index:2;background:var(--slate-3);box-shadow:0 1px var(--slate-6)
+  position:sticky;top:0;z-index:2;box-shadow:0 1px var(--slate-6)
 }
 @media(max-width:460px){
  .admin-shell .admin-header{flex-wrap:wrap;gap:10px}
@@ -201,7 +194,6 @@
 }
 .admin-shell :is(.table-wrap,.report-scroll,.quality-scroll) :focus-visible {outline-offset:-2px}
 .admin-shell :is(.report-scroll,.quality-scroll):focus-visible {outline:2px solid var(--indigo-8);outline-offset:2px}
-.admin-shell :is(.table-wrap,.report-scroll,.quality-scroll) tr:focus-within>td {background:var(--indigo-2)}
 .admin-shell .admin-pagination button,.admin-shell .admin-pagination input,.admin-shell .admin-pagination select {color:var(--slate-12);border-color:var(--slate-6)}
 .admin-shell .admin-pagination button:disabled {color:var(--slate-11);background:var(--slate-3);opacity:.72}
 @media(max-width:720px) {

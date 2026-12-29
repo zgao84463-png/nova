@@ -1,29 +1,35 @@
 /* Studio pages share the same contrast, spacing and control states as traffic analytics.
    Limit these tokens to the back office and its dialogs. */
 .admin-shell,.studio-popup,.series-modal-overlay,.image-library-overlay,.traffic-overlay,.operator-overlay {
-  --ui-ink:var(--night-ink,#17223a);
-  --ui-muted:var(--night-muted,#5f6c81);
-  --ui-line:var(--night-line,#e3e8f0);
-  --ui-paper:var(--night-surface,#fff);
-  --ui-wash:var(--night-raised,#f4f6fa);
-  --ui-track:var(--night-subtle,#edf0f6);
-  --ui-accent:var(--indigo-11,#405acc);
+  --ui-ink:var(--night-ink,#12203a);
+  --ui-muted:var(--night-muted,#43546c);
+  --ui-line:var(--night-line,#c5d0e0);
+  --ui-paper:var(--night-surface,#f8faff);
+  --ui-wash:var(--night-raised,#e9eff8);
+  --ui-track:var(--night-subtle,#d6e0ef);
+  --ui-accent:var(--night-info,color-mix(in srgb,var(--indigo-11) 64%,var(--indigo-12)));
   --ui-tint:var(--indigo-3,#edf1ff);
-  --ui-teal:var(--night-success,#087f70);
+  --ui-teal:var(--night-success,#096553);
   --ui-teal-soft:var(--night-success-soft,#e5f7f1);
   --ui-warning:var(--night-warning,#895312);
-  --ui-danger:var(--night-danger,#b62a46);
-  --ui-shadow:0 2px 5px #15234c04;
+  --ui-danger:var(--night-danger,#a21e3b);
+  --ui-shadow:0 2px 5px #15234c0a;
+  --ui-selected:var(--indigo-11);
+  --ui-selected-ink:var(--night-ink,white);
   --studio-line:var(--ui-line);--studio-ink:var(--ui-ink);--studio-muted:var(--ui-muted);
 }
-.admin-shell{color:var(--ui-ink);font-variant-numeric:tabular-nums;background:var(--night-bg,#f6f8fb)}
+.admin-shell{color:var(--ui-ink);font-variant-numeric:tabular-nums;background:#dfe7f3}
 html[data-studio-theme=night] .admin-shell{background:var(--slate-2)}
-.admin-shell .studio-sidebar{background:#eef2f8;border-color:var(--ui-line)}
+.admin-shell .studio-sidebar{background:var(--ui-wash);border-color:var(--ui-line)}
 .admin-shell .studio-brand b,.admin-shell .studio-heading h1,.admin-shell .studio-nav button{color:var(--ui-ink)}
 .admin-shell .studio-nav .sidebar-label,.admin-shell .studio-section{color:var(--ui-muted);font-size:12px;font-weight:500;letter-spacing:.03em}
 .admin-shell .studio-nav button{border-radius:9px}
-.admin-shell .studio-nav button.active{background:var(--indigo-4);color:var(--ui-accent)}
-.admin-shell .studio-nav button.active:before{background:var(--indigo-9)}
+.admin-shell .studio-nav button.active{background:var(--ui-selected);color:var(--ui-selected-ink)}
+.admin-shell .studio-nav button.active:before{background:var(--indigo-7)}
+.admin-shell .admin-workspace :is(.period-switch,.watch-periods,.marketing-quick)>button[aria-pressed=true],
+.admin-shell .admin-workspace :is(.orders-quick,.orders-tabs)>button.active{
+  background:var(--ui-selected);color:var(--ui-selected-ink);border-color:transparent;font-weight:650
+}
 .admin-shell .admin-header{margin-bottom:20px}
 .admin-shell .admin-header h1{line-height:1.3;margin-top:3px}
 .admin-shell .admin-header :is(.rail-toggle,.studio-theme-toggle,.admin-actions a,.mobile-logout){border-color:var(--ui-line);color:var(--ui-ink);background:var(--ui-paper);border-radius:10px}
@@ -59,11 +65,11 @@ html[data-studio-theme=night] .admin-shell{background:var(--slate-2)}
 .admin-shell .admin-filter-grid label>input,.admin-shell .admin-filter-grid label>select{margin-top:0}
 .admin-shell .admin-filter-grid .admin-date-label{font-size:13px;color:var(--ui-muted)}
 .admin-shell .admin-workspace :is(.table-wrap,.report-scroll){border:1px solid var(--ui-line);border-radius:11px;max-width:100%;min-width:0;scrollbar-width:thin}
-.admin-shell .admin-workspace :is(.table-wrap,.report-scroll) th{font-size:13px;background:var(--ui-wash);color:var(--ui-muted);font-weight:600;line-height:1.5;white-space:nowrap}
-.admin-shell .admin-workspace :is(.table-wrap,.report-scroll) td{border-color:var(--ui-line);font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums}
+.admin-shell .admin-workspace :is(.table-wrap,.report-scroll) th{line-height:1.5;white-space:nowrap}
+.admin-shell .admin-workspace :is(.table-wrap,.report-scroll) td{font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums}
 .admin-shell .admin-workspace .table-wrap :is(td,th){padding:12px 14px}
 .admin-shell .admin-workspace .table-wrap td[colspan]{text-align:center;padding:28px 16px;color:var(--ui-muted)}
-.admin-shell .admin-workspace .table-wrap td>small{color:var(--ui-muted);font-size:12px;line-height:1.55}
+.admin-shell .admin-workspace .table-wrap td>small{color:var(--ui-muted);font-size:13px;line-height:1.55}
 .admin-shell .table-wrap td :is(.admin-secondary,.admin-primary,.danger-link){min-height:30px;font-size:13px!important;padding:6px 9px}
 .admin-shell .admin-pagination{margin:14px 0 0;color:var(--ui-muted);font-size:13px;gap:8px}
 .admin-shell .admin-pagination :is(button,input,select){min-height:32px;border-radius:8px;border-color:var(--ui-line);background:var(--ui-paper);color:var(--ui-ink);font-size:13px}

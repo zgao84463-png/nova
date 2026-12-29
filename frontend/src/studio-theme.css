@@ -64,6 +64,7 @@ html[data-studio-theme="night"] :is(body,.admin-shell,.studio-popup,dialog) {
 }
 html[data-studio-theme="night"] body {background:var(--slate-2)}
 html[data-studio-theme="night"] .admin-shell .studio-sidebar {background:#111a28}
+html[data-studio-theme="night"] .admin-shell {--ui-selected:var(--indigo-9)}
 html[data-studio-theme="night"] :is(input,textarea)::placeholder {color:#92a3bc;opacity:1}
 html[data-studio-theme="night"] :is(select,select option) {color-scheme:dark}
 html[data-studio-theme="night"] select option {background:var(--night-surface);color:var(--night-ink)}

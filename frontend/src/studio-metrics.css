@@ -13,25 +13,25 @@
   font-variant-numeric:tabular-nums;
 }
 :is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="volume"] {
-  --metric-ink:var(--night-info,color-mix(in srgb,var(--blue-11) 80%,var(--blue-12)));
+  --metric-ink:var(--night-info,color-mix(in srgb,var(--blue-11) 54%,var(--blue-12)));
   --metric-soft:var(--night-info-soft,var(--blue-3));
   --metric-edge:var(--night-info-border,var(--blue-6));
   --metric-mark:var(--blue-9);
 }
 :is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="income"] {
-  --metric-ink:var(--night-success,color-mix(in srgb,var(--teal-11) 74%,var(--teal-12)));
+  --metric-ink:var(--night-success,color-mix(in srgb,var(--teal-11) 43%,var(--teal-12)));
   --metric-soft:var(--night-success-soft,var(--teal-3));
   --metric-edge:var(--night-success-border,var(--teal-6));
   --metric-mark:var(--teal-9);
 }
 :is(.admin-shell,.studio-popup,.studio-dialog) [data-metric="rate"] {
-  --metric-ink:var(--night-accent,var(--violet-11));
+  --metric-ink:var(--night-accent,color-mix(in srgb,var(--violet-11) 69%,var(--violet-12)));
   --metric-soft:var(--night-accent-soft,var(--violet-3));
   --metric-edge:var(--night-accent-border,var(--violet-6));
   --metric-mark:var(--violet-9);
 }
 :is(.admin-shell,.studio-popup,.studio-dialog) :is([data-metric="spend"],[data-metric="warning"]) {
-  --metric-ink:var(--night-warning,color-mix(in srgb,var(--orange-11) 82%,var(--orange-12)));
+  --metric-ink:var(--night-warning,color-mix(in srgb,var(--orange-11) 56%,var(--orange-12)));
   --metric-soft:var(--night-warning-soft,var(--orange-3));
   --metric-edge:var(--night-warning-border,var(--orange-6));
   --metric-mark:var(--orange-9);
@@ -64,24 +64,26 @@
   line-height:1.45;
 }
 
-/* The primary row gets a quiet surface. Tables and secondary totals use ink only. */
+/* Keep the same cue on a tile and its matching value in the report. */
 :is(.admin-shell,.studio-popup) .metric-tiles {
   gap:clamp(8px,1cqi,14px);
 }
 :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] {
   min-width:0;
   padding:clamp(13px,1.55cqi,22px);
-  background:color-mix(in srgb,var(--metric-soft) 76%,var(--ui-paper));
-  border:1px solid color-mix(in srgb,var(--metric-edge) 57%,var(--ui-paper));
+  background:color-mix(in srgb,var(--metric-soft) 85%,var(--metric-edge));
+  border:1px solid var(--metric-edge);
   border-radius:14px;
-  box-shadow:none;
+  box-shadow:inset 0 3px var(--metric-mark);
 }
 :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] > span:first-child {
   color:var(--ui-ink);
-  font-weight:550;
+  font-weight:600;
 }
 :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] > strong {
   color:var(--metric-ink);
+  letter-spacing:normal;
+  font-weight:700;
   overflow-wrap:anywhere;
 }
 :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] > small {
@@ -89,8 +91,20 @@
   text-wrap:pretty;
 }
 :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric="muted"] {
-  background:var(--ui-paper);
+  background:var(--ui-wash);
   border-color:var(--ui-line);
+}
+.admin-shell :is(.orders-metrics-group.detailed,.lifetime-strip,.marketing-kpis,.quality-panel .cards,.analytics-rates) article>span:first-child,
+.admin-shell .traffic-overview :is(.order-count,.activity>div)>span:first-child {
+  font-weight:600;
+  color:var(--ui-ink);
+}
+.admin-shell .admin-workspace :is(.orders-lifetime,.orders-comparisons) {background:var(--ui-wash)}
+.admin-shell .quality-panel .cards article>small {font-size:13px}
+.admin-shell .quality-panel .cards article>span {font-size:14px}
+.admin-shell .admin-workspace .report-grid .marketing-badge {
+  font-size:14px;
+  font-weight:650;
 }
 @media (max-width:600px) {
   :is(.admin-shell,.studio-popup) .metric-tiles > [data-metric] {
