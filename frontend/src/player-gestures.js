@@ -20,7 +20,8 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onOffset = () =>
     if (settling) return
     cancel()
     if (!enabled() || blocked() || event.touches.length !== 1) return
-    if (event.target.closest?.('button,a,input,select,textarea,[role="slider"],[contenteditable="true"]')) return
+    // The full-frame play surface accepts taps but still belongs to the episode viewport.
+    if (event.target.closest?.('button:not([data-episode-swipe]),a,input,select,textarea,[role="slider"],[contenteditable="true"]')) return
     const touch = event.touches[0], bounds = event.currentTarget.getBoundingClientRect()
     // Native controls have a closed shadow tree; reserve their bottom strip.
     if (event.target.closest?.('video') && touch.clientY >= bounds.bottom - 76) return

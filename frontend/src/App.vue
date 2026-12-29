@@ -9,6 +9,7 @@ import { useSiteLanguage } from './site-i18n.js'
 import { legalKeys, legalHref } from './legal-routes.js'
 import HlsPlayer from './HlsPlayer.vue'
 import PlaybackLoading from './PlaybackLoading.vue'
+import PlaybackStartPrompt from './PlaybackStartPrompt.vue'
 import { createEpisodePreloader } from './episode-preload.js'
 import { isFirstEpisodeLanding, warmHls } from './hls-loader.js'
 import { androidRendition } from './android-stream.js'
@@ -839,8 +840,9 @@ function onPlaybackStartupStage(stage) {
   if (stage === 'PLAYING') scheduleBillingPreload()
 }
 function playAfterAutoplayBlocked() {
+  if (!autoplayBlocked.value || !video.value || episodeSwipe.isBusy) return
   onPlaybackStartupStage('MANUAL_PLAY')
-  video.value?.play()
+  return video.value.play()
 }
 function onPlaybackPlaying(nativeEvent = false) {
   clearBuffering()
@@ -1235,6 +1237,8 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
             <div v-if="episodeLocked && episodes.length" class="billing-locked-prompt"><template v-if="currentUser || guestCheckoutEnabled"><p v-if="videoError" role="alert">{{ videoError }}</p><button v-if="videoError" class="primary-button" :disabled="unlockBusy || videoLoading" @click="unlockEpisode">{{ unlockBusy || videoLoading ? bt('processing') : 'Try again' }}</button><button v-else class="primary-button" :disabled="paymentReturn.busy" @click="openBilling()">{{ paymentReturn.orderId ? 'Check payment status' : bt('recharge') }}</button></template><template v-else><span aria-hidden="true">✦</span><h3>Sign in to continue</h3><p>Create an account or sign in to unlock this episode and keep your purchases across devices.</p><button class="primary-button" @click="requireMember()">Sign in / Create account</button></template></div>
             <template v-else><p role="alert">{{ videoError }}</p><button class="ghost-button" @click="retryPlayback">{{ t('retryPlayback') }}</button></template>
           </div>
+          <PlaybackStartPrompt v-else-if="autoplayBlocked && videoUrl && promotionPlayback && directOpener"
+            :key="videoUrl" :drama="selectedDrama" :play="playAfterAutoplayBlocked" />
           <div v-else-if="autoplayBlocked && videoUrl" class="player-prompt autoplay-prompt">
             <button type="button" class="primary-button" @click="playAfterAutoplayBlocked">{{ t('clickToPlay') }}</button>
           </div>
