@@ -52,7 +52,7 @@ html[data-studio-theme] .admin-shell{background:var(--slate-2)}
 .admin-shell .danger-link{color:var(--ui-danger);background:transparent}
 .admin-shell .danger-link:enabled:hover{color:var(--red-11);background:var(--red-3)}
 .admin-shell input:is([type=checkbox],[type=radio]){accent-color:var(--indigo-9)}
-.admin-shell .admin-workspace :is(.admin-filter-grid,.form-grid,.episode-editor,.traffic-filters,.media-controls,.home-config-fields,.series-search,.taxonomy-add,.admin-empty,.taxonomy-row) :is(input:not([type=checkbox],[type=radio],[type=hidden],[type=file]),textarea,select),
+.admin-shell .admin-workspace :is(.admin-filter-grid,.form-grid,.episode-editor,.traffic-filters,.media-controls,.home-config-fields,.series-search,.taxonomy-add,.taxonomy-row) :is(input:not([type=checkbox],[type=radio],[type=hidden],[type=file]),textarea,select),
 .admin-shell .admin-workspace :is(.searchable-select-trigger,.admin-date-trigger){
   min-height:39px;border-radius:9px;border:1px solid var(--slate-7);background:var(--ui-paper);color:var(--ui-ink);font:inherit;font-size:14px;box-shadow:none;max-width:100%
 }
@@ -161,11 +161,6 @@ html[data-studio-theme] .admin-shell{background:var(--slate-2)}
 .admin-shell .traffic-page .traffic-filters :is(input,select){min-width:0;width:100%}
 .admin-shell .admin-workspace .admin-card.account-activity-panel{margin-top:16px}
 .admin-shell .user-consumption .amount{font-variant-numeric:tabular-nums}
-.admin-shell.is-login .login-layout{border-radius:18px;border-color:var(--ui-line);box-shadow:0 12px 48px #2136530c}
-.admin-shell .login-layout .login-shield{color:var(--ui-accent);background:var(--ui-tint);border-radius:15px}
-.admin-shell .login-layout .studio-access-hint{color:var(--ui-muted);margin:4px 0 20px;font-size:14px}
-.admin-shell .login-layout .admin-empty h2{font-size:23px;margin-bottom:2px}
-.admin-shell .login-layout label{color:var(--ui-ink)}
 @media(max-width:1150px){
  .admin-shell .library-layout{grid-template-columns:255px minmax(0,1fr)}
  .admin-shell .admin-workspace .drama-list .compact-filters{gap:8px}

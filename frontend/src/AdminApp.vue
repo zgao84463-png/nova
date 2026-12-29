@@ -5,7 +5,8 @@ import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import StudioInspector from './StudioInspector.vue'
 import AdminCopy from './AdminCopy.vue'
-import { ToggleGroupRoot, ToggleGroupItem } from 'reka-ui'
+import StudioThemePicker from './StudioThemePicker.vue'
+import StudioLogin from './StudioLogin.vue'
 import { restoreStudioTheme, saveStudioTheme, setStudioTheme } from './admin-theme.js'
 import { useAdminConfirm } from './admin-confirm.js'
 const askAdmin = useAdminConfirm()
@@ -23,7 +24,7 @@ import SearchableSelect from './SearchableSelect.vue'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import AdminPanelFinder from './AdminPanelFinder.vue'
 import AdminConfirm from './AdminConfirm.vue'
-import { Activity, Clapperboard, ListVideo, Search, Moon, Sun, SunDim, LayoutGrid, Film, Tags, CloudUpload, FolderOpen, Users, CreditCard, ShieldCheck, ReceiptText, Megaphone, ChartNoAxesCombined, MessageSquareText, MonitorPlay, Settings2, ScrollText, LogOut, ArrowUpRight, PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
+import { Activity, Clapperboard, ListVideo, Search, LayoutGrid, Film, Tags, CloudUpload, FolderOpen, Users, CreditCard, ShieldCheck, ReceiptText, Megaphone, ChartNoAxesCombined, MessageSquareText, MonitorPlay, Settings2, ScrollText, LogOut, ArrowUpRight, PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
 import AdminIcon from './AdminIcon.vue'
 import AdminSiteSwitcher from './AdminSiteSwitcher.vue'
 import ImagePicker from './ImagePicker.vue'
@@ -68,6 +69,8 @@ const workspaceKey='nova-admin-site'
 const selectedSite=ref(sessionStorage.getItem(workspaceKey)||location.hostname.replace(/^www\./,''))
 const siteOptions=ref([]),siteWorkspacesEnabled=ref(false)
 const workspace=computed(()=>siteOptions.value.find(s=>s.key===selectedSite.value)||{key:selectedSite.value,name:'NOVA'})
+const loginBrand = computed(() => selectedSite.value === 'glowsshort.com' ? 'GLOWS' :
+  selectedSite.value === 'novadramasshort.com' ? 'NOVA' : import.meta.env.VITE_SITE_NAME || 'NOVA')
 const homepage = computed(() => {
   const site = siteWorkspacesEnabled.value && siteOptions.value.find(s => s.key === selectedSite.value)
   return site && site.key !== location.hostname.replace(/^www\./, '') ? 'https://' + site.key + '/' : '/'
@@ -235,10 +238,7 @@ const panels = computed(()=>isOperator.value?[
   {id:'manager-analysis',name:'管理者数据分析',icon:'users',subtitle:'集中查看管理员已分配的数据与功能。',eyebrow:'MANAGER ANALYTICS'}
 ].filter(p=>can(p.id+'.view')):adminPanels)
 const theme = ref(restoreStudioTheme())
-const themes = [['day','日间',Sun], ['dim','柔和',SunDim], ['night','夜间',Moon]]
 function selectTheme(value) {
-  // ToggleGroup allows deselection. Always keep one active palette.
-  if (!value) return
   theme.value = value
   saveStudioTheme(value)
 }
@@ -823,7 +823,10 @@ onUnmounted(() => {
 <template>
   <AdminConfirm />
   <AdminLibraryPreview ref="libraryPreview" :api="api" />
-  <div class="admin-shell" lang="zh-CN" translate="no" :class="{ 'is-login': !user, 'dark-theme': theme !== 'day', 'studio-compact': compact && user, 'has-series-workspace': activePanel === 'storage' }">
+  <StudioLogin v-if="!user && !bootFailure && (!booting || loginBusy)"
+    v-model:username="adminUsername" v-model:password="adminPassword" :brand="loginBrand" :homepage="homepage"
+    :theme="theme" @update:theme="selectTheme" :busy="loginBusy" :error="error" @login="login" />
+  <div v-else class="admin-shell" lang="zh-CN" translate="no" :class="{ 'is-login': !user, 'dark-theme': theme !== 'day', 'studio-compact': compact && user, 'has-series-workspace': activePanel === 'storage' }">
     <aside v-if="user" class="studio-sidebar">
       <a :href="adminBase" class="studio-brand"><img src="/favicon.svg" alt="" /><div><b>{{ workspace.name }}<span> STUDIO</span></b><small>短剧内容管理平台</small></div></a>
       <AdminSiteSwitcher v-if="siteWorkspacesEnabled" :model-value="selectedSite" :sites="siteOptions" :disabled="busy" @update:model-value="switchSite" />
@@ -839,7 +842,7 @@ onUnmounted(() => {
       <div class="sidebar-bottom"><div class="sidebar-account"><span class="account-avatar">{{ (user.name || 'A').slice(0,1) }}</span><div><b>{{ user.name }}</b><small>{{ isOperator?'投手子账户':'内容运营' }}</small></div><button aria-label="退出登录" title="退出登录" @click="logout"><LogOut :size="17" /></button></div></div>
     </aside>
     <main class="admin-workspace" :data-view="user ? activePanel : 'login'">
-<header class="admin-header">
+<header v-if="user || bootFailure" class="admin-header">
   <div v-if="user" class="studio-title">
     <button class="rail-toggle" type="button" :aria-label="compact?'展开导航':'收起导航'" :title="compact?'展开导航':'收起导航'" @click="compact=!compact"><component :is="compact ? PanelLeftOpen : PanelLeftClose" :size="19" /></button>
     <div class="studio-heading">
@@ -847,22 +850,13 @@ onUnmounted(() => {
       <h1>{{ currentPanel.name }}</h1>
     </div>
   </div>
-  <div v-else class="studio-login-brand"><img src="/favicon.svg" alt="" width="32" /> {{ workspace.name }} Studio</div>
+  <div v-else class="studio-login-brand"><img src="/favicon.svg" alt="" width="32" /> {{ loginBrand }} Studio</div>
   <div class="admin-actions">
-    <ToggleGroupRoot class="studio-themes" type="single" orientation="horizontal" aria-label="后台配色"
-      :model-value="theme" @update:model-value="selectTheme">
-      <ToggleGroupItem v-for="[value,label,icon] in themes" :key="value" :value="value" class="studio-theme-toggle"
-        :data-theme-choice="value" :aria-label="label+'模式'" :title="label+'模式'">
-        <component :is="icon" :size="17" aria-hidden="true" /><span>{{ label }}</span>
-      </ToggleGroupItem>
-    </ToggleGroupRoot>
+    <StudioThemePicker :model-value="theme" @update:model-value="selectTheme" />
     <a :href="homepage" aria-label="返回前台" title="返回前台"><span>返回前台</span><ArrowUpRight :size="15" /></a><button v-if="user" class="mobile-logout" aria-label="退出登录" @click="logout"><LogOut :size="18" /></button></div>
 </header>
 <AdminPanelStatus v-if="booting" message="正在打开工作台…" />
 <AdminPanelStatus v-else-if="bootFailure && !user" :error="bootFailure" retryable @retry="load" />
-<section v-else-if="!user" class="login-layout">
-      <form class="admin-card admin-empty" @submit.prevent="login"><span class="login-shield"><AdminIcon name="shield" :size="24" /></span><h2>后台登录</h2><p class="studio-access-hint">{{ workspace.name }} · 内容与投放管理</p><label>后台账号<input v-model="adminUsername" autocomplete="username" placeholder="管理员或投手账号" /></label><label>登录密码<input v-model="adminPassword" type="password" autocomplete="current-password" placeholder="请输入登录密码" /></label><button class="admin-primary" :disabled="loginBusy">{{ loginBusy ? '正在登录…' : '登录' }}<AdminIcon name="chevron" :size="17" /></button><p v-if="error" class="admin-error" role="alert">{{ error }}</p><p class="login-footnote"><AdminIcon name="shield" :size="13" /> 仅限授权管理员及投手访问</p></form>
-    </section>
     <template v-else>
       <div v-if="!isOperator && activePanel === 'library' && catalogReady" class="admin-stats metric-tiles">
         <div :data-metric="metricTone('volume', overview.dramaCount)"><span class="stat-icon"><AdminIcon name="film" :size="22" /></span><div><span>短剧作品</span><strong>{{ overview.dramaCount }}<small>部</small></strong></div></div>

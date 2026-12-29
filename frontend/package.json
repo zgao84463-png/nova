@@ -13,6 +13,8 @@
     "@lucide/vue": "1.96.0",
     "@radix-ui/colors": "3.0.0",
     "@vitejs/plugin-vue": "^5.2.1",
+    "@vueuse/core": "14.4.0",
+    "animejs": "4.5.0",
     "chart.js": "4.6.4",
     "hls.js": "^1.6.13",
     "reka-ui": "2.12.0",

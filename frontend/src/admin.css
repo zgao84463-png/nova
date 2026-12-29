@@ -189,25 +189,6 @@
 .is-login { background:radial-gradient(ellipse at 5% 2%,#ede0f840,transparent 50%),var(--night-raised,#f8f6fb) }
 .is-login .admin-workspace { margin:0; max-width:1180px; padding:38px 45px; margin-inline:auto }
 .is-login .admin-header { margin-bottom:42px }.is-login .admin-header h1 { font-size:27px }
-.login-layout { display:grid; grid-template-columns:1fr 1fr; min-height:530px; background:var(--night-surface,#fff); border:1px solid var(--night-line,#ebe1f1); border-radius:18px; overflow:hidden; box-shadow:0 22px 70px #73409510 }
-.login-art { position:relative; overflow:hidden; background:radial-gradient(ellipse at 100% 0%,#745499 0,transparent 52%),radial-gradient(ellipse at 0 100%,#352550,transparent 70%),#251a39; padding:37px 42px; color:#dec9ef; display:flex; flex-direction:column }
-.login-art-label { color:#c3a7d899; font-size:11px; letter-spacing:.23em }
-.login-orbit { position:absolute; border:1px solid #bea1da1f; border-radius:50%; width:350px; height:350px; top:-60px; right:-100px; transform:rotate(-40deg) }
-.orbit-two { width:470px; height:470px; top:-120px; right:-160px; border-color:#bea1da12 }
-.login-emblem { position:relative; align-self:flex-end; margin-top:38px; margin-right:12px; padding:17px; border-radius:23px; background:#9e6dcc10; border:1px solid #d4ace625; transform:rotate(-13deg); box-shadow:0 25px 55px #0a05152b }
-.login-emblem img { display:block; width:97px; height:97px; border-radius:19px }
-.login-art-copy { margin-top:25px; position:relative }.login-story-dot { width:6px; height:6px; background:var(--night-accent-soft,#d3a5fb); display:block; border-radius:50%; box-shadow:0 0 0 4px #b689d31c; margin-bottom:17px }
-.login-art-copy h2 { font-size:35px; font-weight:500; line-height:1.6; letter-spacing:.04em; color:#ead5fc; margin:0 }
-.login-art-copy p { color:var(--night-muted,#b296c8); font-size:14px; line-height:2; margin:19px 0 34px }
-.login-art>small { margin-top:auto; color:var(--night-muted,#836893); letter-spacing:.12em; font-size:10px }
-.admin-empty { margin:0; padding:52px 48px 35px; border:0; border-radius:0; box-shadow:none; text-align:left; display:flex; flex-direction:column }
-.login-shield { display:grid; place-items:center; width:46px; height:46px; background:var(--night-subtle,#f4eafa); border:1px solid var(--night-line,#ecddf4); color:var(--night-accent,#b18acf); border-radius:12px; margin-bottom:21px }
-.admin-empty h2 { font-size:26px; margin:0 0 6px }.admin-empty .admin-kicker { color:var(--night-muted,#a082b3); font-size:11px; margin-bottom:8px }
-.admin-empty .admin-hint { margin:0 0 22px }
-.admin-empty label { margin-top:16px; font-size:14px }.admin-empty input { padding:13px; min-height:44px; margin-top:9px }
-.admin-empty .admin-primary { width:100%; margin-top:27px; padding:13px; justify-content:space-between; color:#fff; background:#9163c8 }
-.admin-empty .admin-error { padding:10px 12px; border:1px solid var(--night-line,#f1dce5); background:var(--night-raised,#fff6f9); border-radius:7px }
-.login-footnote { display:flex; justify-content:center; align-items:center; gap:5px; color:var(--night-muted,#94809f); font-size:12px; margin-top:27px }
 @media(min-width:1500px) { .library-layout { grid-template-columns:340px minmax(0,1fr) }.admin-workspace { padding-inline:48px }.drama-thumbnail { width:42px; height:55px }.form-grid { gap:22px 28px } }
 @media(max-width:1240px) { .studio-sidebar { width:196px; padding-inline:15px }.admin-workspace { margin-left:196px; padding:27px 23px 40px }.studio-brand b { font-size:16px }.studio-brand b span { font-size:13px }.studio-brand small { font-size:11px }.library-layout { grid-template-columns:235px minmax(0,1fr); gap:17px }.admin-stats>div { padding:19px 18px 32px; gap:12px }.taxonomy-grid { grid-template-columns:1fr }.admin-grid { grid-template-columns:1fr }.users-panel .section-head { flex-wrap:wrap }.users-panel .search-box { width:100% }.users-panel .search-box input { flex:1 } }
 @media(max-width:980px) { .studio-sidebar { width:180px; padding-inline:12px }.admin-workspace { margin-left:180px; padding:25px 20px 40px }.library-layout { grid-template-columns:1fr }.drama-list { position:static }.drama-list .drama-item { display:inline-flex; width:calc(50% - 6px); margin:3px; vertical-align:top }.stat-caption { right:15px; font-size:11px }.admin-stats>div { padding:19px 14px 30px; gap:10px }.stat-icon { width:37px; height:37px; border-radius:10px }.stat-icon svg { width:18px }.admin-stats strong { font-size:27px }.admin-stats>div>div>span { font-size:12px }.sidebar-account { gap:7px } }
@@ -228,7 +209,6 @@
   .job-row { grid-template-columns:minmax(0,1fr) 50px 27px 42px; gap:7px }.job-row strong { font-size:13px }.job-row small { font-size:11px }
   .users-panel { padding:0 }.users-panel>.section-head { padding:19px 18px }.search-box { gap:6px }.search-box input { min-width:0; width:100%; flex-basis:100%!important }.search-box select { flex:1 }.table-wrap th,.table-wrap td { padding:13px 15px }.pagination { padding:15px 17px; flex-wrap:wrap }
   .is-login .admin-workspace { padding:25px 18px }.is-login .admin-header { margin-bottom:22px }.is-login .admin-header h1 { font-size:24px }.is-login .admin-actions a { white-space:nowrap }
-  .login-layout { grid-template-columns:1fr; border-radius:14px; min-height:0 }.login-art { min-height:190px; padding:25px 27px }.login-art-label { font-size:10px }.login-emblem { position:absolute; right:18px; top:37px; margin:0; padding:12px; border-radius:18px }.login-emblem img { width:64px; height:64px; border-radius:12px }.login-art-copy { margin-top:18px }.login-art-copy h2 { font-size:26px; line-height:1.7 }.login-story-dot { margin-bottom:11px; width:4px; height:4px }.login-art-copy p,.login-art>small { display:none }.admin-empty { padding:29px 27px }.login-shield { width:36px; height:36px; margin-bottom:15px; border-radius:10px }.login-shield svg { width:20px }.admin-empty h2 { font-size:24px }.admin-empty .admin-hint { margin-bottom:9px }.admin-empty input { min-height:43px; padding:12px }.admin-empty .admin-primary { padding:13px }
 }
 @media(max-width:380px) { .studio-nav button { font-size:12px; gap:4px }.studio-nav svg { width:13px }.admin-workspace { padding-inline:12px }.drama-list .drama-item { width:100% }.form-grid { grid-template-columns:1fr }.wide { grid-column:auto }.form-footer>span { display:none }.form-footer .admin-primary { width:100% } }
 @media(prefers-reduced-motion:reduce) { .admin-shell * { transition:none!important } }/* Readability and selected tag feedback. */
