@@ -1,5 +1,7 @@
 <script setup>
 import StudioMetricLegend from './StudioMetricLegend.vue'
+import { changedFilters } from './system-query.js'
+import { downloadCsv } from './admin-csv.js'
 import { useReportPage } from './report-page.js'
 import { metricTone, fieldTone, metricCategory } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
@@ -27,8 +29,12 @@ const collectedDay = computed(()=>adminDay(report.value?.collectedSince || null)
 const filters = reactive({...defaults(), ...inherited, ...props.drillScope}), applied = ref(defaults()), report = ref(null)
 const groupPage = useReportPage(props.api, '/api/admin/watch/groups')
 const sessionPage = useReportPage(props.api, '/api/admin/watch/sessions')
-const {result:groups, busy:groupBusy, error:groupError, blocked:groupBlocked} = groupPage
-const {result:sessions, busy:sessionBusy, error:sessionError, blocked:sessionBlocked} = sessionPage
+const {result:groups, busy:groupBusy, error:groupError} = groupPage
+const {result:sessions, busy:sessionBusy, error:sessionError} = sessionPage
+const draft = computed(() => ({ ...filters, q: filters.q.trim() }))
+const dirty = computed(() => changedFilters(draft.value, applied.value))
+const groupBlocked = computed(() => dirty.value || groupPage.blocked.value)
+const sessionBlocked = computed(() => dirty.value || sessionPage.blocked.value)
 const dimension = ref(props.drillScope ? 'episode' : 'drama'), groupSort = ref('sessions'), sessionSort = ref('started')
 const busy = ref(false), error = ref(''), metric = ref('sessions')
 const summary = computed(() => report.value?.summary || {})
@@ -93,7 +99,7 @@ function query() {
     error.value = '请选择一年内的有效日期范围'
     return
   }
-  applied.value = { ...filters, q: filters.q.trim() }
+  applied.value = draft.value
   if(!props.drillScope && review) review.watch={from:filters.from,to:filters.to,dramaId:filters.dramaId}
   return Promise.all([loadSummary(), loadGroups(1,groups.value.size,true), loadSessions(1,sessions.value.size,true)])
 }
@@ -107,10 +113,8 @@ function drill(row) {
 function exportPage() {
   if (!can('watch.export') || sessionBlocked.value || !sessions.value.items.length) return
   const columns = ['用户','邮箱','账户类型','短剧','集数','开始时间UTC−7','退出时间UTC−7','最后上报UTC−7','退出位置秒','视频时长秒','观看时长秒','离开方式']
-  const escape = v => '"' + String(v ?? '').replace(/^[=+@\-\t\r]/, "'$&").replaceAll('"', '""') + '"'
   const rows = sessions.value.items.map(row => [row.name,row.email,row.accountKind,watchDramaTitle(row),row.episode,watchDate(row.startedAt),watchDate(row.exitedAt),watchDate(row.lastSeenAt),row.position,row.duration,row.watchedSeconds,watchStates[row.state] || row.state])
-  const url = URL.createObjectURL(new Blob(['\uFEFF' + [columns,...rows].map(row => row.map(escape).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }))
-  const link = document.createElement('a'); link.href = url; link.download = '观看明细-' + applied.value.from + '.csv'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+  downloadCsv([columns, ...rows], '观看明细-' + applied.value.from + '.csv')
 }
 onMounted(query)
 onBeforeUnmount(() => { generation++ })
@@ -130,6 +134,7 @@ onBeforeUnmount(() => { generation++ })
       </div>
       <div class="watch-filters"><label>短剧<SearchableSelect drama v-model="filters.dramaId" :options="dramas" placeholder="全部短剧" @update:model-value="filters.episode = ''" /></label><label>分集编号<input v-model="filters.episode" type="number" min="1" step="1" placeholder="全部分集" /></label><label>账户类型<select v-model="filters.accountKind"><option value="">全部账户</option><option value="GUEST">游客</option><option value="EMAIL">邮箱</option><option value="GOOGLE">Google</option></select></label><label>离开方式 / 状态<select v-model="filters.state"><option value="">全部状态</option><option v-for="(name, key) in watchStates" :key="key" :value="key">{{ name }}</option></select></label><label>用户 / 邮箱 / 剧名<input v-model="filters.q" maxlength="255" placeholder="输入关键词" /></label><div class="watch-actions"><button class="admin-primary" :disabled="busy">查询</button><button type="button" class="admin-secondary" :disabled="busy" @click="reset">重置</button></div></div>
 
+      <p v-if="dirty" class="admin-hint" role="status">筛选已修改，请查询后再查看明细、翻页或导出。</p>
       <details class="watch-definition"><summary><Info :size="15" />观看统计口径</summary><p class="admin-hint">新功能上线后开始采集，历史播放进度不计入本报表。退出信号可能因断网或浏览器被强制关闭而丢失。超过 2 分钟未上报的会话标记为“未收到退出信号”，最后上报时间不等于退出时间。切到后台单独标记。<span v-if="report?.collectedSince">首次采集：{{ watchDate(report.collectedSince) }} UTC−7。</span></p></details>
     </form>
     <p v-if="error" class="admin-error" role="alert">
@@ -175,7 +180,7 @@ onBeforeUnmount(() => { generation++ })
       </section>
       <section class="admin-card"><h2><ChartBar :size="18" />离开时的播放位置</h2><p class="admin-hint">相对于当前分集总时长；不含正常结束和切集。</p><div v-for="item in positions" :key="item.key" class="watch-position"><span>{{ item.label }}</span><div><i :style="{ width: item.percent + '%' }"></i></div><b :data-metric="metricTone('volume',item.count)">{{ number(item.count) }}</b></div><div class="watch-state-tags"><span v-for="row in report?.states || []" :key="row.state">{{ watchStates[row.state] || row.state }} <b :data-metric="metricTone('volume',row.total)">{{ number(row.total) }}</b></span></div></section>
     </div>
-    <section v-if="!drillScope || innerTab==='episodes'" class="admin-card"><div class="section-head"><div><h2><MonitorPlay :size="18" />剧集 / 分集表现</h2><p class="admin-hint">“查看”可深入该短剧或分集。观看人数按账户去重；同一人重复播放会产生多个会话。</p></div><div class="watch-actions"><select v-if="!drillScope" v-model="dimension" aria-label="观看分组" @change="loadGroups()"><option value="drama">按短剧</option><option value="episode">按分集</option></select><select v-model="groupSort" aria-label="分组排序" @change="loadGroups()"><option value="sessions">播放会话从高到低</option><option value="viewers">观看人数从高到低</option><option value="watched">观看时长从高到低</option><option value="exits">离开次数从高到低</option><option value="completion">播放结束率从高到低</option></select></div></div>
+    <section v-if="!drillScope || innerTab==='episodes'" class="admin-card"><div class="section-head"><div><h2><MonitorPlay :size="18" />剧集 / 分集表现</h2><p class="admin-hint">“查看”可深入该短剧或分集。观看人数按账户去重；同一人重复播放会产生多个会话。</p></div><div class="watch-actions"><select v-if="!drillScope" v-model="dimension" aria-label="观看分组" :disabled="dirty" @change="loadGroups()"><option value="drama">按短剧</option><option value="episode">按分集</option></select><select v-model="groupSort" aria-label="分组排序" :disabled="dirty" @change="loadGroups()"><option value="sessions">播放会话从高到低</option><option value="viewers">观看人数从高到低</option><option value="watched">观看时长从高到低</option><option value="exits">离开次数从高到低</option><option value="completion">播放结束率从高到低</option></select></div></div>
       <StudioTableFocus adaptive title="观看分组" :page="groups.page" :total="groups.total" :error="error">
       <p v-if="groupError" class="admin-error" role="alert">
         分组读取失败，{{ groupError }} <span v-if="groupPage.query">以下为上次结果，暂不可操作。</span>
@@ -184,7 +189,7 @@ onBeforeUnmount(() => { generation++ })
       <div class="table-wrap" :aria-busy="groupBusy"><table><thead><tr><th>短剧 / 分集</th><th data-metric="people">观看人数</th><th data-metric="volume">播放会话</th><th data-metric="duration">观看时长</th><th data-metric="duration">平均时长</th><th data-metric="rate">播放结束率</th><th data-metric="rate">到达 95% 位置</th><th data-metric="volume">离开次数</th><th data-metric="rate">平均离开位置</th><th>操作</th></tr></thead><tbody><tr v-for="row in groups.items" :key="row.dramaId + ':' + (row.episode || '')"><td class="watch-title">{{ watchDramaTitle(row) }}<small v-if="row.episode">EP.{{ row.episode }}</small></td><td :data-metric="fieldTone('viewers',row.viewers)">{{ number(row.viewers) }}</td><td :data-metric="fieldTone('sessions',row.sessions)">{{ number(row.sessions) }}</td><td :data-metric="fieldTone('watchedSeconds',row.watchedSeconds)">{{ watchTime(row.watchedSeconds) }}</td><td :data-metric="fieldTone('averageSeconds',row.averageSeconds)">{{ watchTime(row.averageSeconds) }}</td><td :data-metric="metricTone('rate',row.sessions ? row.completed : null)">{{ watchPercent(row.completed, row.sessions) }}</td><td :data-metric="metricTone('rate',row.sessions ? row.reached95 : null)">{{ watchPercent(row.reached95, row.sessions) }}</td><td :data-metric="fieldTone('exits',row.exits)">{{ number(row.exits) }}</td><td :data-metric="metricTone('rate',row.averageExitPercent)">{{ row.averageExitPercent == null ? '—' : Number(row.averageExitPercent).toFixed(1) + '%' }}</td><td><button class="admin-secondary" :disabled="groupBlocked" aria-haspopup="dialog" @click="drill(row)">查看</button></td></tr><tr v-if="!groups.items.length"><td colspan="10" class="admin-hint">{{ groupBusy ? '正在查询…' : groupError ? '分组暂不可用' : '此范围暂无观看数据' }}</td></tr></tbody></table></div><AdminPagination :page="groups.page" :size="groups.size" :total="groups.total" :busy="groupBlocked || busy" @update:page="loadGroups($event)" @update:size="loadGroups(1, $event)" />
       </StudioTableFocus>
     </section>
-    <section v-if="can('watch.details') && (!drillScope || innerTab==='sessions')" class="admin-card"><div class="section-head"><div><h2><Users :size="18" />用户观看明细</h2><p class="admin-hint">位置是视频内时间点，观看时长是该会话实际播放时间，两者可因拖动进度而不同。所有时间均为 UTC−7。</p></div><div class="watch-actions"><select v-model="sessionSort" aria-label="观看明细排序" @change="loadSessions()"><option value="started">最近开始</option><option value="exit">最近退出 / 上报</option><option value="watched">观看时长从高到低</option></select><button v-if="can('watch.export')" class="admin-secondary" :disabled="sessionBlocked || !sessions.items.length" @click="exportPage">导出当前页</button></div></div>
+    <section v-if="can('watch.details') && (!drillScope || innerTab==='sessions')" class="admin-card"><div class="section-head"><div><h2><Users :size="18" />用户观看明细</h2><p class="admin-hint">位置是视频内时间点，观看时长是该会话实际播放时间，两者可因拖动进度而不同。所有时间均为 UTC−7。</p></div><div class="watch-actions"><select v-model="sessionSort" aria-label="观看明细排序" :disabled="dirty" @change="loadSessions()"><option value="started">最近开始</option><option value="exit">最近退出 / 上报</option><option value="watched">观看时长从高到低</option></select><button v-if="can('watch.export')" class="admin-secondary" :disabled="sessionBlocked || !sessions.items.length" @click="exportPage">导出当前页</button></div></div>
       <StudioTableFocus adaptive title="观看会话" :page="sessions.page" :total="sessions.total" :error="error">
       <p v-if="sessionError" class="admin-error" role="alert">
         明细读取失败，{{ sessionError }} <span v-if="sessionPage.query">以下为上次结果，暂不可操作。</span>

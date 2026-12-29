@@ -35,6 +35,8 @@ const chart=computed(()=>{const max=Math.max(0,...trend.value.map(v=>v.value));r
 const quickActive=computed(()=>{const today=dateInZone(new Date(),filters.timezone);const yesterday=adminRange(1,1).from;if(filters.from===yesterday&&filters.to===yesterday)return -1;if(filters.to!==today)return 0;return Math.round((Date.parse(today)-Date.parse(filters.from))/86400000)+1})
 const queryForm=ref(null)
 const dirty=computed(()=>changedFilters(filters, applied.value))
+const paidOnly = computed(() => filters.dateField === 'paid' || filters.purchaseType === 'ACTIVE')
+const incompatibleStatus = value => paidOnly.value && value !== '' && value !== 'PAID'
 const blocked=computed(()=>busy.value || listBusy.value || dirty.value || !!error.value || !report.value)
 function focusQuery(){
   queryForm.value?.scrollIntoView({block:'start'})
@@ -47,6 +49,7 @@ function valid(){if(!filters.from||!filters.to||filters.to<filters.from||(Date.p
 // own page while the operator has not edited the filters again.
 async function readOrders(nextStatus, page, size, refresh) {
   if (request || !valid()) return
+  if (incompatibleStatus(nextStatus)) nextStatus = 'PAID'
   const snapshot = { ...filters }
   request = new AbortController()
   const { signal } = request
@@ -185,8 +188,9 @@ onUnmounted(()=>request?.abort())
       <p v-if="error" class="orders-error">{{ error }}</p>
     </form>
     <section class="admin-card orders-list" :aria-busy="listBusy||busy">
-      <div class="section-head"><nav class="orders-tabs" aria-label="订单状态"><button v-for="[value,label] in [['','全部订单'],['PAID','已支付订单'],['UNPAID','未支付订单'],['PENDING','待支付'],['EXPIRED','已过期'],['CANCELLED','已取消']]" :key="value" :class="{active:status===value}" :disabled="busy||listBusy" @click="changeStatus(value)">{{ label }}</button></nav><div class="order-table-tools">
+      <div class="section-head"><nav class="orders-tabs" aria-label="订单状态"><button v-for="[value,label] in [['','全部订单'],['PAID','已支付订单'],['UNPAID','未支付订单'],['PENDING','待支付'],['EXPIRED','已过期'],['CANCELLED','已取消']]" :key="value" :class="{active:status===value}" :disabled="busy || listBusy || incompatibleStatus(value)" @click="changeStatus(value)">{{ label }}</button></nav><div class="order-table-tools">
         <button class="admin-secondary" :disabled="blocked||!orders.items.length" @click="exportPage"><Download :size="15"/>导出当前页</button></div></div>
+      <p v-if="paidOnly" class="admin-hint" role="status">按支付时间或主动付款筛选时，只能查询已支付订单。查看未支付订单请改用创建时间并取消主动付款筛选。</p>
       <StudioTableFocus title="订单列表" :subtitle="applied.from+' 至 '+applied.to+' · UTC−7 · '+applied.currency" :page="orders.page" :error="error">
       <template #heading><p class="admin-hint"><strong v-if="applied.purchaseType==='ACTIVE'">当前列表仅含主动付款，请对照上方「当日充值总金额」。</strong>下单与注册日期、订单类型和支付状态用于筛选列表。游客按首次进入结账的时间注册。注册日按 UTC−7 比较，非注册当日下单只含注册日之后创建的订单。未支付包括待支付、已取消、已过期。列表按{{ applied.dateField==='created'?'创建':'支付' }}时间筛选。</p></template>
       <div class="table-wrap studio-order-scroll" tabindex="0" role="region" aria-label="订单列表"><table><thead><tr><th>订单 / 用户</th><th>套餐 / 类型</th><th class="studio-money" data-metric="income">金额</th><th>状态</th><th>支付模式</th><th>投手 / 来源</th><th>创建 / 支付时间</th><th>操作</th></tr></thead><tbody>

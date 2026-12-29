@@ -9,7 +9,9 @@ import { adminDate } from './admin-time.js'
 import AdminPagination from './AdminPagination.vue'
 import { usePagination } from './use-pagination.js'
 import SearchableSelect from './SearchableSelect.vue'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { changedFilters, createSystemRead, emptyPage, queryUrl } from './system-query.js'
+import SystemReadNotice from './SystemReadNotice.vue'
 import { runUploadPool, sendVideoFile, appendFiles, renumberFiles, uploadConflictNote } from './upload-pool.js'
 import AdminIcon from './AdminIcon.vue'
 import HlsPlayer from './HlsPlayer.vue'
@@ -184,10 +186,15 @@ async function bindObjects() {
   } catch (e) { error.value = e.message } finally { working.value = false }
 }
 async function retry(job) {
-  if (working.value) return
+  if (tasksBlocked.value) return
   working.value = true; error.value = ''
-  try { await props.api(`/api/admin/jobs/${job.id}/retry`, { method: 'POST' }); message.value = '任务已重新提交'; emit('refresh') }
-  catch (e) { error.value = e.message } finally { working.value = false }
+  try {
+    await props.api(`/api/admin/jobs/${job.id}/retry`, { method: 'POST' })
+    if (disposed) return
+    message.value = '任务已重新提交'
+    emit('refresh')
+    await loadTasks()
+  } catch (e) { error.value = e.message } finally { working.value = false }
 }
 async function configureCors() {
   if (working.value) return
@@ -202,20 +209,28 @@ async function migrateLocal() {
   catch (e) { error.value = e.message } finally { working.value = false }
 }
 const filePager=usePagination(files),objectPager=usePagination(objects),bindingPager=usePagination(queuedObjects)
-const taskPage=ref({items:[],total:0,page:1,size:20}),taskBusy=ref(false)
-const taskQuery=ref(''),taskStatus=ref(''),taskDrama=ref(''),taskFrom=ref(''),taskTo=ref('')
-const taskFilters=()=>({q:taskQuery.value,status:taskStatus.value,dramaId:taskDrama.value,from:taskFrom.value,to:taskTo.value})
-const appliedTaskFilters=ref(taskFilters())
-function searchTasks(){appliedTaskFilters.value=taskFilters();return loadTasks(1)}
-function resetTasks(){taskQuery.value='';taskStatus.value='';taskDrama.value='';taskFrom.value='';taskTo.value='';return searchTasks()}
-let taskVersion=0
-async function loadTasks(page=taskPage.value.page,size=taskPage.value.size){if(props.mode==='storage')return;const version=++taskVersion;taskBusy.value=true;try{const result=await props.api('/api/admin/search/jobs?'+new URLSearchParams({...appliedTaskFilters.value,page,size}));if(!disposed&&version===taskVersion)taskPage.value=result}catch(e){error.value=e.message}finally{if(version===taskVersion)taskBusy.value=false}}
-watch(()=>props.jobs,()=>loadTasks())
-onMounted(async () => {
-  try { config.value = await props.api('/api/admin/storage/config'); if (props.mode === 'storage' && config.value.enabled) await loadObjects();else await loadTasks() }
-  catch (e) { error.value = e.message }
+const taskDefaults = () => ({ q: '', status: '', dramaId: '', from: '', to: '' })
+const taskFilters = reactive(taskDefaults())
+const taskRead = createSystemRead(props.api, args => queryUrl('/api/admin/search/jobs', args), emptyPage())
+const taskPage = computed(() => taskRead.data)
+const taskDirty = computed(() => changedFilters(taskFilters, taskRead.applied))
+const tasksBlocked = computed(() => working.value || taskRead.busy || taskDirty.value || !!taskRead.error)
+function loadTasks(page = taskPage.value.page, size = taskPage.value.size, filters = taskRead.applied || taskFilters) {
+  return taskRead.run({ ...filters, page, size })
+}
+function searchTasks() { return loadTasks(1, taskPage.value.size, taskFilters) }
+function resetTasks() { Object.assign(taskFilters, taskDefaults()); return searchTasks() }
+watch(() => props.jobs, () => {
+  if (taskRead.applied && !tasksBlocked.value) void loadTasks()
 })
-onUnmounted(() => { disposed = true; activeRequests.forEach(xhr => xhr.abort()) })
+onMounted(async () => {
+  if (props.mode !== 'storage') void loadTasks()
+  try {
+    config.value = await props.api('/api/admin/storage/config')
+    if (props.mode === 'storage' && config.value.enabled) await loadObjects()
+  } catch (e) { error.value = e.message }
+})
+onUnmounted(() => { disposed = true; taskRead.clear(); activeRequests.forEach(xhr => xhr.abort()) })
 </script>
 
 <template>
@@ -254,7 +269,21 @@ onUnmounted(() => { disposed = true; activeRequests.forEach(xhr => xhr.abort()) 
       <AdminPagination v-model:page="objectPager.page.value" v-model:size="objectPager.size.value" :total="objects.length" /><p class="admin-hint">分页显示已加载对象；继续加载后总数更新，跨页选择会保留。</p>
       <button v-if="nextToken" class="admin-secondary media-load-more" :disabled="loading || working" @click="loadObjects(true)">加载更多文件</button>
     </section>
-    <section v-else class="admin-card"><div class="section-head"><div><h2 class="studio-panel-title"><ListVideo :size="18" />剧集处理任务</h2></div><button class="admin-secondary" :disabled="taskBusy" @click="loadTasks()">刷新</button></div><form class="admin-filter-grid" @submit.prevent="searchTasks"><label>名称 / 文件 / 任务编号<input v-model="taskQuery" maxlength="255" placeholder="搜索任务" /></label><label>处理状态<SearchableSelect v-model="taskStatus" :options="[{value:'',label:'全部状态'},...Object.entries(statuses).map(([value,label])=>({value,label}))]" /></label><label>所属短剧<SearchableSelect drama v-model="taskDrama" :options="[{value:'',label:'全部短剧'},...(dramas||[]).map(d=>({value:d.id,label:d.title,keywords:d.en}))]" /></label><AdminDateRange v-model:from="taskFrom" v-model:to="taskTo" label="创建日期" :disabled="taskBusy" optional @change="searchTasks" /><button class="admin-secondary" :disabled="taskBusy">查询</button><button type="button" class="admin-secondary" :disabled="taskBusy" @click="resetTasks">重置</button></form><p v-if="!taskPage.items.length" class="admin-hint">没有符合条件的处理任务。</p><div v-for="job in taskPage.items" :key="job.id" class="job-row"><div><strong>#{{ job.id }} · 第 {{ job.episodeNumber }} 集 · {{ job.title }}</strong><small>{{ job.originalName }}</small><small v-if="job.errorMessage" class="admin-error">{{ job.errorMessage }}</small></div><div class="job-progress"><span :style="{ width: (job.progress || 0) + '%' }"></span></div><b>{{ job.progress || 0 }}%</b><em :class="'job-' + job.status.toLowerCase()">{{ statuses[job.status] || job.status }}</em><button v-if="job.status === 'FAILED' && job.sourcePath?.startsWith('r2:')" class="admin-secondary compact-button" :disabled="working" @click="retry(job)">重试</button></div><AdminPagination :page="taskPage.page" :size="taskPage.size" :total="taskPage.total" :busy="taskBusy" @update:page="loadTasks($event)" @update:size="loadTasks(1,$event)" /></section>
+    <section v-else class="admin-card">
+      <div class="section-head"><div><h2 class="studio-panel-title"><ListVideo :size="18" />剧集处理任务</h2></div><button class="admin-secondary" :disabled="tasksBlocked" @click="loadTasks()">刷新</button></div>
+      <form class="admin-filter-grid" @submit.prevent="searchTasks">
+        <label>名称 / 文件 / 任务编号<input v-model.trim="taskFilters.q" maxlength="255" placeholder="搜索任务" /></label>
+        <label>处理状态<SearchableSelect v-model="taskFilters.status" :options="[{value:'',label:'全部状态'},...Object.entries(statuses).map(([value,label])=>({value,label}))]" /></label>
+        <label>所属短剧<SearchableSelect drama v-model="taskFilters.dramaId" :options="[{value:'',label:'全部短剧'},...(dramas||[]).map(d=>({value:d.id,label:d.title,keywords:d.en}))]" /></label>
+        <AdminDateRange v-model:from="taskFilters.from" v-model:to="taskFilters.to" label="创建日期" :disabled="taskRead.busy || working" optional @change="searchTasks" />
+        <button class="admin-secondary" :disabled="taskRead.busy || working">查询</button><button type="button" class="admin-secondary" :disabled="taskRead.busy || working" @click="resetTasks">重置</button>
+      </form>
+      <SystemReadNotice :query="taskRead" label="剧集处理任务" />
+      <p v-if="taskDirty && !taskRead.busy && !taskRead.error" class="admin-hint" role="status">筛选已修改，请查询后再翻页或重试任务。</p>
+      <p v-if="!taskPage.items.length && !taskRead.error" class="admin-hint">{{ taskRead.busy ? '正在查询…' : '没有符合条件的处理任务。' }}</p>
+      <div v-for="job in taskPage.items" :key="job.id" class="job-row"><div><strong>#{{ job.id }} · 第 {{ job.episodeNumber }} 集 · {{ job.title }}</strong><small>{{ job.originalName }}</small><small v-if="job.errorMessage" class="admin-error">{{ job.errorMessage }}</small></div><div class="job-progress"><span :style="{ width: (job.progress || 0) + '%' }"></span></div><b>{{ job.progress || 0 }}%</b><em :class="'job-' + job.status.toLowerCase()">{{ statuses[job.status] || job.status }}</em><button v-if="job.status === 'FAILED' && job.sourcePath?.startsWith('r2:')" class="admin-secondary compact-button" :disabled="tasksBlocked" @click="retry(job)">重试</button></div>
+      <AdminPagination :page="taskPage.page" :size="taskPage.size" :total="taskPage.total" :busy="tasksBlocked" @update:page="loadTasks($event)" @update:size="loadTasks(1,$event)" />
+    </section>
     <StudioDialog v-if="preview" title="视频文件预览" :subtitle="basename(preview.key)" :error="error" size="wide" stable @close="preview=null">
       <div class="studio-video"><HlsPlayer v-if="/\.(mp4|webm|m3u8)$/i.test(preview.key)" :src="previewUrl(preview)" @error="error = '预览失败，请检查片源和播放域名访问权限'" /><p v-else class="admin-hint">此文件请先生成 HLS 再在浏览器中预览。</p><a :href="previewUrl(preview)" target="_blank" rel="noopener noreferrer">{{ previewUrl(preview) }}</a></div>
     </StudioDialog>

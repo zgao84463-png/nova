@@ -13,7 +13,7 @@ import AdminIcon from './AdminIcon.vue'
 import HlsPlayer from './HlsPlayer.vue'
 import ImagePicker from './ImagePicker.vue'
 import { imageUrl } from './image-url.js'
-import { runUploadPool, sendVideoFile, uploadProgress } from './upload-pool.js'
+import { runUploadPool, sendVideoFile, uploadProgress, uploadConflictNote } from './upload-pool.js'
 import './series-storage.css'
 
 const props = defineProps({ api: Function, dramas: Array, tags: Object })
@@ -38,6 +38,13 @@ const uploadConcurrency = ref(3)
 const startNumber = ref(1)
 const dragOver = ref(false)
 const bindForm = ref(null)
+const bindTarget = computed(() => props.dramas?.find(drama => drama.id === bindForm.value?.dramaId))
+watch(() => {
+  const form = bindForm.value
+  return form && [form.mode, form.dramaId, ...form.entries.map(item => item.number)]
+}, () => {
+  if (bindForm.value) bindForm.value.replace = false
+}, { flush: 'sync' })
 const preview = ref(null)
 const fileInput = ref(null)
 const folderInput = ref(null)
@@ -202,16 +209,23 @@ async function uploadAll() {
 function startBind() {
   if (!readyAssets.value.length || uploading.value) return
   error.value = ''
-  bindForm.value = { mode: selected.value.dramaId ? 'existing' : 'new', dramaId: selected.value.dramaId || props.dramas[0]?.id || '', title: selected.value.title, image: selected.value.image, en: '', genre: '', tags: '', replace: false, entries: readyAssets.value.map(item => ({ assetId: item.id, number: item.number, title: item.title, originalName: item.originalName })) }
+  bindForm.value = { mode: selected.value.dramaId ? 'existing' : 'new', dramaId: selected.value.dramaId || '', title: selected.value.title, image: selected.value.image, en: '', genre: '', tags: '', replace: false, entries: readyAssets.value.map(item => ({ assetId: item.id, number: item.number, title: item.title, originalName: item.originalName })) }
 }
 async function bindSeries() {
   if (busy.value || imageBusy.value || !bindForm.value) return
   const form = bindForm.value
-  if (form.mode === 'existing' && !form.dramaId) { error.value = '请选择要绑定的短剧'; return }
-  if (form.replace && !(await askAdmin('确认替换同集数片源？新 HLS 全部完成后才更新片源。', '替换片源', true))) return
+  const target = form.mode === 'existing' ? bindTarget.value : null
+  if (form.mode === 'existing' && !target) { error.value = '请选择要绑定的短剧'; return }
+  if (target && form.replace) {
+    const files = form.entries.map(item => ({ number: item.number, file: { name: item.originalName } }))
+    if (!await askAdmin(uploadConflictNote(target, files), '替换片源', true)) {
+      form.replace = false
+      return
+    }
+  }
   busy.value = true; error.value = ''
   try {
-    selected.value = await props.api(`/api/admin/storage/series/${selected.value.id}/bind`, jsonRequest('POST', { ...form, dramaId: form.mode === 'existing' ? Number(form.dramaId) : null, tags: form.tags.split(/[,，\n]/).map(tag => tag.trim()).filter(Boolean) }))
+    selected.value = await props.api(`/api/admin/storage/series/${selected.value.id}/bind`, jsonRequest('POST', { ...form, dramaId: target?.id ?? null, replace: !!target && form.replace, tags: form.tags.split(/[,，\n]/).map(tag => tag.trim()).filter(Boolean) }))
     bindForm.value = null; uploadOpen.value = false; queue.value = []; message.value = '短剧已绑定，各集已加入 HLS 队列，处理成功后自动发布'; emit('refresh')
   } catch (e) { error.value = e.message } finally { busy.value = false }
 }
@@ -323,7 +337,7 @@ onUnmounted(() => { disposed = true; clearInterval(pollTimer); window.removeEven
     <StudioDialog v-if="bindForm" title="绑定短剧并生成剧集" :subtitle="selected.title" size="wide" stable
       :locked="busy || imageBusy" :error="error" @close="bindForm=null;error=''">
       <form class="studio-form" @submit.prevent="bindSeries">
-        <div v-if="!selected.dramaId" class="series-bind-mode"><button type="button" :class="{ active: bindForm.mode === 'new' }" @click="bindForm.mode = 'new'">新建短剧</button><button type="button" :class="{ active: bindForm.mode === 'existing' }" @click="bindForm.mode = 'existing'">绑定已有短剧</button></div><template v-if="bindForm.mode === 'new'"><div class="form-grid"><label>短剧名称<input v-model="bindForm.title" maxlength="120" required /></label><label>英文名称<input v-model="bindForm.en" maxlength="160" /></label><label>类型<SearchableSelect v-model="bindForm.genre" :options="[{ value: '', label: '暂不设置' }, ...(tags?.genres || []).map(v => ({ value: v, label: v }))]" placeholder="暂不设置" search-placeholder="搜索类型…" aria-label="类型" /></label><label>标签<input v-model="bindForm.tags" placeholder="多个标签用逗号分隔" /></label></div><ImagePicker v-model="bindForm.image" :api="api" :disabled="busy" @busy="imageBusy = $event" /></template><label v-else>绑定到片库短剧<SearchableSelect drama v-model="bindForm.dramaId" :disabled="!!selected.dramaId" required :options="(dramas || []).map(d => ({ value: d.id, label: d.title, keywords: d.en }))" placeholder="选择短剧" search-placeholder="搜索短剧名称或编号…" aria-label="绑定到片库短剧" /></label><p class="admin-hint">确认原片与集数的对应关系。新建短剧默认沿用文件夹海报，也可单独选择图片。</p><div class="series-bind-entries"><div v-for="entry in bindPager.items.value" :key="entry.assetId"><span :title="entry.originalName">{{ entry.originalName }}</span><label>集数<input v-model.number="entry.number" type="number" min="1" max="100000" required /></label><label>标题<input v-model="entry.title" maxlength="160" required /></label></div></div><AdminPagination v-model:page="bindPager.page.value" v-model:size="bindPager.size.value" :total="bindForm.entries.length" /><label v-if="bindForm.mode === 'existing'" class="check-label"><input v-model="bindForm.replace" type="checkbox" />替换对应集数的已有片源</label><div class="studio-form-actions"><span>{{ bindForm.entries.length }} 集 · 自动转码为 HLS</span><button class="admin-primary" :disabled="busy || imageBusy">{{ busy ? '提交中…' : '确认绑定并生成剧集' }}</button></div>
+        <div v-if="!selected.dramaId" class="series-bind-mode"><button type="button" :class="{ active: bindForm.mode === 'new' }" @click="bindForm.mode = 'new'">新建短剧</button><button type="button" :class="{ active: bindForm.mode === 'existing' }" @click="bindForm.mode = 'existing'">绑定已有短剧</button></div><template v-if="bindForm.mode === 'new'"><div class="form-grid"><label>短剧名称<input v-model="bindForm.title" maxlength="120" required /></label><label>英文名称<input v-model="bindForm.en" maxlength="160" /></label><label>类型<SearchableSelect v-model="bindForm.genre" :options="[{ value: '', label: '暂不设置' }, ...(tags?.genres || []).map(v => ({ value: v, label: v }))]" placeholder="暂不设置" search-placeholder="搜索类型…" aria-label="类型" /></label><label>标签<input v-model="bindForm.tags" placeholder="多个标签用逗号分隔" /></label></div><ImagePicker v-model="bindForm.image" :api="api" :disabled="busy" @busy="imageBusy = $event" /></template><label v-else>绑定到片库短剧<SearchableSelect drama v-model="bindForm.dramaId" :disabled="!!selected.dramaId" required :options="(dramas || []).map(d => ({ value: d.id, label: d.title, keywords: d.en }))" placeholder="选择短剧" search-placeholder="搜索短剧名称或编号…" aria-label="绑定到片库短剧" /></label><p class="admin-hint">确认原片与集数的对应关系。新建短剧默认沿用文件夹海报，也可单独选择图片。</p><div class="series-bind-entries"><div v-for="entry in bindPager.items.value" :key="entry.assetId"><span :title="entry.originalName">{{ entry.originalName }}</span><label>集数<input v-model.number="entry.number" type="number" min="1" max="100000" required /></label><label>标题<input v-model="entry.title" maxlength="160" required /></label></div></div><AdminPagination v-model:page="bindPager.page.value" v-model:size="bindPager.size.value" :total="bindForm.entries.length" /><label v-if="bindForm.mode === 'existing'" class="check-label"><input v-model="bindForm.replace" type="checkbox" :disabled="!bindTarget || busy" />替换对应集数的已有片源</label><div class="studio-form-actions"><span>{{ bindForm.entries.length }} 集 · 自动转码为 HLS</span><button class="admin-primary" :disabled="busy || imageBusy || (bindForm.mode === 'existing' && !bindTarget)">{{ busy ? '提交中…' : '确认绑定并生成剧集' }}</button></div>
       </form>
     </StudioDialog>
     <StudioDialog v-if="preview" title="分集视频预览" :subtitle="selected.title+' · '+preview.title" :error="error" size="wide" stable @close="preview=null;error=''">

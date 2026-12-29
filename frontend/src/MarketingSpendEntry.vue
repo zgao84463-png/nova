@@ -12,7 +12,9 @@ const confirm = useAdminConfirm()
 const site = inject('adminSite', ref(''))
 const props = defineProps({ api: Function, operator: Boolean, options: Object, initial: Object })
 const emit = defineEmits(['close', 'saved'])
-const dialog = ref(null), owner = ref(props.initial && !props.operator ? props.initial.operatorId || '' : props.initial?.operatorId || props.options.operators[0]?.value || ''), day = ref(props.initial?.day || adminRange(1, 1).from)
+const dialog = ref(null)
+const owner = ref(Number(props.initial?.operatorId) > 0 ? props.initial.operatorId : '')
+const day = ref(props.initial?.day || adminRange(1, 1).from)
 const accounts = ref([]), dramas = ref([]), known = ref(new Map()), busy = ref(false), saving = ref(false), error = ref('')
 const priorTotals = ref(new Map())
 const historyAccounts = ref([]), removingAccount = ref(''), canManageHistory = ref(false)
@@ -178,7 +180,8 @@ onMounted(() => { dialog.value.showModal(); void load() })
 <template>
   <Teleport to="body"><dialog ref="dialog" class="spend-dialog" lang="zh-CN" translate="no" aria-labelledby="spend-entry-title" @cancel.prevent="closeEntry">
     <header><div><h2 id="spend-entry-title">消耗录入</h2><p>按所选日期录入账户累计和剧集消耗 · USD · UTC−7</p></div><button type="button" :disabled="saving" aria-label="关闭" @click="closeEntry"><X :size="18"/></button></header>
-    <form @submit.prevent="save"><fieldset :disabled="working"><div class="spend-entry-meta"><label v-if="!operator">归属投手<SearchableSelect :model-value="owner" @update:model-value="selectScope('owner', $event)" :options="options.operators" required :disabled="working" /></label><AdminDateRange :model-value="day" @update:model-value="selectScope('day', $event)" single label="消耗归属日期" min="2000-01-02" :max="adminRange(1, 1).from" :disabled="working" /></div></fieldset>
+    <form @submit.prevent="save"><fieldset :disabled="working"><div class="spend-entry-meta"><label v-if="!operator">归属投手<SearchableSelect :model-value="owner" @update:model-value="selectScope('owner', $event)" :options="options.operators" placeholder="请选择归属投手" required :disabled="working" /></label><AdminDateRange :model-value="day" @update:model-value="selectScope('day', $event)" single label="消耗归属日期" min="2000-01-02" :max="adminRange(1, 1).from" :disabled="working" /></div></fieldset>
+      <p v-if="!operator && !owner" class="spend-entry-note" role="status">请先选择归属投手，再录入消耗。</p>
       <p v-if="error && !showHistory" class="spend-entry-error" role="alert">{{ error }}</p><p v-if="busy" role="status">正在读取已保存消耗…</p>
       <button v-if="!ready && !busy && error" type="button" @click="load">重试读取</button>
       <section v-if="conflict" class="spend-conflict" aria-label="消耗冲突" role="alert">

@@ -3,7 +3,7 @@ import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import { Users, UserRoundPlus, ShieldAlert } from '@lucide/vue'
 import { adminDate } from './admin-time.js'
-import { onMounted,ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import AdminPagination from './AdminPagination.vue'
 import AdminTrafficAnalytics from './AdminTrafficAnalytics.vue'
 import SearchableSelect from './SearchableSelect.vue'
@@ -11,16 +11,19 @@ import OperatorPermissionEditor from './OperatorPermissionEditor.vue'
 import OperatorPermissionFields from './OperatorPermissionFields.vue'
 import { useAdminConfirm } from './admin-confirm.js'
 import { assignmentMessage } from './operator-assignment.js'
+import { changedFilters, createSystemRead, emptyPage, queryUrl } from './system-query.js'
 import { permissionSummary, readOnlyPermissions } from './operator-permissions.js'
 
 const props = defineProps({api:Function,dramas:Array,site:String})
 const confirmAction = useAdminConfirm()
 const permissionOperator = ref(null), linksFor = ref(null), permissionMenus = ref([])
-const emptyPage = () => ({items:[],total:0,page:1,size:20})
-const rows = ref(emptyPage()), links = ref(emptyPage()), accounts = ref([])
-const q = ref(''), status = ref(''), linkQ = ref(''), owner = ref(''), tab = ref('accounts')
+const accounts = ref([]), tab = ref('accounts')
 const selected = ref(null), form = ref(null), busy = ref(false), error = ref(''), message = ref(''), needsReload = ref(false)
-let applied = {q:'',enabled:''}, appliedLinks = {q:'',operatorId:''}, previousLinks
+const operators = operatorList('/api/admin/operators', {q:'',enabled:''})
+const linksList = (operatorId = '') => operatorList('/api/admin/operators/links', {q:'',operatorId})
+const allLinks = linksList()
+const linkView = computed(() => linksFor.value || allLinks)
+const rows = computed(() => operators.read.data), links = computed(() => linkView.value.read.data)
 const request = (method,body) => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
 async function run(work) {
   if (busy.value) return
@@ -31,26 +34,37 @@ async function run(work) {
   catch (e) { error.value = e.message }
   finally { busy.value = false }
 }
-async function load(page=1,size=rows.value.size) {
-  rows.value = await props.api('/api/admin/operators?' + new URLSearchParams({...applied,page,size}))
+function operatorList(path, initial) {
+  const filters = reactive(initial)
+  const read = createSystemRead(props.api, args => queryUrl(path,args), emptyPage())
+  const dirty = computed(() => changedFilters(filters,read.applied))
+  const blocked = computed(() => busy.value || needsReload.value || read.busy || !!read.error || dirty.value)
+  async function load(page=1,size=read.data.size,args=read.applied || filters) {
+    if (await read.run({...args,page,size})) return
+    if (linksFor.value?.read === read && !read.failed) {
+      allLinks.read.clear()
+      allLinks.read.error = read.error
+    }
+    throw new Error(read.error)
+  }
+  const query = () => run(() => load(1,read.data.size,filters))
+  return reactive({filters,read,dirty,blocked,load,query})
 }
 async function loadAccounts() {
   accounts.value = (await props.api('/api/admin/traffic/options')).operators || []
 }
-async function loadLinks(page=1,size=links.value.size) {
-  links.value = await props.api('/api/admin/operators/links?' + new URLSearchParams({...appliedLinks,page,size}))
-}
 // Never leave an earlier owner's row or counts actionable after a successful write.
 async function refresh(page=rows.value.page) {
-  const results = await Promise.allSettled([load(page), loadAccounts(), loadLinks(links.value.page)])
-  if (results[0].status === 'rejected') rows.value = {...rows.value,items:[],total:0}
+  const results = await Promise.allSettled([operators.load(page), loadAccounts(), linkView.value.load(links.value.page)])
+  if (results[0].status === 'rejected') operators.read.data = {...rows.value,items:[],total:0}
   if (results[1].status === 'rejected') accounts.value = []
-  if (results[2].status === 'rejected') links.value = {...links.value,items:[],total:0}
+  if (results[2].status === 'rejected') linkView.value.read.data = {...links.value,items:[],total:0}
   const failed = results.find(r => r.status === 'rejected')
   needsReload.value = !!failed
   if (failed) error.value = '名单或链接读取失败，请重新加载。' + failed.reason.message
 }
 async function edit(row) {
+  if (row && operators.blocked) return
   await run(async () => {
     if (row) {
       // Profile edits must never restore an account disabled in another tab.
@@ -80,6 +94,7 @@ async function save() {
   })
 }
 async function toggle(row) {
+  if (operators.blocked) return
   await run(async () => {
     const path = '/api/admin/operators/' + row.id
     let note = '停用后，该投手在两站的现有会话立即失效。名下链接不会随账号停用。'
@@ -96,33 +111,21 @@ async function toggle(row) {
 function view(row) { if (row) selected.value = row }
 function closeLinks() {
   if (busy.value) return
+  const changed = linksFor.value?.changed
   linksFor.value = null
   error.value = ''
-  if (previousLinks) {
-    const state = previousLinks
-    previousLinks = null
-    owner.value = state.owner
-    linkQ.value = state.query
-    appliedLinks = state.applied
-    links.value = state.changed ? {...state.result,items:[],total:0} : state.result
-    if (state.changed) void run(() => refresh())
-  }
+  if (changed) void run(() => refresh())
 }
 function viewLinks(row) {
-  if (busy.value) return
-  previousLinks = {owner:owner.value,query:linkQ.value,applied:appliedLinks,result:links.value,changed:false}
-  linksFor.value = row
-  owner.value = String(row.id)
-  appliedLinks = {q:'',operatorId:owner.value}
-  linkQ.value = ''
-  links.value = {...links.value,items:[],total:0,page:1}
-  return run(() => loadLinks())
+  if (operators.blocked) return
+  linksFor.value = linksList(String(row.id))
+  return linksFor.value.query()
 }
 async function assign(link,event) {
   const ownerId = event.target.value ? Number(event.target.value) : null
   const expectedOperatorId = link.operator_id ?? null
   event.target.value = String(expectedOperatorId ?? '')
-  if (String(ownerId) === String(expectedOperatorId) || needsReload.value) return
+  if (String(ownerId) === String(expectedOperatorId) || linkView.value.blocked) return
   await run(async () => {
     const note = assignmentMessage({site:props.site,link,accounts:accounts.value,ownerId})
     if (!await confirmAction(note,'确认改派')) return
@@ -131,7 +134,7 @@ async function assign(link,event) {
       message.value = '链接归属已更新，已录消耗保持原归属。'
     } finally {
       // An interrupted response may still mean the server committed the transfer.
-      if (previousLinks) previousLinks.changed = true
+      if (linksFor.value) linksFor.value.changed = true
       await refresh()
     }
   })
@@ -150,18 +153,22 @@ onMounted(() => run(() => refresh()))
     <p v-if="error && !form && !linksFor" class="admin-error" role="alert">{{ error }}</p><p v-if="message && !linksFor" class="admin-success" role="status">{{ message }}</p>
     <button v-if="needsReload && !linksFor" class="admin-secondary" :disabled="busy" @click="run(()=>refresh())">重新加载名单与链接</button>
     <section v-if="tab==='accounts'" class="admin-card">
-      <form class="operator-filters" @submit.prevent="applied={q,enabled:status};run(()=>load())"><input v-model.trim="q" maxlength="100" placeholder="搜索投手名称 / 登录账号" aria-label="搜索投手"/><select v-model="status" aria-label="账号状态"><option value="">全部状态</option><option value="yes">已启用</option><option value="no">已停用</option></select><button class="admin-primary" :disabled="busy">查询</button></form>
+      <form class="operator-filters" @submit.prevent="operators.query()"><input v-model.trim="operators.filters.q" maxlength="100" placeholder="搜索投手名称 / 登录账号" aria-label="搜索投手"/><select v-model="operators.filters.enabled" aria-label="账号状态"><option value="">全部状态</option><option value="yes">已启用</option><option value="no">已停用</option></select><button class="admin-primary" :disabled="busy">查询</button></form>
       <StudioTableFocus adaptive title="投手账号" :page="rows.page" :total="rows.total" :error="error">
-      <div class="table-wrap"><table><thead><tr><th>投手 / ID</th><th>登录账号</th><th>状态</th><th>名下链接</th><th>最近登录 · UTC−7</th><th>操作</th></tr></thead><tbody><tr v-for="row in rows.items" :key="row.id"><td><b>{{ row.name }}</b><small>#{{ row.id }}</small></td><td>{{ row.username }}</td><td><span class="operator-state" :class="{enabled:row.enabled}">{{ row.enabled?'已启用':'已停用' }}</span></td><td>{{ row.linkCount }}<small v-if="row.activeLinkCount!=null">在投 {{ row.activeLinkCount }}，暂停 {{ row.linkCount-row.activeLinkCount }}</small></td><td>{{ row.last_login?adminDate(row.last_login):'尚未登录' }}</td><td><div class="operator-actions"><button :disabled="busy" aria-haspopup="dialog" @click="view(row)">查看数据</button><button :disabled="busy" aria-haspopup="dialog" @click="viewLinks(row)">查看链接</button><button :disabled="busy" @click="permissionOperator=row">权限分配</button><button :disabled="busy" @click="edit(row)">编辑 / 重置密码</button><button :disabled="busy" :class="{suspend:row.enabled}" @click="toggle(row)">{{ row.enabled?'停用':'启用' }}</button></div></td></tr><tr v-if="!rows.items.length"><td colspan="6">{{ needsReload?'名单暂不可用':busy?'正在读取…':'暂无匹配投手' }}</td></tr></tbody></table></div>
-      <AdminPagination :page="rows.page" :size="rows.size" :total="rows.total" :busy="busy" @update:page="run(()=>load($event))" @update:size="run(()=>load(1,$event))" />
+      <p v-if="!busy && operators.read.error" class="admin-hint" role="status">投手账号查询失败，请重新查询后再操作。</p>
+      <p v-else-if="!busy && operators.dirty" class="admin-hint" role="status">筛选条件已修改，请查询后再操作。</p>
+      <div class="table-wrap"><table><thead><tr><th>投手 / ID</th><th>登录账号</th><th>状态</th><th>名下链接</th><th>最近登录 · UTC−7</th><th>操作</th></tr></thead><tbody><tr v-for="row in rows.items" :key="row.id"><td><b>{{ row.name }}</b><small>#{{ row.id }}</small></td><td>{{ row.username }}</td><td><span class="operator-state" :class="{enabled:row.enabled}">{{ row.enabled?'已启用':'已停用' }}</span></td><td>{{ row.linkCount }}<small v-if="row.activeLinkCount!=null">在投 {{ row.activeLinkCount }}，暂停 {{ row.linkCount-row.activeLinkCount }}</small></td><td>{{ row.last_login?adminDate(row.last_login):'尚未登录' }}</td><td><div class="operator-actions"><button :disabled="operators.blocked" aria-haspopup="dialog" @click="view(row)">查看数据</button><button :disabled="operators.blocked" aria-haspopup="dialog" @click="viewLinks(row)">查看链接</button><button :disabled="operators.blocked" @click="permissionOperator=row">权限分配</button><button :disabled="operators.blocked" @click="edit(row)">编辑 / 重置密码</button><button :disabled="operators.blocked" :class="{suspend:row.enabled}" @click="toggle(row)">{{ row.enabled?'停用':'启用' }}</button></div></td></tr><tr v-if="!rows.items.length"><td colspan="6">{{ needsReload||operators.read.error?'名单暂不可用':busy?'正在读取…':'暂无匹配投手' }}</td></tr></tbody></table></div>
+      <AdminPagination :page="rows.page" :size="rows.size" :total="rows.total" :busy="operators.blocked" @update:page="run(()=>operators.load($event))" @update:size="run(()=>operators.load(1,$event))" />
       </StudioTableFocus>
     </section>
     <component v-if="tab==='links' || linksFor" :is="linksFor ? StudioDialog : 'section'" :class="{'admin-card':!linksFor}"
       v-bind="linksFor ? {title:'投手链接归属',size:'full',stable:true,error,locked:busy} : {}" @close="closeLinks">
       <h2 v-if="!linksFor">分配推广链接</h2><button v-if="needsReload && linksFor" class="admin-secondary" :disabled="busy" @click="run(()=>refresh())">重新加载名单与链接</button><p v-if="linksFor && message" role="status">{{ message }}</p><p class="assignment-note"><ShieldAlert :size="16"/><span>{{ site }} 的链接按当前归属统计当日充值。已录消耗不会转移，365 天回款优先沿用匹配的获客归属。历史文字标记不授权，未分配链接仅管理员可见。</span></p>
-      <form class="operator-filters" @submit.prevent="appliedLinks={q:linkQ,operatorId:owner};run(()=>loadLinks())"><input v-model.trim="linkQ" maxlength="100" placeholder="搜索链接名称 / 投流 ID" aria-label="搜索推广链接"/><SearchableSelect v-model="owner" :options="[{value:'',label:'全部投手'},...accounts.map(a=>({value:String(a.id),label:a.name+' · '+a.username}))]"/><button class="admin-primary" :disabled="busy">查询</button></form>
-      <div class="table-wrap"><table><thead><tr><th>链接 / 剧集</th><th>平台 / 账户</th><th>归属投手</th><th>推广地址</th><th>操作</th></tr></thead><tbody><tr v-for="link in links.items" :key="link.id"><td><b>{{ link.name }}</b><small>{{ dramas?.find(d=>d.id===link.drama_id)?.title||'短剧 #'+link.drama_id }} · 第{{ link.episode }}集</small><small>{{ link.enabled?'投放中':'已暂停' }}</small></td><td>{{ link.platform }}<small>{{ link.account||'未设置' }}</small></td><td><select :value="link.operator_id||''" :disabled="busy || needsReload" aria-label="归属投手" @change="assign(link,$event)"><option value="">未分配</option><option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.username }}{{ a.enabled?'':'（已停用）' }}</option></select><small v-if="!link.operator_id">历史标记：{{ link.operator_name||'无' }}</small></td><td class="operator-url">{{ link.url }}<small>{{ link.macros }}</small></td><td><button @click="copy(link)">复制链接</button><button v-if="link.operator_id" aria-haspopup="dialog" @click="view(accounts.find(a=>a.id===link.operator_id))">投手数据</button></td></tr><tr v-if="!links.items.length"><td colspan="5">{{ needsReload?'链接暂不可用':busy?'正在读取…':'暂无匹配链接。在「投流与归因」创建链接时可直接指定投手。' }}</td></tr></tbody></table></div>
-      <AdminPagination :page="links.page" :size="links.size" :total="links.total" :busy="busy" @update:page="run(()=>loadLinks($event))" @update:size="run(()=>loadLinks(1,$event))" />
+      <form class="operator-filters" @submit.prevent="linkView.query()"><input v-model.trim="linkView.filters.q" maxlength="100" placeholder="搜索链接名称 / 投流 ID" aria-label="搜索推广链接"/><SearchableSelect v-model="linkView.filters.operatorId" :options="[{value:'',label:'全部投手'},...accounts.map(a=>({value:String(a.id),label:a.name+' · '+a.username}))]"/><button class="admin-primary" :disabled="busy">查询</button></form>
+      <p v-if="!busy && linkView.read.error" class="admin-hint" role="status">推广链接查询失败，请重新查询后再操作。</p>
+      <p v-else-if="!busy && linkView.dirty" class="admin-hint" role="status">筛选条件已修改，请查询后再操作。</p>
+      <div class="table-wrap"><table><thead><tr><th>链接 / 剧集</th><th>平台 / 账户</th><th>归属投手</th><th>推广地址</th><th>操作</th></tr></thead><tbody><tr v-for="link in links.items" :key="link.id"><td><b>{{ link.name }}</b><small>{{ dramas?.find(d=>d.id===link.drama_id)?.title||'短剧 #'+link.drama_id }} · 第{{ link.episode }}集</small><small>{{ link.enabled?'投放中':'已暂停' }}</small></td><td>{{ link.platform }}<small>{{ link.account||'未设置' }}</small></td><td><select :value="link.operator_id||''" :disabled="linkView.blocked" aria-label="归属投手" @change="assign(link,$event)"><option value="">未分配</option><option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.username }}{{ a.enabled?'':'（已停用）' }}</option></select><small v-if="!link.operator_id">历史标记：{{ link.operator_name||'无' }}</small></td><td class="operator-url">{{ link.url }}<small>{{ link.macros }}</small></td><td><button :disabled="linkView.blocked" @click="copy(link)">复制链接</button><button v-if="link.operator_id" :disabled="linkView.blocked" aria-haspopup="dialog" @click="view(accounts.find(a=>a.id===link.operator_id))">投手数据</button></td></tr><tr v-if="!links.items.length"><td colspan="5">{{ needsReload||linkView.read.error?'链接暂不可用':busy?'正在读取…':'暂无匹配链接。在「投流与归因」创建链接时可直接指定投手。' }}</td></tr></tbody></table></div>
+      <AdminPagination :page="links.page" :size="links.size" :total="links.total" :busy="linkView.blocked" @update:page="run(()=>linkView.load($event))" @update:size="run(()=>linkView.load(1,$event))" />
     </component>
     <StudioDialog v-if="selected" :title="selected.name+' · 投流数据'" size="full" stable @close="selected=null">
     <AdminTrafficAnalytics :key="selected.id" :api="api" :dramas="dramas" :products="[]" :fixed-filters="{operatorId:String(selected.id),initialPaymentsOnly:'true'}" :operator-name="selected.name" />

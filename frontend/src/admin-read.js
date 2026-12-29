@@ -10,8 +10,8 @@ export function adminReadTimeout(path, method) {
   }
   if (endpoint.startsWith('/api/admin/logs/archives/')) return 90000
   if (endpoint.startsWith('/api/admin/stripe-monitor/')) return 20000
-  if (['/api/admin/orders', '/api/admin/orders/report', '/api/admin/search/users', '/api/admin/comments',
-    '/api/admin/playback-quality', '/api/admin/playback-quality/funnel'].includes(endpoint)) return 45000
+  if (['/api/admin/orders', '/api/admin/orders/report', '/api/admin/search/users', '/api/admin/search/jobs',
+    '/api/admin/operators', '/api/admin/operators/links', '/api/admin/comments', '/api/admin/playback-quality', '/api/admin/playback-quality/funnel'].includes(endpoint)) return 45000
   if (endpoint === '/api/admin/logs' || endpoint.startsWith('/api/admin/logs/') ||
       endpoint === '/api/admin/bot-traffic' || endpoint.startsWith('/api/admin/bot-traffic/')) return 45000
   return /^\/api\/admin\/(?:marketing|watch|(?:operator|traffic)\/analytics)\//.test(endpoint) ? 45000 : 0

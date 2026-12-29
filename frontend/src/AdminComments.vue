@@ -8,7 +8,7 @@ import { adminDate } from './admin-time.js'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AdminPagination from './AdminPagination.vue'
 import SystemReadNotice from './SystemReadNotice.vue'
-import { createSystemRead, emptyPage, queryUrl } from './system-query.js'
+import { changedFilters, createSystemRead, emptyPage, queryUrl } from './system-query.js'
 import SearchableSelect from './SearchableSelect.vue'
 
 const props = defineProps({ api: Function, dramas: { type: Array, default: () => [] } })
@@ -18,7 +18,9 @@ const read = createSystemRead(props.api, args => queryUrl('/api/admin/comments',
 const result = computed(() => read.data), busy = computed(() => read.busy)
 const saving = ref(false), error = ref(''), message = ref(''), reviewing = ref(null), reason = ref('')
 const commentDetail = ref(null)
-const blocked = computed(() => busy.value || saving.value || !!read.error)
+const draft = computed(() => ({ ...filters, q: filters.q.trim() }))
+const dirty = computed(() => changedFilters(draft.value, read.applied))
+const blocked = computed(() => busy.value || saving.value || !!read.error || dirty.value)
 const statuses = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '已拒绝', HIDDEN: '已隐藏' }
 const dramaOptions = computed(() => [{ value: '', label: '全部短剧' }, ...props.dramas.map(d => ({ value: d.id, label: d.title, keywords: `${d.en || ''} ${d.id}` }))])
 function load(page = 1, size = result.value.size, query = read.applied || defaults()) {
@@ -27,7 +29,7 @@ function load(page = 1, size = result.value.size, query = read.applied || defaul
 }
 function search() {
   if (filters.from && filters.to && filters.to < filters.from) { error.value = '结束日期不能早于开始日期'; return }
-  message.value = ''; reviewing.value = null; void load(1, result.value.size, { ...filters, q: filters.q.trim() })
+  message.value = ''; reviewing.value = null; void load(1, result.value.size, draft.value)
 }
 function reset() { Object.assign(filters, defaults()); search() }
 function openReview(item, status) { reviewing.value = { ...item, nextStatus: status }; reason.value = ''; error.value = ''; message.value = '' }
@@ -94,6 +96,7 @@ onBeforeUnmount(() => read.clear())
     </StudioDialog>
     <StudioTableFocus adaptive title="评论列表" :page="result.page" :total="result.total" :error="error">
       <p v-if="message" class="admin-hint" role="status">{{ message }}</p>
+      <p v-if="dirty && !busy && !read.error" class="admin-hint" role="status">筛选已修改，请查询后再审核或翻页。</p>
       <SystemReadNotice class="admin-error" :query="read" label="评论列表" />
       <div class="table-wrap" :aria-busy="busy"><table><thead><tr><th>用户</th><th>短剧 / 集数</th><th>评论内容</th><th>状态</th><th>提交时间</th><th>最近审核</th><th>操作</th></tr></thead><tbody>
       <tr v-for="item in result.items" :key="item.id"><td>{{ item.author }}<small>{{ item.email }}</small><small>{{ item.subject }}</small></td><td>{{ item.dramaTitle }}<small>{{ item.episode ? 'EP.' + item.episode : '整剧评论' }}</small></td><td class="admin-comment-content"><blockquote v-if="item.parentId" class="admin-comment-reference"><strong>回复 {{ item.replyToAuthor || '已删除的评论' }}</strong><p>{{ item.replyToContent || '原评论已删除' }}</p></blockquote><p class="admin-comment-text">{{ item.content }}</p><small>点赞 {{ item.likeCount || 0 }} · {{ item.parentId ? '回复' : '主评论' }}</small><button type="button" class="comment-detail-action" aria-haspopup="dialog" @click="commentDetail=item">评论详情</button></td><td><span class="comment-state" :class="item.status">{{ statuses[item.status] }}</span><small v-if="item.parentId && item.parentStatus!=='APPROVED'">主评未公开，回复暂不可见</small></td><td>{{ date(item.createdAt) }}</td><td>{{ item.reviewedBy || '—' }}<small>{{ date(item.reviewedAt) }}</small><small>{{ item.reviewReason }}</small></td><td><div class="comment-admin-actions"><button v-if="item.status !== 'APPROVED'" class="admin-secondary" :disabled="blocked" aria-haspopup="dialog" @click="openReview(item, 'APPROVED')">通过</button><button v-if="item.status === 'PENDING'" class="danger-link" :disabled="blocked" aria-haspopup="dialog" @click="openReview(item, 'REJECTED')">拒绝</button><button v-if="item.status === 'APPROVED'" class="danger-link" :disabled="blocked" aria-haspopup="dialog" @click="openReview(item, 'HIDDEN')">隐藏</button></div></td></tr>
