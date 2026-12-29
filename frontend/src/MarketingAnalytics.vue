@@ -168,6 +168,23 @@ function openRules(){
 onBeforeUnmount(()=>{disposed=true;lifetime.abort();controller?.abort();persistState();version++;batchVersion++;paymentVersion++;resourceVersion++})
 const resourceLabel = row => data.value?.dimension === 'DRAMA' ? displayDramaTitle({ id: row.resourceId, title: row.label }) : row.label
 const summary = computed(() => data.value?.summary || {})
+// The two cards span all accounts. Do not use current-page sums or filtered batch totals.
+const receiptCards = computed(() => {
+  const overview = data.value?.overview || {}
+  // Legacy responses contain active receipts only. Never label those as including renewals.
+  const allPayments = !props.operator && overview.totalRechargeMinor != null && overview.monthRechargeMinor != null
+  return [
+    { key:'total', icon:ReceiptText, label:allPayments ? '总充值' : '总回收',
+      amount:allPayments ? overview.totalRechargeMinor : overview.totalRecoveryMinor,
+      users:overview.totalPaidUsers, orders:overview.totalPaidOrders,
+      note:allPayments ? '累计到账 · 含自动续订' : '累计到账 · 仅主动充值' },
+    { key:'month', icon:CircleDollarSign, label:allPayments ? '本月总充值' : '本月回收',
+      amount:allPayments ? overview.monthRechargeMinor : overview.monthRecoveryMinor,
+      users:overview.monthPaidUsers, orders:overview.monthPaidOrders,
+      note:allPayments ? 'UTC−7 本月到账 · 含自动续订' : 'UTC−7 本月到账 · 仅主动充值' },
+  ]
+})
+const countFormat = new Intl.NumberFormat('zh-CN')
 const summaryFilter = ref(null)
 const dramaView = computed(() => data.value?.dimension === 'DRAMA' || !!applied.value?.dramaId)
 const moneyFormat = computed(() => new Intl.NumberFormat('en-US', {
@@ -359,7 +376,7 @@ onMounted(() => {
         <button v-if="can('marketing.entry')" class="marketing-primary" :disabled="entryDisabled" @click="openEntry"><Plus :size="16" />录入消耗</button>
       </div>
     </div>
-    <StudioMetricLegend :items="['spend', 'income', 'people', 'rate']" />
+    <StudioMetricLegend :items="['spend', 'income', 'people', 'orders', 'rate']" />
     <MarketingExports v-if="can('marketing.export')" ref="exportsPanel" :api="api" />
     <form class="marketing-card marketing-filter" @submit.prevent="load()">
       <div class="marketing-fields"><label>统计维度<select v-model="filter.dimension" @change="dimensionChanged"><option value="OPERATOR">投手（账户汇总）</option><option value="DRAMA">剧集</option><option value="ACCOUNT">广告账户</option></select></label><label v-if="!operator">投手<SearchableSelect v-model="filter.operatorId" :options="operatorOptions" /></label><label v-if="filter.dimension !== 'ACCOUNT'">剧集<SearchableSelect drama v-model="filter.dramaId" :options="dramaOptions" /></label><label>广告账户<SearchableSelect v-model="filter.accountId" :options="accountOptions" /></label><label>排序<select v-model="filter.sort"><option value="day">日期从新到旧</option><option value="firstRoi">当日 ROI 从高到低</option><option value="spend">消耗从高到低</option><option v-if="!operator" value="totalRoi">总充 ROI 从高到低</option></select></label><button class="marketing-primary" :disabled="loading">查询</button></div>
@@ -382,9 +399,29 @@ onMounted(() => {
     <div v-if="data" class="marketing-overview metric-tiles">
       <article :data-metric="metricTone('spend', data.overview?.totalSpendMinor)"><span><Wallet :size="17" aria-hidden="true" />投手总消耗</span><strong>{{ money(data.overview?.totalSpendMinor) }}</strong><small>历次录入消耗之和</small></article>
       <article :data-metric="metricTone('spend', data.overview?.monthSpendMinor)"><span><CreditCard :size="17" aria-hidden="true" />本月总消耗</span><strong>{{ money(data.overview?.monthSpendMinor) }}</strong><small>UTC−7 自然月</small></article>
-      <article :data-metric="metricTone('income', data.overview?.totalRecoveryMinor)"><span><ReceiptText :size="17" aria-hidden="true" />总回收</span><strong>{{ money(data.overview?.totalRecoveryMinor) }}</strong><small>主动充值实付累计</small></article>
-      <article :data-metric="metricTone('income', data.overview?.monthRecoveryMinor)"><span><CircleDollarSign :size="17" aria-hidden="true" />本月回收</span><strong>{{ money(data.overview?.monthRecoveryMinor) }}</strong><small>UTC−7 本月到账</small></article>
-      <article :data-metric="roiTone(data.overview?.monthRoi)"><span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI（全部账户）</span><strong>{{ roi(data.overview?.monthRoi) }}</strong><small>按投手和日期核对 · {{ money(data.overview?.monthCheckedRevenueMinor) }} ÷ {{ money(data.overview?.monthCheckedSpendMinor) }}</small></article>
+      <article v-for="card in receiptCards" :key="card.key" class="receipt-card" :aria-label="card.label"
+        :data-metric="metricTone('income',card.amount)">
+        <span><component :is="card.icon" :size="17" aria-hidden="true" />{{ card.label }}</span>
+        <strong>{{ card.amount == null ? '—' : money(card.amount) }}</strong>
+        <small>{{ card.note }}</small>
+        <dl v-if="card.users != null && card.orders != null" class="receipt-counts">
+          <div title="同一账号在此期间内多次付款只计一人">
+            <dt>付费人数</dt>
+            <dd data-category="people" :data-metric="metricTone('people',card.users)">{{ countFormat.format(card.users) }} 人</dd>
+          </div>
+          <div title="仅统计实际支付成功的订单">
+            <dt>订单数量</dt>
+            <dd data-category="orders" :data-metric="metricTone('orders',card.orders)">{{ countFormat.format(card.orders) }} 笔</dd>
+          </div>
+        </dl>
+      </article>
+      <article :data-metric="roiTone(data.overview?.monthRoi)">
+        <span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI（全部账户）</span>
+        <strong>{{ roi(data.overview?.monthRoi) }}</strong>
+        <small title="按投手和到账日期核对，不含自动续订">已核对主动充值 ÷ 已核对消耗<br />
+          {{ money(data.overview?.monthCheckedRevenueMinor) }} ÷ {{ money(data.overview?.monthCheckedSpendMinor) }}
+        </small>
+      </article>
     </div>
 
     <StudioDialog v-if="!operator && ruleDraft" title="盈利与异常预警阈值" :locked="saving" :error="rulesError" @close="ruleDraft=null">
@@ -540,6 +577,25 @@ onMounted(() => {
 .marketing-fields :deep(.searchable-select-trigger),.marketing-workspace input,.marketing-workspace select{min-width:0;box-sizing:border-box;width:100%;min-height:40px;border:1px solid var(--slate-7);border-radius:9px;background:var(--mk-paper);padding:9px 10px;font:inherit;font-size:14px;color:var(--mk-ink);margin:0}
 .marketing-fields button.marketing-primary{min-height:40px}
 .marketing-overview,.marketing-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));min-width:0}
+.receipt-card{display:flex;flex-direction:column}
+.receipt-card>small{flex:1}
+.receipt-counts{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;
+  margin:12px 0 0;padding-top:10px;border-top:1px solid var(--metric-edge);
+  font-variant-numeric:tabular-nums
+}
+.receipt-counts dt{font-size:13px;color:var(--mk-muted)}
+.receipt-counts dd{margin:4px 0 0;width:fit-content;max-width:100%;overflow-wrap:anywhere;font-size:16px;font-weight:650}
+@container marketing (max-width:1230px) {
+ .receipt-counts{grid-template-columns:1fr;gap:7px}
+ .receipt-counts>div{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:3px}
+ .receipt-counts dd{font-size:14px;margin:0}
+}
+@container marketing (max-width:365px) {
+ .marketing-overview .receipt-card{grid-column:1/-1}
+ .receipt-counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .receipt-counts>div{display:block}
+}
 .marketing-workspace .marketing-kpis article{min-width:0;padding-inline:clamp(12px,1.6cqi,34px);border-radius:0;box-shadow:none}
 .marketing-kpis article+article{border-left:1px solid var(--mk-line)}
 .marketing-kpis:not(.compact) article:nth-child(4n+1),.marketing-kpis.compact article:nth-child(3n+1){padding-left:0;border-left:0}

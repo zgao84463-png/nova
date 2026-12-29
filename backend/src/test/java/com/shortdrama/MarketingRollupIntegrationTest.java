@@ -101,6 +101,27 @@ class MarketingRollupIntegrationTest {
         assertEquals(210,admin.allActive);
         assertEquals(210,rollups.history(today.minusDays(4),today,"USD",owner,false).period);
     }
+    @Test void historyAndTodayMeetOnceAtTheCutoffEvenOutsideTheSelectedDates() {
+        order(151,"USD",start,"RENEWAL","stripe",true);
+        Map<String,String> q=query(-5,-4,"USD");
+        compare(q,null);
+        ObjectNode report=json.valueToTree(reports.report(q,null));
+        assertTrue(report.has("historyAsOf"));
+        assertEquals(983,report.at("/overview/totalRechargeMinor").asLong());
+        assertEquals(5,report.at("/overview/totalPaidOrders").asLong());
+        assertEquals(1,report.at("/overview/totalPaidUsers").asLong());
+        assertEquals(1,report.at("/overview/monthPaidUsers").asLong());
+        assertEquals(2+(today.getDayOfMonth()>1?1:0)+(today.getDayOfMonth()>2?2:0),report.at("/overview/monthPaidOrders").asLong());
+        int expectedMonth=384+(today.getDayOfMonth()>1?107:0)+(today.getDayOfMonth()>2?492:0);
+        assertEquals(expectedMonth,report.at("/overview/monthRechargeMinor").asLong());
+        assertEquals(443,report.at("/overview/totalRecoveryMinor").asLong());
+        assertEquals(0,report.at("/summary/periodRevenueMinor").asLong());
+        ObjectNode operator=json.valueToTree(reports.report(q,owner));
+        assertFalse(operator.path("overview").has("totalRechargeMinor"));
+        assertFalse(operator.path("overview").has("monthRechargeMinor"));
+        assertEquals(3,operator.at("/overview/totalPaidOrders").asLong());
+        assertEquals(1,operator.at("/overview/totalPaidUsers").asLong());
+    }
     @Test void coldStartReconcilesHistoricalImportsEvenIfPreviousGenerationIsFresh() {
         order(701,"USD",start.minusDays(1),"INITIAL","stripe",true);
         MarketingRollupService next = new com.shortdrama.service.impl.MarketingRollupServiceImpl(jdbc,transactionManager,true);

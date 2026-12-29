@@ -50,6 +50,8 @@ def respond(p, q, domain, role):
             overview=dict(
                 totalSpendMinor=42000, monthSpendMinor=20000,
                 totalRecoveryMinor=82000, monthRecoveryMinor=28000, monthRoi=1.4,
+                totalPaidUsers=105, monthPaidUsers=15, totalPaidOrders=132, monthPaidOrders=19,
+                **({} if role == "op" else dict(totalRechargeMinor=102000, monthRechargeMinor=38000)),
             ),
             summary=dict(
                 spendMinor=9600, customers=16, firstRevenueMinor=4800,
@@ -252,6 +254,15 @@ def test(browser, role="admin"):
             "尚未覆盖广告费 · 距目标 70 个百分点"
         )
         assert pg.locator('.marketing-kpis > article').count()==(6 if role=="op" else 8)
+        receipts = pg.locator('.marketing-overview .receipt-card')
+        labels = ['总回收','本月回收'] if role == 'op' else ['总充值','本月总充值']
+        amounts = ['$820.00','$280.00'] if role == 'op' else ['$1,020.00','$380.00']
+        assert receipts.locator('span').all_inner_texts() == labels
+        assert receipts.locator('strong').all_inner_texts() == amounts
+        assert receipts.locator('dd[data-category=people]').all_inner_texts() == ['105 人','15 人']
+        assert receipts.locator('dd[data-category=orders]').all_inner_texts() == ['132 笔','19 笔']
+        assert all(('仅主动充值' if role == 'op' else '含自动续订') in s for s in receipts.locator('small').all_inner_texts())
+        assert pg.locator('.marketing-overview article').last.locator('strong').inner_text() == '140%'
         return stats
 
     pg.mouse.move(1, 1)
@@ -260,6 +271,11 @@ def test(browser, role="admin"):
     # Highlight is local and reversible. It cannot change the report or its verdict.
     tbody = pg.locator('#marketing-batches tbody')
     values = tbody.inner_text()
+    order_key = pg.locator('.metric-key [data-metric=orders]')
+    order_key.click()
+    assert pg.locator('.receipt-counts dd[data-category=orders]').evaluate_all(
+        "cells=>cells.length===2 && cells.every(cell=>getComputedStyle(cell).outlineStyle==='solid')")
+    order_key.click()
     key = pg.locator('.metric-key [data-metric=people]')
     key.click()
     assert key.get_attribute('aria-pressed') == 'true'

@@ -16,5 +16,5 @@ public final class MarketingMetricAccess {
         }
     }
     private static String normalized(String s){return s==null?"":s.toLowerCase(Locale.ROOT).replaceAll("[_\\-\\s]","");}
-    private static boolean sensitive(String s){return s.contains("totalroi")||s.contains("lifetimeroi")||s.contains("ltvroi")||s.contains("retainedcustomer")||s.contains("retentioncustomer")||s.contains("持续扣款")||s.contains("总充roi")||s.contains("renewal")||s.contains("续订")||s.contains("续费");}
+    private static boolean sensitive(String s){return s.contains("totalrechargeminor")||s.contains("monthrechargeminor")||s.contains("总充值")||s.contains("totalroi")||s.contains("lifetimeroi")||s.contains("ltvroi")||s.contains("retainedcustomer")||s.contains("retentioncustomer")||s.contains("持续扣款")||s.contains("总充roi")||s.contains("renewal")||s.contains("续订")||s.contains("续费");}
 }

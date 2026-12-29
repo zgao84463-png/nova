@@ -159,28 +159,64 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
 
     private Map<String,Object> overview(Filter f, History history){
         LocalDate today=AdminTime.today(),first=today.withDayOfMonth(1);
-        // This card only needs amounts. Do not rebuild all cohort, lifetime and
-        // 365-day rows for the month on every report query.
+        // Overview spans the selected owner and currency, independent of detail filters.
         List<Object> spendArgs=new ArrayList<>(Arrays.asList(first,today,today,f.currency));
         if(f.owner!=null)spendArgs.add(f.owner);
         Map<String,Object> spend=jdbc.queryForMap("SELECT COALESCE(SUM(amount_minor),0) totalSpendMinor,"+
             "COALESCE(SUM(CASE WHEN spend_day BETWEEN ? AND ? THEN amount_minor ELSE 0 END),0) monthSpendMinor,"+
             "COALESCE(SUM(CASE WHEN spend_day=? THEN amount_minor ELSE 0 END),0) pendingSpendMinor "+
             "FROM nova_marketing_spend WHERE dimension='ACCOUNT' AND currency=?"+(f.owner==null?"":" AND operator_id=?"),spendArgs.toArray());
-        List<Object> args=new ArrayList<>(Arrays.asList(AdminTime.utcStart(first),AdminTime.utcStart(first.plusMonths(1)),AdminTime.utcStart(first),AdminTime.utcStart(today),f.currency));
-        String owner=f.owner==null?"":" AND "+ORDER_OWNER+"=?";if(f.owner!=null)args.add(f.owner);
-        if(history!=null){owner+=" AND o.paid_at>=?";args.add(AdminTime.utcStart(history.cutoff));}
-        // 主动购买的首款及再次主动充值均计入；自动续订和未实际到账的订单不计入。
-        Map<String,Object> recovery=jdbc.queryForMap("SELECT COALESCE(SUM(o.price_minor),0) totalRecoveryMinor,COALESCE(SUM(CASE WHEN o.paid_at>=? AND o.paid_at<? THEN o.price_minor ELSE 0 END),0) monthRecoveryMinor,"+
-            "COALESCE(SUM(CASE WHEN o.paid_at>=? AND o.paid_at<? AND "+recordedSpend(ORDER_OWNER,AdminTime.sqlDay("o.paid_at"),"o.currency")+
-            " THEN o.price_minor ELSE 0 END),0) checkedMinor FROM nova_payment_order o"+ORDER_LINKS+" WHERE "+REAL+" AND o.currency=? AND "+SubmittedCardPayment.activePurchase("o")+" AND o.paid_at<=UTC_TIMESTAMP(3)"+owner,args.toArray());
-        long checked=number(recovery.get("checkedMinor"))+(history==null?0:history.monthChecked);
-        long monthRevenue=number(recovery.get("monthRecoveryMinor"))+(history==null?0:history.monthActive),monthSpend=number(spend.get("monthSpendMinor"));
-        return map("totalSpendMinor",number(spend.get("totalSpendMinor")),"monthSpendMinor",monthSpend,
-            "totalRecoveryMinor",number(recovery.get("totalRecoveryMinor"))+(history==null?0:history.allActive),"monthRecoveryMinor",monthRevenue,
-            "monthFirstRevenueMinor",monthRevenue,"monthCheckedRevenueMinor",checked,
+        // A payer can span several dates. Keep the two amounts and both distinct counts
+        // on the same visible set of paid orders, not a sum of daily customer counts.
+        boolean cached=history!=null && history.cutoff.equals(today);
+        String active=SubmittedCardPayment.activePurchase("o");
+        List<Object> args=new ArrayList<>();
+        String checkedSql="0";
+        if (!cached) {
+            checkedSql="COALESCE(SUM(CASE WHEN r.in_month AND r.paid_at<? AND "+
+                recordedSpend("r.operator_id",AdminTime.sqlDay("r.paid_at"),"r.currency")+" THEN r.active_minor ELSE 0 END),0)";
+            args.add(AdminTime.utcStart(today));
+        }
+        args.add(AdminTime.utcStart(first));args.add(AdminTime.utcStart(first.plusMonths(1)));
+        // With a published history the checked ROI is complete through yesterday. The
+        // default all-owner view can then count orders without joining attribution tables.
+        boolean attribution=f.owner!=null || !cached;
+        String activeAmount="o.price_minor";
+        if (!f.operatorView) {
+            activeAmount="CASE WHEN "+(cached?"o.paid_at>=? AND ":"")+active+" THEN o.price_minor ELSE 0 END";
+            if(cached)args.add(AdminTime.utcStart(today));
+        }
+        args.add(f.currency);
+        if(f.owner!=null)args.add(f.owner);
+        String receipts="SELECT o.subject,o.price_minor,o.paid_at,o.currency,"+
+            (attribution?ORDER_OWNER:"0")+" operator_id,(o.paid_at>=? AND o.paid_at<?) in_month,"+
+            activeAmount+" active_minor FROM nova_payment_order o"+(attribution?ORDER_LINKS:"")+
+            " WHERE "+REAL_TO_DATE+" AND o.currency=?"+(f.owner==null?"":" AND "+ORDER_OWNER+"=?")+
+            (f.operatorView?" AND "+active:"");
+        Map<String,Object> paid=jdbc.queryForMap("SELECT COUNT(*) totalPaidOrders,COUNT(DISTINCT r.subject) totalPaidUsers,"+
+            "COUNT(CASE WHEN r.in_month THEN 1 END) monthPaidOrders,COUNT(DISTINCT CASE WHEN r.in_month THEN r.subject END) monthPaidUsers,"+
+            "COALESCE(SUM(r.price_minor),0) totalMinor,COALESCE(SUM(CASE WHEN r.in_month THEN r.price_minor ELSE 0 END),0) monthMinor,"+
+            "COALESCE(SUM(r.active_minor),0) activeMinor,COALESCE(SUM(CASE WHEN r.in_month THEN r.active_minor ELSE 0 END),0) monthActiveMinor,"+
+            checkedSql+" checkedMinor FROM ("+receipts+") r",args.toArray());
+        long checked=cached?history.monthChecked:number(paid.get("checkedMinor"));
+        long monthSpend=number(spend.get("monthSpendMinor"));
+        // Keep old active-only fields for existing clients. A restricted report never
+        // includes automated payments, even when requested with an admin's filters.
+        boolean addHistory=cached && !f.operatorView;
+        long totalActive=number(paid.get("activeMinor"))+(addHistory?history.allActive:0);
+        long monthActive=number(paid.get("monthActiveMinor"))+(addHistory?history.monthActive:0);
+        Map<String,Object> result=map("totalSpendMinor",number(spend.get("totalSpendMinor")),"monthSpendMinor",monthSpend,
+            "totalRecoveryMinor",totalActive,"monthRecoveryMinor",monthActive,
+            "totalPaidUsers",number(paid.get("totalPaidUsers")),"totalPaidOrders",number(paid.get("totalPaidOrders")),
+            "monthPaidUsers",number(paid.get("monthPaidUsers")),"monthPaidOrders",number(paid.get("monthPaidOrders")),
+            "monthFirstRevenueMinor",monthActive,"monthCheckedRevenueMinor",checked,
             "monthCheckedSpendMinor",monthSpend-number(spend.get("pendingSpendMinor")),
             "monthRoi",ratio(checked,monthSpend-number(spend.get("pendingSpendMinor"))));
+        if (!f.operatorView) {
+            result.put("totalRechargeMinor",number(paid.get("totalMinor")));
+            result.put("monthRechargeMinor",number(paid.get("monthMinor")));
+        }
+        return result;
     }
     @Override @Transactional public Map<String,Object> saveSpend(Map<String,Object> v,Long scope){
         long owner=scope==null?positive(str(v.get("operatorId"))):scope;
@@ -447,7 +483,7 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         else if("day".equals(sort))comparator=Comparator.comparing(r->str(r.get("day")));else throw bad("排序字段无效");
         rows.sort(comparator.reversed().thenComparing(r->str(r.get("operatorId"))).thenComparing(r->str(r.get("resourceId"))));
         Map<String,Object> freshness=freshness(rows);
-        Map<String,Object> metadata=map("generatedAt",Instant.now().toString(),"freshness",freshness,"comparison",comparison(rows,f.dramaView(),rules),"overview",overview(f,history),"summary",summary,"trend",days.values(),"dimension",f.dimension,"currency",f.currency,"from",f.from.toString(),"to",f.to.toString(),"note",scope==null?NOTE:"收入按下单时的投流链接归属，仅计真实主动付款。按 UTC−7 统计。","ledgerNote","ROI 仅使用广告账户消耗。剧集消耗仅供对账，不计算分剧 ROI。累计消耗截至所选结束日。充值按实际到账日期统计并排除自动续订；不混合币种。","timeZone","UTC−7");
+        Map<String,Object> metadata=map("generatedAt",Instant.now().toString(),"freshness",freshness,"comparison",comparison(rows,f.dramaView(),rules),"overview",overview(f,history),"summary",summary,"trend",days.values(),"dimension",f.dimension,"currency",f.currency,"from",f.from.toString(),"to",f.to.toString(),"note",scope==null?NOTE:"收入按下单时的投流链接归属，仅计真实主动付款。按 UTC−7 统计。","ledgerNote","ROI 仅使用广告账户消耗。剧集消耗仅供对账，不计算分剧 ROI。累计消耗截至所选结束日。"+(admin?"总充值和本月总充值按到账日期统计，含自动续订。本月 ROI 仅计已核对的主动充值。":"主动充值按实际到账日期统计，排除自动续订。")+"各币种分别统计。","timeZone","UTC−7");
         if(history!=null)metadata.put("historyAsOf",history.built.toString());
         if ("1".equals(q.get("dashboard"))) {
             metadata.put("thresholds",rules);

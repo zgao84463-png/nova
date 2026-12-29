@@ -357,6 +357,39 @@ class MarketingAnalyticsIntegrationTest {
         Map<String,String> forged=q();forged.put("operatorId",String.valueOf(b));assertEquals(500,json.valueToTree(service.report(forged,a)).at("/overview/totalRecoveryMinor").asLong());
         assertEquals(baseline+1277,json.valueToTree(service.report(all,null)).at("/overview/totalRecoveryMinor").asLong());
     }
+    @Test void adminRechargeIncludesEachSettledOrderOnceAndLeavesOperatorReceiptsPrivate() throws Exception {
+        Map<String,String> all=q();all.remove("operatorId");
+        long before=json.valueToTree(service.report(all,null)).at("/overview/totalRechargeMinor").asLong();
+        String first=pay(user,500,0,"stripe","USD");
+        pay(user,300,0,"stripe","USD");
+        String subscription=retentionSub(user,first,"live","active",false,false);
+        addRenewal(user,subscription,700,0);
+        String oldCycle=addRenewal(user,subscription,200,1);
+        jdbc.update("UPDATE nova_payment_order SET charge_type='INITIAL' WHERE id=?",oldCycle);
+        String failed=addRenewal(user,subscription,1000,1);
+        jdbc.update("UPDATE nova_payment_order SET status='FAILED' WHERE id=?",failed);
+        String pending=pay(user,999,0,"stripe","USD");
+        jdbc.update("UPDATE nova_payment_order SET status='PENDING',paid_at=NULL WHERE id=?",pending);
+        pay(user,990,0,"mock","USD");pay(user,980,0,"stripe_test","USD");pay(user,970,0,"stripe","EUR");
+        pay(foreign,110,0,"stripe","USD");
+        JsonNode mine=report(null);
+        assertEquals(1700,mine.at("/overview/totalRechargeMinor").asLong());
+        assertEquals(1,mine.at("/overview/totalPaidUsers").asLong());
+        assertEquals(4,mine.at("/overview/totalPaidOrders").asLong());
+        assertEquals(0,mine.at("/overview/monthPaidOrders").asLong());
+        assertEquals(800,mine.at("/overview/totalRecoveryMinor").asLong());
+        assertEquals(800,mine.at("/summary/firstRevenueMinor").asLong());
+        assertEquals(before+1810,json.valueToTree(service.report(all,null)).at("/overview/totalRechargeMinor").asLong());
+        Map<String,String> unrelated=q();unrelated.put("accountId","another-account");
+        assertEquals(1700,json.valueToTree(service.report(unrelated,null)).at("/overview/totalRechargeMinor").asLong());
+        mvc.perform(get("/api/admin/marketing/report").session(owner).param("operatorId",String.valueOf(b)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.overview.totalRecoveryMinor").value(800))
+            .andExpect(jsonPath("$.data.overview.totalPaidUsers").value(1))
+            .andExpect(jsonPath("$.data.overview.totalPaidOrders").value(2))
+            .andExpect(jsonPath("$.data.overview.totalRechargeMinor").doesNotExist())
+            .andExpect(jsonPath("$.data.overview.monthRechargeMinor").doesNotExist());
+    }
+
     @Test void monthlyRecoveryUsesPaymentDateAndUtcMinusSevenMonthBoundary() throws Exception {
         LocalDateTime start=AdminTime.utcStart(AdminTime.today().withDayOfMonth(1));
         String previous=pay(user,100,0,"stripe","USD"),first=pay(user,200,0,"stripe","USD"),repeat=pay(user,300,0,"stripe","USD"),renewal=pay(user,900,0,"stripe","USD"),future=pay(user,999,0,"stripe","USD");
@@ -366,6 +399,67 @@ class MarketingAnalyticsIntegrationTest {
         jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 DAY) WHERE id=?",future);
         JsonNode r=report(a);assertEquals(600,r.at("/overview/totalRecoveryMinor").asLong());assertEquals(500,r.at("/overview/monthRecoveryMinor").asLong());
         assertEquals(500,r.at("/overview/monthFirstRevenueMinor").asLong());
+        JsonNode cards=report(null).path("overview");
+        assertEquals(1500,cards.path("totalRechargeMinor").asLong());
+        assertEquals(1400,cards.path("monthRechargeMinor").asLong());
+        assertEquals(4,cards.path("totalPaidOrders").asLong());
+        assertEquals(3,cards.path("monthPaidOrders").asLong());
+        assertEquals(1,cards.path("totalPaidUsers").asLong());
+        assertEquals(1,cards.path("monthPaidUsers").asLong());
+        assertEquals(500,cards.path("monthFirstRevenueMinor").asLong());
+        assertEquals(0,cards.path("monthCheckedRevenueMinor").asLong());
+        assertTrue(cards.path("monthRoi").isNull() || cards.path("monthRoi").isMissingNode());
+    }
+    @Test void overviewCountsUsersOnceAcrossAccountsAndCountsEverySettledOrder() throws Exception {
+        LocalDateTime first=AdminTime.utcStart(AdminTime.today().withDayOfMonth(1));
+        String secondUser=customer(linkA,first.minusDays(4));
+        String thirdUser=customer(linkA,first.minusDays(4));
+        String lastMonth=pay(thirdUser,900,0,"stripe","USD");
+        String current=pay(user,200,0,"stripe","USD");
+        String repeat=pay(user,300,0,"stripe","USD");
+        String cycle=pay(secondUser,700,0,"stripe","USD");
+        jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",first.minusNanos(1000000),lastMonth);
+        jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id IN (?,?)",first,current,repeat);
+        jdbc.update("UPDATE nova_payment_order SET paid_at=?,charge_type='RENEWAL' WHERE id=?",first,cycle);
+        long otherLink=link(a,other);
+        jdbc.update("UPDATE nova_ad_link SET account=? WHERE id=?",account+"-extra",otherLink);
+        String another=customer(otherLink,first.minusDays(4));
+        jdbc.update("UPDATE nova_ad_order SET visit_id=(SELECT last_visit FROM nova_ad_user WHERE subject=?) WHERE order_id=?",another,repeat);
+        Map<String,String> query=q();query.put("accountId",account);query.put("dashboard","1");
+        JsonNode cards=json.valueToTree(service.report(query,null)).path("overview");
+        assertEquals(2100,cards.path("totalRechargeMinor").asLong());
+        assertEquals(3,cards.path("totalPaidUsers").asLong());
+        assertEquals(4,cards.path("totalPaidOrders").asLong());
+        assertEquals(1200,cards.path("monthRechargeMinor").asLong());
+        assertEquals(2,cards.path("monthPaidUsers").asLong());
+        assertEquals(3,cards.path("monthPaidOrders").asLong());
+        JsonNode limited=json.valueToTree(service.report(query,a)).path("overview");
+        assertEquals(2,limited.path("totalPaidUsers").asLong());
+        assertEquals(3,limited.path("totalPaidOrders").asLong());
+        assertEquals(1,limited.path("monthPaidUsers").asLong());
+        assertEquals(2,limited.path("monthPaidOrders").asLong());
+        assertEquals(500,limited.path("monthRecoveryMinor").asLong());
+        assertFalse(limited.has("monthRechargeMinor"));
+    }
+    @Test void addingRenewalsDoesNotIncreaseTheCheckedMonthlyRoi() throws Exception {
+        LocalDate yesterday=AdminTime.today().minusDays(1);
+        Map<String,Object> entry=spend(a,"ACCOUNT","10.00");entry.put("day",yesterday.toString());
+        service.saveSpend(entry,a);
+        String initial=pay(user,400,0,"stripe","USD");
+        jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",AdminTime.utcStart(yesterday),initial);
+        JsonNode before=report(null).path("overview");
+        String renewal=pay(user,600,0,"stripe","USD");
+        jdbc.update("UPDATE nova_payment_order SET paid_at=?,charge_type='RENEWAL' WHERE id=?",AdminTime.utcStart(yesterday),renewal);
+        JsonNode after=report(null).path("overview");
+        assertEquals(1000,after.path("totalRechargeMinor").asLong());
+        assertEquals(400,after.path("totalRecoveryMinor").asLong());
+        for(String key:Arrays.asList("monthCheckedRevenueMinor","monthCheckedSpendMinor","monthRoi","monthRecoveryMinor","monthFirstRevenueMinor"))
+            assertEquals(before.path(key),after.path(key),key);
+        if (AdminTime.today().getDayOfMonth()>1) {
+            assertEquals(1000,after.path("monthRechargeMinor").asLong());
+            assertEquals(400,after.path("monthCheckedRevenueMinor").asLong());
+            assertEquals(.4,after.path("monthRoi").asDouble(),.00001);
+        }
     }
     @Test void operatorRevenueIncludesRepeatPurchasesButNeverRenewals() throws Exception {
         String first=pay(user,500,0,"stripe","USD");
@@ -437,7 +531,7 @@ class MarketingAnalyticsIntegrationTest {
         for(String field:Arrays.asList("totalRoi","retainedCustomers","lifetimeRevenueMinor",foreign,marker+"b"))assertFalse(all.contains(field),field);
     }
     @Test void sensitiveRequestsAreRejectedWithExactMessageOnAllRoutes() throws Exception {
-        for(String route:Arrays.asList("/api/admin/marketing/report","/api/admin/marketing/returns","/api/admin/marketing/export","/api/admin/operator/analytics/report"))for(String metric:Arrays.asList("totalRoi","retainedCustomers","总充ROI"))mvc.perform(get(route).session(owner).param("metric",metric)).andExpect(status().isForbidden()).andExpect(jsonPath("$.msg").value("该指标为管理员后台专属数据，您无查看权限"));
+        for(String route:Arrays.asList("/api/admin/marketing/report","/api/admin/marketing/returns","/api/admin/marketing/export","/api/admin/operator/analytics/report"))for(String metric:Arrays.asList("totalRoi","retainedCustomers","总充ROI","totalRechargeMinor","month_recharge_minor","本月总充值"))mvc.perform(get(route).session(owner).param("metric",metric)).andExpect(status().isForbidden()).andExpect(jsonPath("$.msg").value("该指标为管理员后台专属数据，您无查看权限"));
         mvc.perform(get("/api/admin/marketing/payments").session(owner)).andExpect(status().isForbidden());mvc.perform(get("/api/admin/marketing/payments").session(admin).param("from",day.toString()).param("to",day.toString())).andExpect(status().isOk());
     }
     @Test void writesRequireCsrfAndActiveVerifiedSession() throws Exception {
