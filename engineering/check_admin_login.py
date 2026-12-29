@@ -80,6 +80,7 @@ def exercise(browser, site, width, height, demo=False, offline=False):
         user, password = pg.get_by_label("后台账号", exact=True), pg.get_by_label("登录密码", exact=True)
         login = button(pg, "登录")
         expect(login).to_be_enabled()
+        expect(pg).to_have_title(site + " Studio · 后台登录")
         expect(user).to_have_attribute("autocomplete", "username")
         expect(password).to_have_attribute("autocomplete", "current-password")
         expect(pg.get_by_role("link", name="返回前台")).to_have_attribute("href", "/")
@@ -145,6 +146,7 @@ def exercise(browser, site, width, height, demo=False, offline=False):
                 pending[-1].fulfill(json=dict(code=0, data={}))
         workspace_ready()
         expect(pg.locator(".studio-entry")).to_have_count(0)
+        expect(pg).to_have_title(site + " Studio · " + ("片库管理" if operator else "订单管理"))
         if operator:
             expect(pg.locator(".studio-sidebar")).to_contain_text("示例投手")
             expect(button(pg, "订单管理")).to_have_count(0)
@@ -158,6 +160,7 @@ def exercise(browser, site, width, height, demo=False, offline=False):
             assert not artwork
         button(pg, "退出登录").click()
         expect(login).to_be_enabled()
+        expect(pg).to_have_title(site + " Studio · 后台登录")
         expect(password).to_have_value("")
         assert not pg.evaluate("JSON.stringify([localStorage, sessionStorage]).includes('sample-only')")
         assert not errors, errors

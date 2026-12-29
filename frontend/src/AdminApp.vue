@@ -5,6 +5,7 @@ import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
 import StudioInspector from './StudioInspector.vue'
 import AdminCopy from './AdminCopy.vue'
+import { useTitle } from '@vueuse/core'
 import StudioThemePicker from './StudioThemePicker.vue'
 import StudioLogin from './StudioLogin.vue'
 import { restoreStudioTheme, saveStudioTheme, setStudioTheme } from './admin-theme.js'
@@ -264,6 +265,7 @@ const groups = computed(() => {
 })
 const currentGroup = computed(()=>groups.value.find(group=>group.items.some(p=>p.id===activePanel.value))?.label)
 const currentPanel = computed(() => panels.value.find(panel => panel.id === activePanel.value) || panels.value[0] || {name:'暂无可用菜单',subtitle:'请联系管理员分配工作台权限。'})
+useTitle(() => loginBrand.value + ' Studio · ' + (user.value ? currentPanel.value.name : '后台登录'))
 watch([activePanel,user,panels], () => {
   const nav = document.querySelector('.studio-nav')
   const current = nav?.querySelector('[aria-current="page"]')
