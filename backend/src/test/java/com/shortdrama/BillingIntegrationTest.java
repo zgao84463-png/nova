@@ -1,5 +1,6 @@
 package com.shortdrama;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shortdrama.config.BillingProperties;
 import com.shortdrama.entity.DramaEntity;
@@ -39,29 +40,51 @@ class BillingIntegrationTest {
         assertEquals(409,assertThrows(ResponseStatusException.class,()->create(user,product)).getStatus().value());
         assertNotNull(create(subject(),product));
     }
-    @Test void introductoryOfferAllowsThreePurchasesPerAccount() {
+    private void assertOfferState(String user, String product, boolean reached) {
+        JsonNode items = json.valueToTree(billing.products(user).get("items"));
+        for (JsonNode item : items) {
+            if (!product.equals(item.path("id").asText())) continue;
+            assertEquals(3, item.path("purchase_limit").asInt());
+            assertTrue(item.path("purchase_limit_reached").isBoolean());
+            assertEquals(reached, item.path("purchase_limit_reached").asBoolean());
+            return;
+        }
+        fail("The offer must remain visible, including after the third purchase");
+    }
+    @Test void introductoryOfferAllowsThreePurchasesPerAccount() throws Exception {
         jdbc.update("UPDATE nova_billing_product SET initial_price_minor=490 WHERE id='coins-500'");
         String user=subject(), product="coins-500";
-        assertTrue(billing.products(user).toString().contains("purchase_limit=3"));
+        assertOfferState(user, product, false);
         String first=create(user,product);
         assertEquals(first,create(user,product));
         billing.cancel(user,first);
+        assertOfferState(user, product, false);
         String retry=create(user,product);
         assertNotEquals(first,retry);
         billing.mockPay(user,retry);
         billing.mockPay(user,retry);
-        assertTrue(billing.products(user).toString().contains("purchase_limit=3"));
+        assertOfferState(user, product, false);
         String second=create(user,product);
         assertNotEquals(retry,second);
         billing.mockPay(user,second);
-        assertTrue(billing.products(user).toString().contains("purchase_limit=3"));
+        assertOfferState(user, product, false);
         String third=create(user,product);
         assertEquals(third,create(user,product));
+        assertOfferState(user, product, false);
         billing.mockPay(user,third);
         assertEquals(3,jdbc.queryForObject("SELECT COUNT(*) FROM nova_payment_order WHERE subject=? AND status='PAID'",Integer.class,user));
-        assertFalse(billing.products(user).toString().contains("purchase_limit=3"));
-        assertTrue(billing.products(subject()).toString().contains("purchase_limit=3"));
+        assertOfferState(user, product, true);
+        assertOfferState(subject(), product, false);
+        assertOfferState(null, product, false);
         assertEquals(409,assertThrows(ResponseStatusException.class,()->create(user,product)).getStatus().value());
+        int before=jdbc.queryForObject("SELECT COUNT(*) FROM nova_payment_order WHERE subject=?",Integer.class,user);
+        mvc.perform(get("/api/billing/products").with(oidcLogin().idToken(t->t.subject(user))))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","private, no-store"))
+            .andExpect(jsonPath("$.data.items[?(@.id=='coins-500' && @.purchase_limit_reached==true)]").isNotEmpty());
+        mvc.perform(post("/api/billing/orders").with(oidcLogin().idToken(t->t.subject(user))).with(csrf()).contentType("application/json")
+            .content("{\"productId\":\"coins-500\",\"requestKey\":\""+UUID.randomUUID()+"\"}"))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.purchase_limit").value(3));
+        assertEquals(before,jdbc.queryForObject("SELECT COUNT(*) FROM nova_payment_order WHERE subject=?",Integer.class,user));
         assertNotNull(create(user,"coins-1200"));
     }
     private int drama() {

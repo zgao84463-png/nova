@@ -45,7 +45,7 @@ public class BillingServiceImpl implements BillingService {
                 && offerOrders(order.get("subject").toString(),false).size()>=OFFER_LIMIT) throw offerUsed();
     }
     private ResponseStatusException offerUsed() {
-        return new ResponseStatusException(HttpStatus.CONFLICT,"The $4.90 offer is limited to "+OFFER_LIMIT+" purchases per account.");
+        return new OfferLimitException(OFFER_LIMIT);
     }
 
     /** 游客可查看套餐，Stripe 模式返回供浏览器初始化的公开密钥。 */
@@ -61,8 +61,12 @@ public class BillingServiceImpl implements BillingService {
         for(Map<String,Object> p:items){p.put("checkout_type",config.getMode().startsWith("stripe")?stripe.checkoutType(p):"ONE_TIME");p.put("cycle_configured",!"SUBSCRIPTION".equals(p.get("checkout_type"))||number(p,"interval_count")>0);if("TIME".equals(p.get("kind")))p.put("vip_entitlement_mode","FIXED_DURATION");}
         if(items.stream().anyMatch(this::limitedOffer)) {
             boolean used=subject!=null && offerOrders(subject,false).size()>=OFFER_LIMIT;
-            if(used) items.removeIf(this::limitedOffer);
-            else for(Map<String,Object> p:items) if(limitedOffer(p)) p.put("purchase_limit",OFFER_LIMIT);
+            // Keep the offer visible so the account can see the explanation on selection.
+            // The transactional order and checkout checks remain authoritative.
+            for(Map<String,Object> p:items) if(limitedOffer(p)) {
+                p.put("purchase_limit",OFFER_LIMIT);
+                p.put("purchase_limit_reached",used);
+            }
         }
         result.put("items",items);
         return result;

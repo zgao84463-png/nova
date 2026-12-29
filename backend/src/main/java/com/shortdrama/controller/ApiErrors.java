@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import com.shortdrama.service.SystemLogService;
 import com.shortdrama.service.LogSanitizer;
+import com.shortdrama.service.OfferLimitException;
 import org.slf4j.MDC;
 /**
  * 将控制器及服务层的已知异常转换为 HTTP 状态码和 R 格式的错误响应。
@@ -26,7 +27,9 @@ public class ApiErrors {
      */
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<R> status(ResponseStatusException e) {
-        return ResponseEntity.status(e.getStatus()).body(body(e.getRawStatusCode(),e.getReason()==null?"请求失败":e.getReason(),e));
+        R response = body(e.getRawStatusCode(), e.getReason() == null ? "请求失败" : e.getReason(), e);
+        if (e instanceof OfferLimitException) response.put("purchase_limit", ((OfferLimitException)e).getLimit());
+        return ResponseEntity.status(e.getStatus()).body(response);
     }
     /**
      * 请求体未通过 Bean Validation 时返回 400，避免暴露字段绑定内部细节。

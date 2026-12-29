@@ -423,6 +423,7 @@ async function readResponse(response, path, pendingBody) {
     if (response.status === 403) csrfToken = null
     const failure = new Error(publicError(body.msg || body.message, response.status))
     failure.status = response.status
+    if (response.status === 409 && body.purchase_limit) failure.purchaseLimit = body.purchase_limit
     throw failure
   }
   if (response.status === 204) return null

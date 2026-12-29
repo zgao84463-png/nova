@@ -24,6 +24,49 @@ const stripeCheckout = ref(null), stripeReady = ref(false), captureReady = ref(f
 const prepareStripeShell = computed(() => (props.preloadedCatalog?.mode || paymentMode.value).startsWith('stripe') || !!stripeCheckout.value)
 const showStripeShell = computed(() => stage.value === 'checkout' && !captureReady.value && (!error.value || !!stripeCheckout.value))
 const readyCards = ref(new Map()), selectedCard = ref(null)
+const limitDialog = ref(null), limitNotice = ref(null)
+// The server identifies the $4.90 offer across all screens and counts paid initial orders.
+const isLimitedOffer = product => Number(product.purchase_limit) === 3
+const atLimit = product => isLimitedOffer(product) && product.purchase_limit_reached === true
+function showLimit(product) {
+  if (disposed) return
+  error.value = ''
+  stage.value = 'plans'
+  limitNotice.value = {
+    id: product.id,
+    message: `You can buy the ${displayPrice(product)} offer up to ${product.purchase_limit} times per account.`
+  }
+  nextTick(() => {
+    if (disposed || !props.open || !limitNotice.value || limitDialog.value?.open) return
+    if (limitDialog.value?.showModal) limitDialog.value.showModal()
+    else {
+      window.alert(limitNotice.value.message)
+      restoreOfferFocus()
+    }
+  })
+}
+function restoreOfferFocus() {
+  // A close event may be delivered after a rapid second selection has reopened the dialog.
+  if (limitDialog.value?.open) return
+  const id = limitNotice.value?.id
+  limitNotice.value = null
+  if (!id || !modal.value) return
+  const trigger = [...modal.value.querySelectorAll('[data-product-id]')].find(el => el.dataset.productId === String(id))
+  trigger?.focus({ preventScroll: true })
+}
+function closeLimit() {
+  limitDialog.value?.close()
+  restoreOfferFocus()
+}
+function handleLimitConflict(failure) {
+  // A prefetched catalog can predate the third purchase in a different tab.
+  if (failure.status !== 409 || failure.purchaseLimit !== 3) return false
+  const product = products.value.find(p => p.id === requestProduct)
+  if (!product || !isLimitedOffer(product)) return false
+  products.value = products.value.map(p => isLimitedOffer(p) ? { ...p, purchase_limit_reached: true } : p)
+  showLimit(product)
+  return true
+}
 function cardConfig(product, key, amount = initialPrice(product)) {
   const mode = product.checkout_type === 'SUBSCRIPTION' ? 'subscription' : 'payment'
   const currency = product.currency?.toLowerCase()
@@ -33,7 +76,7 @@ const cardConfigs = computed(() => {
   const catalog = props.preloadedCatalog
   if (!catalog?.publishableKey || !catalog.mode?.startsWith('stripe')) return []
   return billingScreens(catalog.items).flatMap(({ coins, passes }) => [...coins, ...passes])
-    .filter(product => product.cycle_configured !== false)
+    .filter(product => product.cycle_configured !== false && !atLimit(product))
     .map(product => cardConfig(product, catalog.publishableKey))
     .filter(({ amount, currency }) => Number.isSafeInteger(amount) && amount > 0 && /^[a-z]{3}$/.test(currency))
 })
@@ -119,6 +162,7 @@ watch([loading, step, stage], () => {
 }, { flush: 'post' })
 
 function dismiss() {
+  if (limitDialog.value?.open) { closeLimit(); return }
   if (busy.value) return
   if (stage.value === 'checkout') { if (!stripeReady.value) stripeCheckout.value = null; stage.value = 'plans'; error.value = ''; return }
   if (!loading.value && paymentMode.value !== 'unavailable') {
@@ -130,7 +174,8 @@ function dismiss() {
 defineExpose({ dismiss })
 
 async function choose(product) {
-  if (busy.value || paymentMode.value === 'unavailable' || product.cycle_configured === false) return
+  if (busy.value || limitDialog.value?.open || paymentMode.value === 'unavailable' || product.cycle_configured === false) return
+  if (atLimit(product)) { showLimit(product); return }
   const card = props.preloadedCatalog && readyCards.value.get(cardConfig(product, props.preloadedCatalog.publishableKey).id)
   if (selectedCard.value && selectedCard.value !== card) selectedCard.value.clear()
   selectedCard.value = card || null
@@ -150,7 +195,12 @@ async function choose(product) {
       order.value = await props.api('/api/billing/orders', { method: 'POST', body: JSON.stringify({ productId: product.id, requestKey }) })
     }
     if (!disposed) await openPayment()
-  } catch (e) { error.value = e.message; if (!order.value) stage.value = 'plans' } finally { busy.value = false }
+  } catch (e) {
+    if (!handleLimitConflict(e)) {
+      error.value = e.message
+      if (!order.value) stage.value = 'plans'
+    }
+  } finally { busy.value = false }
 }
 async function openPayment() {
   const checkout = await prepareOrderCheckout(order.value)
@@ -176,7 +226,7 @@ async function openPayment() {
 async function retryPayment() {
   if (busy.value || !order.value) return
   busy.value = true; error.value = ''
-  try { await openPayment() } catch (e) { error.value = e.message } finally { busy.value = false }
+  try { await openPayment() } catch (e) { if (!handleLimitConflict(e)) error.value = e.message } finally { busy.value = false }
 }
 async function reloadStripeForm() {
   if (busy.value) return
@@ -210,7 +260,7 @@ async function pay() {
     const paid = await props.api(`/api/billing/orders/${order.value.id}/pay`, { method: 'POST' })
     if (paid.status && paid.status !== 'PAID') throw new Error('Payment is still processing. Please check again shortly.')
     emit('paid', { mode: order.value.mode, id: order.value.id })
-  } catch (e) { error.value = e.message } finally { busy.value = false }
+  } catch (e) { if (!handleLimitConflict(e)) error.value = e.message } finally { busy.value = false }
 }
 async function loadProducts() {
   loading.value = true; error.value = ''
@@ -261,9 +311,9 @@ watch(() => props.open, open => { if (open) void loadProducts() })
         <p v-if="loading" class="campaign-empty" role="status">{{ bt('processing') }}</p>
         <template v-else-if="hasPlans">
           <div class="campaign-coins" :class="step === 0 ? 'campaign-rows' : 'campaign-grid'" role="group" aria-label="Coin bundles">
-            <button v-for="(p, index) in screen.coins" :key="p.id" :data-product-id="p.id" type="button" class="campaign-pack" :class="{ 'campaign-pack-featured': index === 0 }" :disabled="busy || paymentMode === 'unavailable' || p.cycle_configured === false" @click="choose(p)">
-              <span v-if="p.purchase_limit || p.limit_once" class="campaign-hot campaign-limit">Limit {{ p.purchase_limit || 1 }} per account</span>
-              <span v-else-if="index === 0 || step === 0" class="campaign-hot">{{ index === 0 ? 'POPULAR' : 'BONUS' }}</span>
+            <button v-for="(p, index) in screen.coins" :key="p.id" :data-product-id="p.id" type="button" class="campaign-pack" :class="{ 'campaign-pack-featured': index === 0 }" :aria-haspopup="atLimit(p) ? 'dialog' : undefined" :disabled="busy || paymentMode === 'unavailable' || p.cycle_configured === false" @click="choose(p)">
+              <span v-if="!isLimitedOffer(p) && (p.purchase_limit || p.limit_once)" class="campaign-hot campaign-limit">Limit {{ p.purchase_limit || 1 }} per account</span>
+              <span v-else-if="!isLimitedOffer(p) && (index === 0 || step === 0)" class="campaign-hot">{{ index === 0 ? 'POPULAR' : 'BONUS' }}</span>
               <span v-if="coinBonus(p).bonus" class="campaign-bonus">+{{ coinBonus(p).percent }}%<span v-if="step === 0"> More</span></span>
               <span v-else class="campaign-bonus campaign-standard">{{ bt('coins') }}</span>
               <span class="campaign-amount"><i aria-hidden="true">✦</i><strong>{{ count(coinBonus(p).base) }}</strong><small v-if="step === 0 && coinBonus(p).bonus">+{{ count(coinBonus(p).bonus) }}</small></span>
@@ -273,8 +323,8 @@ watch(() => props.open, open => { if (open) void loadProducts() })
             </button>
           </div>
           <div v-if="screen.passes.length" class="campaign-passes" role="group" aria-label="VIP passes">
-            <button v-for="p in screen.passes" :key="p.id" type="button" class="campaign-pass" :class="{ 'campaign-pass-coin-style': p.price_display_style === 'COIN' }" :data-product-id="p.id" :disabled="busy || paymentMode === 'unavailable' || p.cycle_configured === false" @click="choose(p)">
-              <i v-if="p.purchase_limit || p.limit_once" class="campaign-hot campaign-limit">Limit {{ p.purchase_limit || 1 }} per account</i>
+            <button v-for="p in screen.passes" :key="p.id" type="button" class="campaign-pass" :class="{ 'campaign-pass-coin-style': p.price_display_style === 'COIN' }" :data-product-id="p.id" :aria-haspopup="atLimit(p) ? 'dialog' : undefined" :disabled="busy || paymentMode === 'unavailable' || p.cycle_configured === false" @click="choose(p)">
+              <i v-if="!isLimitedOffer(p) && (p.purchase_limit || p.limit_once)" class="campaign-hot campaign-limit">Limit {{ p.purchase_limit || 1 }} per account</i>
               <span><small>Unlimited access to all series</small><strong>{{ passLabel(p) }} VIP</strong></span><b>{{ planPriceDisplay(p) }}</b>
             </button>
             <p v-if="!screen.passes.some(recurring)" class="campaign-pass-note">{{ bt('noRenew') }}</p>
@@ -288,5 +338,45 @@ watch(() => props.open, open => { if (open) void loadProducts() })
         <button v-if="step > 0" type="button" class="campaign-decline" :disabled="busy" @click="dismiss">{{ step === 2 ? 'No thanks, return to watching' : 'Not now' }}</button>
       </template>
     </section>
+    <dialog ref="limitDialog" class="offer-limit-dialog" role="alertdialog" aria-modal="true"
+      aria-labelledby="offer-limit-title" aria-describedby="offer-limit-description" @keydown.stop @cancel.prevent="closeLimit" @close="restoreOfferFocus">
+      <template v-if="limitNotice">
+        <h2 id="offer-limit-title">Purchase limit reached</h2>
+        <p id="offer-limit-description">{{ limitNotice.message }}</p>
+        <button type="button" class="billing-primary" autofocus @click="closeLimit">Got it</button>
+      </template>
+    </dialog>
   </div>
 </template>
+
+<style scoped>
+.offer-limit-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(380px, calc(100% - 36px));
+  max-height: calc(100dvh - 40px);
+  box-sizing: border-box;
+  margin: auto;
+  padding: 26px 22px 22px;
+  border: 1px solid #b99a60;
+  border-radius: 20px;
+  background: #111;
+  color: #faf8f2;
+  box-shadow: 0 20px 70px #000b;
+  text-align: center;
+  overflow: auto;
+}
+.offer-limit-dialog::backdrop { background: #000b }
+.offer-limit-dialog h2 { margin: 0 0 12px; color: #f4d28b; font-size: 22px; line-height: 1.25 }
+.offer-limit-dialog p { margin: 0 0 22px; color: #e5e2dc; font-size: 16px; line-height: 1.5 }
+.offer-limit-dialog .billing-primary {
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  border-radius: 12px;
+  background: #f4d28b;
+  color: #1b1305;
+  font-weight: 750;
+}
+.offer-limit-dialog button:focus-visible { outline: 2px solid white; outline-offset: 3px }
+</style>
