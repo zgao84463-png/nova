@@ -1,5 +1,5 @@
 // Inlined at build time. Keep this function independent of Vue and module scope.
-export function startLanding(isFirstEpisode, files, isPublicFirstManifest, posterCandidates, preferAndroidMse) {
+export function startLanding(isFirstEpisode, files, isPublicFirstManifest, posterCandidates, preferAndroidMse, firstVodSegment, readLimited) {
   if (document.prerendering) return
   function preload(entry) {
     for (const url of entry.js) hint('modulepreload', url)
@@ -74,7 +74,8 @@ export function startLanding(isFirstEpisode, files, isPublicFirstManifest, poste
           if ((!native || android) && !navigator.connection?.saveData && !/^(slow-)?2g$/.test(navigator.connection?.effectiveType)
               && !((id === 1032 || id === 1054) && /Android/i.test(navigator.userAgent))
               && isPublicFirstManifest(stream.url)) {
-            hint('preload', stream.url, 'fetch')
+            const preload = hint('preload', stream.url, 'fetch')
+            if (android) warmOpening(preload, script.firstStream, stream.url, search)
           }
           return
         }
@@ -91,6 +92,36 @@ export function startLanding(isFirstEpisode, files, isPublicFirstManifest, poste
     }
   }
   const native = document.createElement('video').canPlayType('application/vnd.apple.mpegurl')
+  // Reuse the browser's completed playlist preload only while the approved
+  // guest stream still belongs to this page and the player has not taken over.
+  function warmOpening(preload, source, url, search) {
+    const current = () => {
+      const net = navigator.connection
+      return script.firstStream === source && !document.hidden &&
+        location.pathname === '/' && location.search === search &&
+        net?.effectiveType === '4g' && !net.saveData && net.downlink >= 3 && net.rtt < 250
+    }
+    if (!current() || typeof ReadableStream !== 'function' || typeof TextDecoder !== 'function') return
+    preload.onload = async () => {
+      preload.onload = null
+      if (!current()) return
+      try {
+        const signal = AbortSignal.timeout(1800)
+        const response = await fetch(url, { cache: 'force-cache', redirect: 'error', signal })
+        const cache = response.headers.get('cache-control') || ''
+        if (!response.ok || !/\bpublic\b/i.test(cache) || !/\bimmutable\b/i.test(cache) ||
+            /\b(private|no-store|no-cache)\b/i.test(cache)) return
+        const manifest = await readLimited(response, 65536, true)
+        const first = firstVodSegment(manifest)
+        const duration = Number(/^#EXTINF:([0-9.]+),/m.exec(manifest)?.[1])
+        // The browser coalesces this hint with the regular hls.js fetch.
+        // Do not start a second player or change its retry and cache metrics.
+        if (first && duration > 0 && duration <= 2.5 && !signal.aborted && current()) {
+          hint('preload', new URL(first, url).href, 'fetch')
+        }
+      } catch { /* A missing hint must never block normal playback. */ }
+    }
+  }
   function hint(rel, href, as, anonymous = true) {
     const link = document.createElement('link')
     link.rel = rel
@@ -98,6 +129,7 @@ export function startLanding(isFirstEpisode, files, isPublicFirstManifest, poste
     if (as) link.as = as
     if (anonymous) link.crossOrigin = 'anonymous'
     document.head.appendChild(link)
+    return link
   }
   hint('preconnect', 'https://cdn.novadramasshort.com', undefined, !native)
   hint('modulepreload', files.js[0])

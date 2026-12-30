@@ -1,5 +1,5 @@
-// Gestures only choose an adjacent episode; access and payment checks stay in the player.
-export function createEpisodeSwipe({ enabled, blocked, onSwipe, onOffset = () => {},
+// Only the explicitly marked play surface handles taps. Episode access stays in the player.
+export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, onOffset = () => {},
   onPhase = () => {}, canSwipe = () => true, settleDuration = () => 260,
   schedule = setTimeout, unschedule = clearTimeout }) {
   let gesture = null, timer = null, settling = false
@@ -25,7 +25,8 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onOffset = () =>
     const touch = event.touches[0], bounds = event.currentTarget.getBoundingClientRect()
     // Native controls have a closed shadow tree; reserve their bottom strip.
     if (event.target.closest?.('video') && touch.clientY >= bounds.bottom - 76) return
-    gesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY,
+    const playTarget = onPlayTap && event.target.closest?.('button[data-episode-swipe]')
+    gesture = { playTarget, started: event.timeStamp, id: touch.identifier, x: touch.clientX, y: touch.clientY,
       height: bounds.height, sampleY: touch.clientY, sampleTime: event.timeStamp, velocity: 0, vertical: false }
   }
   function move(event) {
@@ -58,7 +59,16 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onOffset = () =>
     const velocity = event.timeStamp - active.sampleTime < 100 ? active.velocity : 0
     const flick = Math.abs(dy) >= 44 && Math.abs(velocity) >= 0.5 && Math.sign(velocity) === Math.sign(dy)
     const commit = (Math.abs(dy) >= threshold || flick) && Math.abs(dy) >= Math.abs(dx) * 1.5 && canSwipe(direction)
-    if (!active.vertical && !commit) { cancel(); return }
+    if (!active.vertical && !commit) {
+      cancel()
+      // WebKit recognizes touchend as a user gesture. Only consume a single,
+      // short tap that actually starts a request. Keep keyboard and mouse clicks.
+      if (active.playTarget && active.playTarget === event.target.closest?.('button[data-episode-swipe]') &&
+          event.cancelable && !event.touches.length && event.changedTouches.length === 1 &&
+          event.timeStamp - active.started < 500 && Math.hypot(dx, dy) <= 12 &&
+          onPlayTap(active.playTarget)) event.preventDefault()
+      return
+    }
     settle(commit ? (dy < 0 ? -active.height : active.height) : 0, commit ? direction : null)
   }
   return { start, move, end, cancel, get isBusy() { return settling || !!gesture?.vertical } }

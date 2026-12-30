@@ -106,6 +106,7 @@ const videoUrl = ref('')
 const videoError = ref('')
 const videoLoading = ref(false)
 const autoplayBlocked = ref(false)
+const startPrompt = ref(null)
 const video = ref(null)
 const openingDirect = ref(false)
 const directLanding = ref(isFirstEpisodeLanding(new URLSearchParams(location.search)))
@@ -167,6 +168,9 @@ const playerDetailsOpen = ref(true)
 const episodeGroup = ref(0)
 const shareData = ref(null), shareDialog = ref(null), swipeOffset = ref(0)
 const swipePhase = ref('idle'), commentCount = ref(0)
+// Avoid fetching an offscreen full-size poster alongside the play prompt.
+const deferNextPreview = computed(() => directOpener.value && (startingPlayback.value ||
+  (promotionPlayback.value && autoplayBlocked.value && swipePhase.value === 'idle')))
 let commentCountSequence = 0
 let sharedPlayer = null
 const commentsOpen = ref(false), commentsDialog = ref(null)
@@ -840,8 +844,12 @@ function onPlaybackStartupStage(stage) {
   // 画面已经出来，播放加载完成；这时再在后台预热支付表单。
   if (stage === 'PLAYING') scheduleBillingPreload()
 }
+function playerCovered() {
+  return exitRecommendationsOpen.value || showLogin.value || showBilling.value || showBatch.value ||
+    !!legal.value || !!shareData.value || commentsOpen.value || mobilePicker.value?.isOpen
+}
 function playAfterAutoplayBlocked() {
-  if (!autoplayBlocked.value || !video.value || episodeSwipe.isBusy) return
+  if (!autoplayBlocked.value || !video.value || document.hidden || episodeSwipe.isBusy || playerCovered()) return
   onPlaybackStartupStage('MANUAL_PLAY')
   return video.value.play()
 }
@@ -935,7 +943,8 @@ function onWatchVisibility() {
 function onWatchPageHide() { quality?.finish(); nextLoader.reset(); reportPlaybackPageHidden(); watchTracker.end('PAGE_LEAVE') }
 const episodeSwipe = createEpisodeSwipe({
   enabled: () => matchMedia('(max-width: 980px)').matches && !!selectedDrama.value,
-  blocked: () => exitRecommendationsOpen.value || videoLoading.value || showLogin.value || showBilling.value || showBatch.value || !!legal.value || !!shareData.value || commentsOpen.value || mobilePicker.value?.isOpen,
+  blocked: () => videoLoading.value || playerCovered(),
+  onPlayTap: target => startPrompt.value?.startFromTouch(target),
   onOffset: value => { swipeOffset.value = value },
   onPhase: value => { swipePhase.value = value },
   canSwipe: direction => !!(direction === 'next' ? nextEpisode.value : previousEpisode.value),
@@ -1025,7 +1034,13 @@ function playPickedEpisode(number) {
   episodeSwipe.cancel()
   void selectEpisode(number)
 }
-function togglePlayerSound() { video.value?.setMuted(!playbackMuted.value) }
+function togglePlayerSound() {
+  // The sound button can be the viewer's first gesture. Share the same
+  // in-flight attempt and fallback as the play button instead of playing twice.
+  const prompt = startPrompt.value
+  video.value?.setMuted(!playbackMuted.value, !prompt)
+  prompt?.start()
+}
 function cancelDirectPlayback() {
   openingDirect.value = false
   const url = new URL(location.href)
@@ -1238,13 +1253,13 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
             <div v-if="episodeLocked && episodes.length" class="billing-locked-prompt"><template v-if="currentUser || guestCheckoutEnabled"><p v-if="videoError" role="alert">{{ videoError }}</p><button v-if="videoError" class="primary-button" :disabled="unlockBusy || videoLoading" @click="unlockEpisode">{{ unlockBusy || videoLoading ? bt('processing') : 'Try again' }}</button><button v-else class="primary-button" :disabled="paymentReturn.busy" @click="openBilling()">{{ paymentReturn.orderId ? 'Check payment status' : bt('recharge') }}</button></template><template v-else><span aria-hidden="true">✦</span><h3>Sign in to continue</h3><p>Create an account or sign in to unlock this episode and keep your purchases across devices.</p><button class="primary-button" @click="requireMember()">Sign in / Create account</button></template></div>
             <template v-else><p role="alert">{{ videoError }}</p><button class="ghost-button" @click="retryPlayback">{{ t('retryPlayback') }}</button></template>
           </div>
-          <PlaybackStartPrompt v-else-if="autoplayBlocked && videoUrl && promotionPlayback && directOpener"
+          <PlaybackStartPrompt v-else-if="autoplayBlocked && videoUrl && promotionPlayback && directOpener" ref="startPrompt"
             :key="videoUrl" :drama="selectedDrama" :play="playAfterAutoplayBlocked" />
           <div v-else-if="autoplayBlocked && videoUrl" class="player-prompt autoplay-prompt">
             <button type="button" class="primary-button" @click="playAfterAutoplayBlocked">{{ t('clickToPlay') }}</button>
           </div>
           </div>
-          <div v-if="nextEpisode && !(directOpener && startingPlayback)" class="episode-preview episode-preview-next" aria-hidden="true"><img :src="imageUrl(selectedDrama.image)" alt="" /><div><strong>{{ displayTitle(selectedDrama) }}</strong><span>EP.{{ nextEpisode.number }}</span></div></div>
+          <div v-if="nextEpisode && !deferNextPreview" class="episode-preview episode-preview-next" aria-hidden="true"><img :src="imageUrl(selectedDrama.image)" alt="" /><div><strong>{{ displayTitle(selectedDrama) }}</strong><span>EP.{{ nextEpisode.number }}</span></div></div>
           </div>
           </div>
           <div class="watch-episode-navigation" :aria-label="t('episodes')">

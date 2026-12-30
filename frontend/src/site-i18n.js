@@ -473,6 +473,18 @@ const extraMessages = {
     "再生を再試行",
     "다시 재생"
   ],
+  "playFirstEpisode": [
+    "播放第 1 集",
+    "Play Episode 1",
+    "第1話を再生",
+    "1화 재생"
+  ],
+  "playAnywhere": [
+    "轻触画面任意位置播放",
+    "Tap anywhere on the video",
+    "画面のどこでもタップして再生",
+    "화면 어디든 눌러 재생하세요"
+  ],
   "clickToPlay": [
     "点击播放",
     "Tap to play",

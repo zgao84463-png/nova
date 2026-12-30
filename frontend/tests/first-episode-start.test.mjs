@@ -1,30 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readLimited, firstVodSegment } from '../src/episode-preload.js'
 import { startLanding } from '../landing-start.js'
 import { heroSizes, posterCandidates } from '../src/poster-sizes.js'
 import { firstFragmentBytes, isFirstEpisodeLanding, isPublicFirstManifest, preferAndroidMse } from '../src/hls-loader.js'
 
-function landing(search, { native = false, path = '/', fail = false, prerendering = false, session, navigator = {}, sameOriginApi = true, responsive = true, MediaSource } = {}) {
-  const links = [], requests = [], currentScript = {}, images = []
+function landing(search, { native = false, path = '/', fail = false, prerendering = false, session, navigator = {}, sameOriginApi = true, responsive = true, MediaSource, cached, hidden = false } = {}) {
+  const links = [], requests = [], currentScript = {}, images = [], hints = []
   const context = {
-    performance, navigator, MediaSource,
+    performance, navigator, MediaSource, ReadableStream, TextDecoder, URL,
     location: { pathname: path, search }, AbortSignal, URLSearchParams,
     fetch: async (url, options) => {
       requests.push([url, options.credentials])
       if (fail) throw new Error('network unavailable')
+      if (cached && url.endsWith('.m3u8')) return cached(url, options)
       return { ok: true, json: async () => ({ code: 0, data: url.endsWith('/stream') ? { url: '/test.m3u8' } : session || { authenticated: false } }) }
     },
     document: {
-      currentScript, prerendering, documentElement: { setAttribute() {} },
+      currentScript, prerendering, hidden, documentElement: { setAttribute() {} },
       createElement: () => ({ ...(responsive ? {imageSrcset:''} : {}), canPlayType: () => native ? 'maybe' : '' }),
-      head: { appendChild(link) { if (link.as === 'image') images.push(link); else links.push(link.href) } }
+      head: { appendChild(link) { hints.push(link); if (link.as === 'image') images.push(link); else links.push(link.href) } }
     }
   }
   const files = { js: ['app.js'], css: ['app.css'], sameOriginApi, hls: 'hls.js', androidHls: 'light.js', heroSizes,
     admin: { js: ['admin.js'], css: ['admin.css'] }, catalog: { js: ['catalog.js'], css: ['catalog.css'] } }
-  vm.runInNewContext(`(${startLanding})(${isFirstEpisodeLanding}, ${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates},${preferAndroidMse})`, context)
-  return { links, images, requests, session: currentScript.sessionRequest, script: currentScript }
+  vm.runInNewContext(`(${startLanding})(${isFirstEpisodeLanding}, ${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates},${preferAndroidMse}, ${firstVodSegment}, ${readLimited})`, context)
+  return { hints, page: context.document, source: context.location, network: navigator.connection, links, images, requests, session: currentScript.sessionRequest, script: currentScript }
 }
 
 test('direct traffic opens one session and preloads HLS only if needed', async () => {
@@ -93,6 +95,81 @@ test('only Android with MSE and a verified short TS playlist preloads the light 
     assert.ok(!x.links.includes('hls.js'))
     assert.equal((await x.script.firstStream.request).url, url)
   }
+})
+
+test('only warm one small public Android opener while the verified guest stream is still current', async () => {
+  const url = 'https://cdn.novadramasshort.com/nova/imports/test/886/hls/1/startup-1p5-v1/' + 'a'.repeat(24) + '/index.m3u8'
+  const session = { authenticated: false, firstStream: { dramaId: 886, url } }
+  const query = '?drama=886&episode=1&traffic_id=sample'
+  const playlist = '#EXTM3U\n#EXTINF:1.800000,\npart-0.ts\n#EXTINF:8,\npart-1.ts\n#EXT-X-ENDLIST'
+  const network = { effectiveType: '4g', downlink: 6, rtt: 120, saveData: false }
+  const launch = (changes = {}, manifest = playlist, cache = 'public, immutable') => landing(query, {
+    native: true, session, MediaSource: { isTypeSupported: () => true },
+    navigator: { userAgent: 'Android', connection: { ...network } },
+    cached: (path, options) => {
+      assert.equal(path, url)
+      assert.equal(options.cache, 'force-cache')
+      assert.equal(options.redirect, 'error')
+      return new Response(manifest, { headers: { 'Cache-Control': cache } })
+    },
+    ...changes
+  })
+  const active = launch()
+  await active.session
+  const preload = active.hints.find(link => link.href === url)
+  assert.equal(typeof preload.onload, 'function')
+  await preload.onload()
+  const segment = active.hints.filter(link => link.href.endsWith('.ts'))
+  assert.equal(segment.length, 1)
+  assert.equal(segment[0].href, new URL('part-0.ts', url).href)
+  assert.equal(segment[0].crossOrigin, 'anonymous')
+  assert.equal(segment[0].as, 'fetch')
+  assert.equal(segment[0].rel, 'preload')
+  for (const networkChange of [{ saveData: true }, { effectiveType: '3g' }, { downlink: 1 }, { rtt: 350 }]) {
+    const x = launch({ navigator: { userAgent: 'Android', connection: { ...network, ...networkChange } } })
+    await x.session
+    assert.ok(!x.hints.some(link => link.onload))
+  }
+  for (const options of [
+    { native: false }, { navigator: { userAgent: 'iPhone', connection: network } },
+    { hidden: true }, { session: { ...session, authenticated: true } },
+    { session: { ...session, firstStream: { dramaId: 888, url } } },
+    { session: { ...session, firstStream: { dramaId: 886, url: url + '?private=test' } } },
+    { session: { ...session, firstStream: { dramaId: 886, url: '/api/media/1/index.m3u8' } } }
+  ]) {
+    const x = launch(options)
+    await x.session
+    assert.ok(!x.hints.some(link => link.onload))
+  }
+  for (const change of [
+    x => { delete x.script.firstStream }, x => { x.page.hidden = true },
+    x => { x.source.search = '?drama=2' }, x => { x.network.saveData = true }
+  ]) {
+    const x = launch()
+    await x.session
+    change(x)
+    await x.hints.find(link => link.href === url).onload()
+    assert.equal(x.requests.length, 1)
+  }
+  for (const sample of [
+    launch({}, playlist.replace('1.800000', '8.00')), launch({}, playlist.replace('#EXT-X-ENDLIST', '')),
+    launch({}, playlist.replace('part-0.ts', '../other.ts')), launch({}, playlist.replace('part-1.ts', 'https://other.invalid/data.ts')),
+    launch({}, playlist.replace('#EXTINF', '#EXT-X-KEY')), launch({}, playlist.replace('#EXTINF', '#EXT-X-BYTERANGE')),
+    launch({}, playlist + 'a'.repeat(65536)), launch({}, playlist, 'private, no-store'),
+    launch({ cached: () => { throw new TypeError('unavailable') } })
+  ]) {
+    await sample.session
+    await sample.hints.find(link => link.href === url).onload()
+    assert.equal(sample.links.some(href => href.endsWith('.ts')), false)
+    assert.equal((await sample.script.firstStream.request).url, url)
+  }
+  const consumed = launch({ cached: () => {
+    delete consumed.script.firstStream
+    return new Response(playlist, { headers: { 'Cache-Control': 'public, immutable' } })
+  } })
+  await consumed.session
+  await consumed.hints.find(link => link.href === url).onload()
+  assert.ok(!consumed.links.some(href => href.endsWith('.ts')))
 })
 
 test('combined promotion startup uses only the authorized guest stream once',async()=>{

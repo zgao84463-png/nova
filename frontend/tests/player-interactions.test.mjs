@@ -89,6 +89,49 @@ test('the play surface allows episode swipes without making a tap select another
   assert.deepEqual(changes, ['next'])
 })
 
+test('a deliberate play tap starts synchronously on release without a second click', () => {
+  const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target : null }
+  let plays = 0
+  const { swipe, event, changes } = fixture({ onPlayTap: () => { plays++; return true } })
+  swipe.start(event(54, 300, 50, { target }))
+  const end = event(60, 296, 205, { target, touches: [] })
+  swipe.end(end)
+  assert.equal(plays, 1)
+  assert.equal(end.prevented, true)
+  assert.deepEqual(changes, [])
+  swipe.end(end)
+  assert.equal(plays, 1)
+})
+
+test('release must belong to the same play surface and cannot be a swipe, pinch or cancelled gesture', () => {
+  const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target : null }
+  const other = { closest: () => null }
+  let plays = 0
+  const { swipe, event, touch, state } = fixture({ onPlayTap: () => { plays++; return true } })
+  for (const mode of ['pinch', 'far', 'newTarget', 'hold', 'cancel', 'busy', 'blocked', 'dragBack', 'ordinary', 'scroll']) {
+    state.blocked = false
+    swipe.start(event(40, 300, 10, { target: mode === 'ordinary' ? other : target }))
+    if (mode === 'pinch') swipe.move(event(40, 301, 20, { touches: [touch(40,301),touch(55,309,2)] }))
+    if (mode === 'dragBack') swipe.move(event(40, 345, 20))
+    if (mode === 'scroll') swipe.move(event(120, 300, 20))
+    if (mode === 'cancel') swipe.cancel()
+    if (mode === 'blocked') state.blocked = true
+    const end = event(mode === 'far' ? 87 : 40, 300, mode === 'hold' ? 900 : 120, {
+      target: mode === 'newTarget' ? other : target, touches: mode === 'busy' ? [touch(58,300,2)] : [] })
+    swipe.end(end)
+    assert.equal(plays, 0, mode)
+  }
+})
+
+test('when release does not start playback the regular accessible click is retained', () => {
+  const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target : null }
+  const { swipe, event } = fixture({ onPlayTap: () => false })
+  swipe.start(event(45, 190, 1, { target }))
+  const end = event(45, 190, 150, { target, touches: [] })
+  swipe.end(end)
+  assert.equal(end.prevented, undefined)
+})
+
 test('buttons and the native video controls strip are excluded', () => {
   for (const target of [{ closest: selector => selector.includes('button') ? {} : null },
     { closest: selector => selector === 'video' ? {} : null }]) {

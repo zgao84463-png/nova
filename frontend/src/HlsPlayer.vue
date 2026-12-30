@@ -112,10 +112,10 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
       if (cancelled || hasPlayed || !video.paused || video.error || !props.autoplay) return
       video.autoplay = true
       startPlayback()
-      // A pending play promise is not evidence of a policy rejection.
+      // Only prompt a paused player. A pending download isn't a policy rejection.
       gestureTimer = setTimeout(() => {
         if (!cancelled && !hasPlayed && video.paused && !video.error) emit('needs-gesture')
-      }, 1800)
+      }, 850)
     }
     if (document.hidden) {
       document.addEventListener('visibilitychange', startVisible)
@@ -202,10 +202,10 @@ defineExpose({
       return false
     }
   },
-  setMuted(value) {
+  setMuted(value, resume = true) {
     if (!element.value) return
     element.value.muted = value; emit('mutedchange', value)
-    if (props.autoplay) element.value.play()?.catch(error => { if (!['NotAllowedError', 'AbortError'].includes(error.name)) emit('error', error) })
+    if (resume && props.autoplay) element.value.play()?.catch(error => { if (!['NotAllowedError', 'AbortError'].includes(error.name)) emit('error', error) })
   },
   get currentTime() { return element.value?.currentTime || 0 },
   set currentTime(value) { if (element.value) element.value.currentTime = value },

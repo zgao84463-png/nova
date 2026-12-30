@@ -8,12 +8,13 @@ const drama = { id: 886, title: 'Playback fixture', en: 'Playback fixture', genr
   image: '', likeCount: 0, favoriteCount: 0, episodes: 1, episodeList: [{ number: 1, title: 'Episode 1' }],
   pricing: { freeEpisodes: 1, coinPrice: 10 } }
 
-async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent, inline = false, pending = false, hidden = false }) {
+async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent,
+  inline = false, pending = false, hidden = false, action = 'tap' }) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
     userAgent: inline ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0;]'
       : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36 [FBAN/FB4A]' })
   try {
-    await context.addInitScript(({ count, inline, pending, hidden }) => {
+    await context.addInitScript(({ count, inline, pending, hidden, action }) => {
       if (hidden) Object.defineProperty(document, 'hidden', { configurable: true, value: true })
       if (inline) {
         Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('Denied', 'SecurityError') } })
@@ -34,12 +35,13 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       })
       HTMLMediaElement.prototype.play = function () {
         window.playAttempts.push(this.muted)
-        if (pending && window.playAttempts.length === 1) return new Promise(() => {})
+        if ((pending && window.playAttempts.length === 1) ||
+            (action === 'stalled' && window.playAttempts.length === 2)) return new Promise(() => {})
         if (window.playAttempts.length <= count) return Promise.reject(new DOMException('Fixture rejection', 'NotAllowedError'))
         setTimeout(() => this.dispatchEvent(new Event('playing')), 0)
         return Promise.resolve()
       }
-    }, { count: rejectedAttempts, inline, pending, hidden })
+    }, { count: rejectedAttempts, inline, pending, hidden, action })
     const page = await context.newPage(), requests = [], diagnostics = [], errors = []
     page.on('pageerror', error => errors.push(error.message))
     // The direct opener must not fetch cover art on the successful autoplay path.
@@ -105,7 +107,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     } else await page.locator('video').dispatchEvent('loadedmetadata', {}, { timeout: 10000 }).catch(error => {
       throw new Error(`Fixture player did not load. Requests: ${requests.join(', ')}. Errors: ${errors.join(', ')}.`, { cause: error })
     })
-    const tap = page.getByRole('button', { name: 'Tap to play' })
+    const tap = page.getByRole('button', { name: 'Play Episode 1', exact: true })
     const needsTap = inline ? rejectedAttempts >= 1 || pending : rejectedAttempts === 2
     if (needsTap) {
       await tap.waitFor({ state: 'visible' })
@@ -114,8 +116,27 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       assert.ok(box.width >= 380 && box.height >= 800, 'the fallback covers the mobile picture')
       await page.waitForFunction(() => !document.querySelector('.start-poster'))
       assert.ok(posters.length > 0, 'show the drama poster after denial')
-      await tap.tap({ position: { x: 36, y: 225 } })
-      if (inline && rejectedAttempts === 2) {
+      if (action === 'sound') {
+        await page.getByRole('button', { name: 'Enable sound', exact: true }).tap()
+      } else if (action === 'keyboard') {
+        await tap.press('Enter')
+      } else {
+        // Some embedded browsers don't synthesize a click after touchend.
+        if (action === 'touchOnly') await page.evaluate(() => {
+          document.addEventListener('click', e => {
+            if (e.target.closest('.start-surface')) e.stopImmediatePropagation()
+          }, true)
+        })
+        await tap.tap({ position: { x: 36, y: 225 } })
+        if (action === 'touchOnly') await page.waitForFunction(() => window.playAttempts.length === 2, null, { timeout: 1800 })
+      }
+      if (action === 'stalled') {
+        await page.touchscreen.tap(115, 210)
+        assert.equal(await page.evaluate(() => window.playAttempts.length), 2, 'a busy surface must not launch a duplicate play')
+        await page.locator('.start-surface.retry').waitFor({ timeout: 5500 })
+        assert.equal(await page.evaluate(() => window.playAttempts.length), 2, 'timeout may expose a retry but not press it')
+      }
+      if (inline && (rejectedAttempts === 2 || action === 'stalled')) {
         const retry = page.locator('.start-surface.retry')
         await retry.waitFor()
         assert.ok((await retry.boundingBox()).height <= box.height - 76, 'leave room for native controls')
@@ -149,8 +170,8 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     assert.equal(requests.filter(path => path === '/api/traffic/view').length, 1)
     assert.ok(requests.includes('/api/me/playback'))
     const expected = inline ? [true] : [false, true]
-    if (needsTap) expected.push(true)
-    if (inline && rejectedAttempts === 2) expected.push(true)
+    if (needsTap) expected.push(action !== 'sound')
+    if (inline && (rejectedAttempts === 2 || action === 'stalled')) expected.push(true)
     assert.deepEqual(await page.evaluate(() => window.playAttempts), expected)
     if (inline && !needsTap) {
       await page.getByRole('button', { name: 'Enable sound', exact: true }).click()
@@ -170,7 +191,8 @@ async function main() {
     : engine === chromium ? { channel: 'chrome', headless: true } : {})
   try {
     for (const options of [{rejectedAttempts:0}, {rejectedAttempts:0,hidden:true}, {rejectedAttempts:1},
-      {rejectedAttempts:2}, {rejectedAttempts:0,pending:true}]) {
+      {rejectedAttempts:2}, {rejectedAttempts:0,pending:true}, {rejectedAttempts:1,action:'sound'},
+      {rejectedAttempts:1,action:'touchOnly'}, {rejectedAttempts:1,action:'keyboard'}, {rejectedAttempts:1,action:'stalled'}]) {
       await verify(browser, { ...options, inline: true, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     }
     for (const earlyEvent of ['seeked', 'visibilitychange']) {
@@ -179,7 +201,7 @@ async function main() {
     await verify(browser, { rejectedAttempts: 2, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 503, outcome: 'VIEW_FAILED' })
-    console.log('Verified inline startup without metadata or storage, early seek, visibility, pending/blocked play, muted fallback and reporting.')
+    console.log('Verified inline startup, visibility, touch release, keyboard, sound, stalled retry, muted fallback and reporting.')
   } finally { await browser.close() }
 }
 
