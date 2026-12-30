@@ -182,13 +182,6 @@
 .admin-shell .studio-nav button.active::before {
   content:"";position:absolute;left:0;width:3px;top:21%;bottom:21%;border-radius:0 4px 4px 0;background:var(--indigo-9)
 }
-.admin-shell .studio-alert-count {
-  margin-left:auto;padding:1px 6px;background:var(--red-9);color:white;
-  border-radius:12px;font-size:11px;line-height:16px;min-width:18px;
-}
-@media(min-width:721px) {
-  .studio-compact .studio-nav .studio-alert-count {position:absolute;right:-4px;top:-1px;font-size:10px;padding:0 4px;min-width:16px}
-}
 .admin-shell :is(.table-wrap,.report-scroll,.quality-scroll) :focus-visible {outline-offset:-2px}
 .admin-shell :is(.report-scroll,.quality-scroll):focus-visible {outline:2px solid var(--indigo-8);outline-offset:2px}
 .admin-shell .admin-pagination button,.admin-shell .admin-pagination input,.admin-shell .admin-pagination select {color:var(--slate-12);border-color:var(--slate-6)}

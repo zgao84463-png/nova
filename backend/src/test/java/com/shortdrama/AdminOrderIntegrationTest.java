@@ -207,6 +207,29 @@ class AdminOrderIntegrationTest {
         filter.remove("kind");filter.put("mode","all");assertEquals(7300,n(summary(),"dailyRechargeRevenueMinor"));
         filter.put("operator","no-such-operator");assertEquals(0,n(summary(),"dailyRechargeRevenueMinor"));
     }
+    @Test void checkoutExpiryAloneNeverCountsAsAPaymentSubmission() {
+        String abandoned=order("COINS","stripe","USD","EXPIRED",499,day.atTime(9,0),null);
+        jdbc.update("INSERT INTO nova_stripe_checkout(order_id,session_id,customer_id,environment,created_at) VALUES (?,?,?,'live',?)",
+            abandoned,"cs_"+id(),"cus_"+id(),day.atTime(9,0));
+        failure(abandoned,"STRIPE","SESSION_EXPIRED","checkout.session.expired","");
+        jdbc.update("UPDATE nova_payment_failure SET code='checkout_expired' WHERE order_id=?",abandoned);
+        Map<String,Object> empty=summary();
+        assertEquals(0,n(empty,"cardSubmittedOrders"));
+        assertEquals(0,n(empty,"cardSubmittedPaidOrders"));
+        assertEquals(1,rows().size());
+
+        String declined=order("TIME","stripe","USD","EXPIRED",499,day.atTime(10,0),null);
+        failure(declined,"STRIPE","INITIAL","payment_intent.payment_failed","pi_declined");
+        failure(declined,"STRIPE","SESSION_EXPIRED","checkout.session.expired","");
+        String recovered=order("COINS","stripe","USD","PAID",499,day.atTime(11,0),day.atTime(14,0));
+        failure(recovered,"STRIPE","INITIAL","charge.failed","pi_retry");
+        failure(recovered,"STRIPE","INITIAL","payment_intent.payment_failed","pi_retry");
+        Map<String,Object> mixed=summary();
+        assertEquals(2,n(mixed,"cardSubmittedOrders"));
+        assertEquals(1,n(mixed,"cardSubmittedPaidOrders"));
+        assertEquals(499,n(mixed,"revenueMinor"));
+        assertEquals(3,rows().size());
+    }
     @Test void rateCountsOnlyOrdersWithVerifiedCardSubmissions() {
         order("COINS","stripe","USD","PAID",499,day.atTime(8,0),day.plusDays(1).atTime(8,1));
         String declined=order("TIME","stripe","USD","EXPIRED",499,day.atTime(9,0),null);

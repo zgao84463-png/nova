@@ -36,7 +36,7 @@ def fixture(endpoint, q):
     if endpoint == "orders/options":
         return dict(products=[], operators=[dict(name="示例投手")], currencies=["USD"])
     if endpoint == "orders/report":
-        return dict(summary=dict(revenueMinor=4567), **q)
+        return dict(summary=dict(revenueMinor=4567, cardSubmittedOrders=4, cardSubmittedPaidOrders=3), **q)
     if endpoint == "orders":
         pending = q.get("status") == "PENDING"
         return page([dict(id="pending-1" if pending else "test-1", status="PENDING" if pending else "PAID",
@@ -49,7 +49,8 @@ def fixture(endpoint, q):
     if endpoint in ("billing/failures", "traffic/analytics/groups", "traffic/analytics/details"):
         return page([], q)
     if endpoint == "playback-quality":
-        return dict(options=dict(device=["iOS"]), groups=[], trend=[], health=dict(stale=True))
+        return dict(options=dict(device=["iOS"]), groups=[], trend=[],
+                    health=dict(stale=False, visits=100, active={"全站推广 · 开播率": "70.0% < 85%"}))
     if endpoint in ("traffic/analytics/options", "traffic/options"):
         return dict(links=[], operators=[], accounts=[], currencies=[], products=[], pixels=[])
     if endpoint == "dramas":
@@ -225,6 +226,9 @@ def exercise(browser, site, width):
         pg.locator(".orders-error[role=alert]").wait_for()
         action(pg, "重新查询", "orders")
         assert sum(name == "orders/options" for name, _ in requests) == 2
+        rate = pg.locator(".orders-summary article").filter(has_text="支付成功率")
+        rate.get_by_text("75.00%", exact=True).wait_for()
+        assert "3 / 4 笔" in rate.inner_text() and "仅会话过期" in rate.inner_text()
         form = pg.get_by_role("form", name="订单查询")
         form.get_by_label("订单编号", exact=True).wait_for()
         assert form.locator(".orders-fields > :visible").count() == 10
@@ -343,6 +347,10 @@ def exercise(browser, site, width):
         dimensions(pg)
 
         pg.goto("https://" + HOST + "/admin?panel=quality")
+        pg.locator(".quality-panel [role=status]").get_by_text("1 项告警", exact=True).wait_for()
+        assert "全站推广 · 开播率" in pg.locator(".quality-panel [role=status]").inner_text()
+        assert pg.locator(".studio-nav button").filter(has_text="播放质量监控").text_content().strip() == "播放质量监控"
+        assert not any(endpoint == "playback-quality/alerts" for endpoint, _ in requests)
         quality = pg.locator(".quality-filters")
         with pg.expect_response(lambda r: "device=iOS" in r.url):
             quality.get_by_label("设备").select_option("iOS")

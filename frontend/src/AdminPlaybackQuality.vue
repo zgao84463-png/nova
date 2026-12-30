@@ -5,7 +5,7 @@ import PlaybackFunnel from './PlaybackFunnel.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { CircleCheck, CircleAlert, RefreshCw, MonitorPlay, ChartColumn, Activity, CirclePlay, Timer, Gauge, Radio, ShieldAlert, Cloud } from '@lucide/vue'
 const props = defineProps({ api: Function, site: String })
-const emit = defineEmits(['alerts','locateLink'])
+const emit = defineEmits(['locateLink'])
 const dims = {channel:'渠道',device:'设备',country:'国家 / 地区',drama:'剧目 ID',link:'推广链接 ID',operator:'投手'}
 const periods = {15:'15 分钟',60:'1 小时',1440:'24 小时',10080:'7 天'}
 const minutes = ref(60), group = ref('channel'), filters = ref({}), data = ref(null)
@@ -62,7 +62,6 @@ async function refresh(reset=false) {
     data.value=result
     options.value=result.options
     if ((page.value-1)*20>=result.groups.length) page.value=1
-    emit('alerts',result.health.stale?0:alerts.value.length)
   } catch(e) {
     if(id===version) { data.value=null; error.value=e.message }
   } finally { if(id===version) busy.value=false }

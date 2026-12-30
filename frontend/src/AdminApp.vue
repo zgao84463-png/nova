@@ -206,15 +206,6 @@ function previewOpening() {
   cinema.value.showModal()
   previewVisible.value = true
 }
-const qualityCount = ref(0)
-let qualityTimer
-async function refreshQualityCount() {
-  if (document.hidden || !user.value || isOperator.value || isDemoAdmin() || activePanel.value==='quality') return
-  try {
-    const health = await api('/api/admin/playback-quality/alerts')
-    qualityCount.value = health.stale ? 0 : Object.keys(health.active).length
-  } catch { qualityCount.value = 0 }
-}
 const adminPanels = [
   ...(isDemoAdmin()?[]:[{id:'quality',name:'播放质量监控',icon:'play',subtitle:'推广首集开播、首帧与卡顿表现',eyebrow:'PLAYBACK QUALITY'}]),
   {id:'marketing',name:'消耗与 ROI',icon:'target',subtitle:'录入投放消耗，分析首充 ROI、长期回款与批次表现。',eyebrow:'SPEND & RETURN ON INVESTMENT'},
@@ -472,7 +463,6 @@ watch([user,needsCatalog], ([current]) => {
   catalogReady.value = false
   catalogLoading.value = false
   catalogError.value = ''
-  qualityCount.value = 0
   jobs.value = []
   dramas.value = []
   userRead.clear()
@@ -579,7 +569,6 @@ async function load() {
     if(isOperator.value){dramas.value=[];jobs.value=[];userRead.clear();selectPanel(new URLSearchParams(location.search).get('panel')==='library'?'library':['traffic','watch','marketing','manager-analysis'].includes(activePanel.value)?activePanel.value:'my-traffic');if(!panels.value.some(p=>p.id===activePanel.value))activePanel.value=panels.value[0]?.id||'';return}
     if(!panels.value.some(p=>p.id===activePanel.value)) selectPanel('library')
     else if(activePanel.value==='users') queryUsers()
-    void refreshQualityCount()
   } catch (e) {
     if (activePanel.value === 'orders' && new URLSearchParams(location.search).get('source') === 'marketing') {
       bootFailure.value = sourceExpired
@@ -810,7 +799,6 @@ onMounted(() => {
   document.addEventListener('visibilitychange', refreshOnReturn)
   document.addEventListener('visibilitychange', verifyOnReturn)
   window.addEventListener('focus', verifyOnReturn)
-  qualityTimer = setInterval(refreshQualityCount, 300000)
   load()
   // Only warm the component. Its data requests still require an authorized mount.
   if (activePanel.value === 'marketing' && !navigator.connection?.saveData) {
@@ -823,7 +811,6 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', verifyOnReturn)
   window.removeEventListener('focus', verifyOnReturn)
   setStudioTheme('day')
-  clearInterval(qualityTimer)
   pollingDisposed = true
   clearTimeout(pollTimer)
 })
@@ -848,7 +835,7 @@ onUnmounted(() => {
         <section v-for="group in groups" :key="group.label" :aria-label="group.label">
           <div class="sidebar-label">{{ group.label }}</div>
           <button v-for="panel in group.items" :key="panel.id" type="button" :class="{ active: activePanel === panel.id }" :aria-current="activePanel === panel.id ? 'page' : undefined" :aria-label="panel.name" :title="panel.name" @click="selectPanel(panel.id)">
-            <component :is="icons[panel.id] || Settings2" :size="18" :stroke-width="1.8" /><span>{{ panel.name }}</span><b v-if="panel.id==='quality' && qualityCount" class="studio-alert-count">{{ qualityCount }}</b>
+            <component :is="icons[panel.id] || Settings2" :size="18" :stroke-width="1.8" /><span>{{ panel.name }}</span>
           </button>
         </section>
       </nav>
@@ -953,7 +940,7 @@ onUnmounted(() => {
       <AdminTraffic v-else-if="activePanel === 'traffic'" :api="api" :dramas="dramas" :quality-link="qualityLink" />
       <AdminHome v-else-if="activePanel === 'home'" :homepage="homepage" :api="api" :dramas="dramas" :tags="tags" />
       <AdminLogs v-else-if="activePanel==='logs'" :api="api" />
-      <AdminPlaybackQuality v-else-if="activePanel==='quality' && !isOperator && !isDemoAdmin()" :key="selectedSite" :api="api" :site="workspace.name" @alerts="qualityCount=$event" @locate-link="locateQualityLink" />
+      <AdminPlaybackQuality v-else-if="activePanel==='quality' && !isOperator && !isDemoAdmin()" :key="selectedSite" :api="api" :site="workspace.name" @locate-link="locateQualityLink" />
       <AdminBotTraffic v-else-if="activePanel==='bot-traffic'" :api="api" />
       <section v-else class="admin-card users-panel"><div class="section-head"><div><h2 class="studio-panel-title"><Users :size="18" aria-hidden="true" />用户管理 <span class="studio-count">{{ Number(userTotal || 0).toLocaleString('zh-CN') }} 人</span></h2><p class="admin-hint">注册归属以建号时的有效广告点击为准。游客首次结账单独记录。</p></div></div><form class="admin-filter-grid" @submit.prevent="queryUsers"><label>昵称 / 邮箱 / 用户编号 / 完整订单号<input v-model="userQuery" maxlength="255" placeholder="可粘贴完整订单号" /></label><label>账户状态<select v-model="userStatusFilter"><option value="">全部状态</option><option value="ACTIVE">正常</option><option value="DISABLED">已禁用</option></select></label><label>账户类型<select v-model="userKind"><option value="">全部类型</option><option value="GUEST">游客</option><option value="EMAIL">邮箱</option><option value="GOOGLE">Google</option></select></label><label>付费状态<select :value="missingAttribution ? 'live' : userPaid" :disabled="missingAttribution" @change="userPaid=$event.target.value"><option value="">全部用户</option><option value="live">仅正式到账</option><option value="yes">有成功订单（含沙盒和模拟）</option><option value="no">无成功订单（含测试）</option></select></label><label>投手归属<select v-model="userAttribution" @change="queryUsers"><option value="">全部来源</option><option value="missing">未归因付费用户</option><option value="manual">人工归属</option></select></label><AdminDateRange v-model:from="userFrom" v-model:to="userTo" label="注册日期" :disabled="usersLoading" optional @change="queryUsers" /><button class="admin-primary" :disabled="usersLoading"><Search :size="15" aria-hidden="true" />查询</button><button type="button" class="admin-secondary" :disabled="usersLoading" @click="resetUsers">重置</button></form><StudioTableFocus adaptive title="用户列表" :page="userPage" :total="userTotal" :error="error">
       <SystemReadNotice :query="userRead" label="用户列表" />
