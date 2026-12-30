@@ -13,6 +13,7 @@ export const qualityDrama = initialDrama
 export const qualityLanding = !!trafficId && initialDrama > 0 && initialEpisode === 1
   && !['login','login_code','payment_order'].some(key => url.searchParams.has(key))
 const startupStages = {}, startupReports = new Set()
+const promptTimes = {}
 let startupVisit = ''
 async function boundedFetch(path,options){
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),3000)
@@ -48,17 +49,31 @@ export function notePlaybackStartup(dramaId, episode, stage, at) {
   if (stage === 'BLOCKED') reportPlaybackStartup(dramaId, episode, 'AUTOPLAY_BLOCKED')
 }
 
-export async function reportPlaybackStartup(dramaId, episode, outcome) {
+// Keep the real PLAYING and BLOCKED metrics independent of the prompt. Retain
+// only the first elapsed time per step, even on retries and visibility changes.
+export function notePlaybackPrompt(dramaId, episode, step) {
+  if (!qualityLanding || Number(dramaId) !== initialDrama || episode !== 1 ||
+      startupStages.PLAYING != null || promptTimes[step] != null) return
+  promptTimes[step] = Math.round(performance.now())
+  // A WebView can close without pagehide. Send at most one snapshot for each
+  // milestone and always let the gesture reach video.play() before networking.
+  const group = step === 'VISIBLE' ? 'visible' : ['TAP', 'SOUND'].includes(step) ? 'action'
+    : ['OBSCURED', 'REJECTED', 'INTERRUPTED', 'TIMEOUT'].includes(step) ? 'issue' : null
+  if (group) Promise.resolve().then(() => reportPlaybackStartup(dramaId, episode, 'PROMPT', 'prompt-' + group))
+}
+
+export async function reportPlaybackStartup(dramaId, episode, outcome, key = outcome) {
   // 直达首集可能先于到访响应触发播放错误或自动播放拦截。仅诊断等候已有请求。
   if (trafficId && started && !active) await ready
   if (!startupVisit || Number(dramaId) !== initialDrama || Number(episode) !== initialEpisode
-      || startupReports.has(outcome) || (startupReports.has('VIEW_RECORDED') && outcome !== 'QUALITY' && outcome !== 'MEDIA_ERROR')) return
+      || startupReports.has(key) || (startupReports.has('VIEW_RECORDED') && outcome !== 'QUALITY' && outcome !== 'MEDIA_ERROR')) return
   const elapsedMs = Math.round(performance.now())
   if (elapsedMs > 600000) return
-  startupReports.add(outcome)
+  startupReports.add(key)
   void post('/api/traffic/playback-startup', {
-    visitId: startupVisit, dramaId: initialDrama, episode: initialEpisode, outcome, elapsedMs, stages: { ...startupStages }
-  }).catch(() => startupReports.delete(outcome))
+    visitId: startupVisit, dramaId: initialDrama, episode: initialEpisode, outcome, elapsedMs, stages: { ...startupStages },
+    ...(promptTimes.MOUNT != null ? { prompt: { ...promptTimes } } : {})
+  }).catch(() => startupReports.delete(key))
 }
 
 export function flushQuality() {

@@ -301,6 +301,32 @@ class TrafficIntegrationTest {
         MockHttpSession admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);
         mvc.perform(get("/api/admin/traffic/options").session(admin)).andExpect(status().isOk());
     }
+    @Test void promptDiagnosticsAreBoundedOwnedAndCannotCountPlayback() throws Exception {
+        Map<String,Object> link=link(product());
+        req.removeHeader("User-Agent");
+        req.addHeader("User-Agent","iPhone [FBAN/FBIOS;FBAV/500.0;]");
+        String id=(String)traffic.visit(req,res,map("trafficId",link.get("traffic_id"),"quality",true,
+            "landingDrama",link.get("drama_id"))).get("visitId");
+        MockHttpSession owner=(MockHttpSession)req.getSession(),other=new MockHttpSession();
+        other.setAttribute(TrafficService.COOKIE,TrafficValues.uuid());
+        String url="/api/traffic/playback-startup";
+        String body=json.writeValueAsString(map("visitId",id,"dramaId",link.get("drama_id"),"episode",1,
+            "outcome","PROMPT","elapsedMs",1300,"stages",map("BLOCKED",810,"PLAYING",1290),
+            "prompt",map("MOUNT",820,"VISIBLE",870,"TOUCH",1200,"TAP",1210)));
+        for(MockHttpSession s:Arrays.asList(other,owner)) {
+            mvc.perform(post(url).with(csrf()).session(s).contentType("application/json").content(body))
+                .andExpect(status().isOk());
+        }
+        verify(logs).record(eq("INFO"),eq("PLAYBACK"),eq("PlaybackStartup"),argThat(message ->
+            message.contains("visit="+id) && message.contains("outcome=PROMPT")
+                && message.contains("VISIBLE=870") && message.contains("TAP=1210")),isNull(),eq(0),eq(1300L));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_playback_quality WHERE visit_id=? AND playing_ms IS NULL AND blocked=FALSE",Integer.class,id));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event WHERE visit_id=? AND event_name='ViewContent'",Integer.class,id));
+        for(String invalid:Arrays.asList(body.replace("\"TAP\":1210","\"TAP\":1301"),body.replace("VISIBLE","UNKNOWN"))) {
+            mvc.perform(post(url).with(csrf()).session(owner).contentType("application/json").content(invalid))
+                .andExpect(status().isBadRequest());
+        }
+    }
     @Test void startupReportsRequireTheVisitsOwnerAndDoNotCreatePlayEvents() throws Exception {
         Map<String, Object> link = link(product());
         req.removeHeader("User-Agent");

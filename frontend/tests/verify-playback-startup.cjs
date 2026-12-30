@@ -28,6 +28,15 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         Object.defineProperty(Array.prototype, 'at', { value: undefined })
       }
       window.playAttempts = []
+      if (action === 'shortViewport') {
+        Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 360 })
+      }
+      if (action === 'obscured') document.addEventListener('DOMContentLoaded', () => {
+        const cover = document.createElement('div')
+        cover.className = 'fixture-cover'
+        cover.style.cssText = 'position:fixed;inset:0;z-index:5000;background:black'
+        document.body.appendChild(cover)
+      })
       window.fullscreenRequests = 0
       if (action === 'active') {
         Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: true } })
@@ -112,6 +121,10 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       })
       HTMLMediaElement.prototype.play = function () {
         window.playAttempts.push(this.muted)
+        if (window.playAttempts.length === 2 && action === 'manualPause') {
+          setTimeout(() => this.dispatchEvent(new Event('pause')), 40)
+          return new Promise(() => {})
+        }
         window.playedInMount ??= !!window.inMount
         if ((['ready', 'slowReady'].includes(action) && !window.mediaReady) ||
             (action === 'active' && !navigator.userActivation.isActive)) {
@@ -327,6 +340,34 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         await page.waitForTimeout(710)
         assert.deepEqual(await page.evaluate(() => window.playAttempts), [true], 'a policy rejection requires user action')
       }
+      if (inline && facebook) {
+        if (action === 'obscured') {
+          await page.waitForTimeout(720)
+          assert.ok(diagnostics.some(x => x.prompt?.OBSCURED != null))
+          assert.ok(!diagnostics.some(x => x.prompt?.VISIBLE != null))
+          await page.evaluate(() => {
+            document.querySelector('.fixture-cover').remove()
+            window.dispatchEvent(new Event('focus'))
+          })
+        }
+        const deadline = Date.now() + 3000
+        while (!diagnostics.some(x => x.prompt?.VISIBLE != null) && Date.now() < deadline) await page.waitForTimeout(25)
+        const visible = diagnostics.find(x => x.prompt?.VISIBLE != null)
+        assert.ok(visible && visible.prompt.VISIBLE >= visible.prompt.MOUNT, action)
+        assert.ok(!('MANUAL_PLAY' in visible.stages))
+        assert.ok(!('PLAYING' in visible.stages))
+        if (action === 'shortViewport') {
+          const button = tap.locator('.start-main')
+          const clipped = await button.boundingBox()
+          assert.ok(clipped.y > 64 && clipped.y + clipped.height <= 360)
+          await page.evaluate(() => {
+            delete window.visualViewport.height
+            window.visualViewport.dispatchEvent(new Event('resize'))
+          })
+          await page.waitForFunction(() => document.querySelector('.start-main').getBoundingClientRect().y > 360)
+          assert.equal(diagnostics.filter(x => x.outcome === 'PROMPT').length, 1)
+        }
+      }
       if (action === 'sound') {
         await page.getByRole('button', { name: 'Enable sound', exact: true }).tap()
       } else if (action === 'keyboard') {
@@ -334,13 +375,21 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         await page.keyboard.press('Enter')
       } else {
         // Some embedded browsers don't synthesize a click after touchend.
-        if (action === 'touchOnly') await page.evaluate(() => {
+        if (['passiveTap', 'passiveRetry'].includes(action)) await page.evaluate(() => {
+          document.addEventListener('touchend', e => {
+            Object.defineProperty(e, 'cancelable', { value: false })
+          }, true)
+        })
+        if (['touchOnly', 'passiveTap'].includes(action)) await page.evaluate(() => {
           document.addEventListener('click', e => {
             if (e.target.closest('.start-surface')) e.stopImmediatePropagation()
           }, true)
         })
-        await tap.tap({ position: { x: 36, y: 225 } })
-        if (action === 'touchOnly') await page.waitForFunction(() => window.playAttempts.length === 2, null, { timeout: 1800 })
+        if (['passiveTap', 'passiveRetry', 'manualPause'].includes(action)) {
+          const icon = await tap.locator('.start-main svg').boundingBox()
+          await page.touchscreen.tap(icon.x + icon.width / 2, icon.y + icon.height / 2)
+        } else await tap.tap({ position: { x: 36, y: 225 } })
+        if (['touchOnly', 'passiveTap'].includes(action)) await page.waitForFunction(() => window.playAttempts.length === 2, null, { timeout: 1800 })
       }
       if (action === 'stalled') {
         await page.touchscreen.tap(115, 210)
@@ -348,9 +397,13 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         await page.locator('.start-surface.retry').waitFor({ timeout: 5500 })
         assert.equal(await page.evaluate(() => window.playAttempts.length), 2, 'timeout may expose a retry but not press it')
       }
-      if (inline && (rejectedAttempts === 2 || action === 'stalled')) {
+      if (inline && (rejectedAttempts === 2 || ['stalled', 'manualPause'].includes(action))) {
         const retry = page.locator('.start-surface.retry')
-        await retry.waitFor()
+        await retry.waitFor({ timeout: 1300 })
+        if (action === 'passiveRetry') {
+          await page.waitForTimeout(350)
+          assert.equal(await page.evaluate(() => window.playAttempts.length), 2, 'one gesture cannot launch its own retry')
+        }
         assert.ok((await retry.boundingBox()).height <= box.height - 76, 'leave room for native controls')
         assert.equal(requests.includes('/api/traffic/view'), false)
         await retry.press('Enter')
@@ -376,6 +429,18 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     else assert.ok(Number.isInteger(snapshot.stages.METADATA))
     if (needsTap) {
       assert.ok(Number.isInteger(snapshot.stages.MANUAL_PLAY))
+      if (inline && facebook) {
+        const { prompt } = snapshot
+        const key = action === 'sound' ? 'SOUND' : 'TAP'
+        assert.ok(prompt.VISIBLE <= prompt[key] && prompt[key] <= snapshot.stages.MANUAL_PLAY)
+        assert.ok(!('SOUND' in prompt && 'TAP' in prompt))
+        if (!['keyboard','sound'].includes(action)) assert.ok(prompt.TOUCH <= prompt.TAP)
+        else assert.equal(prompt.TOUCH, undefined)
+        if (action === 'manualPause') assert.ok(prompt.INTERRUPTED <= prompt.RETRY)
+        if (action === 'stalled') assert.ok(prompt.TIMEOUT <= prompt.RETRY)
+        if (rejectedAttempts === 2) assert.ok(prompt.REJECTED <= prompt.RETRY)
+        assert.ok(diagnostics.filter(x => x.outcome === 'PROMPT').length <= 3)
+      } else assert.equal(snapshot.prompt, undefined)
       assert.equal(diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'), !pending && !['comments', 'nativePause'].includes(action))
     } else {
       assert.ok(!diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'))
@@ -384,7 +449,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     assert.ok(requests.includes('/api/me/playback'))
     const expected = ['native', 'comments', 'nativePause'].includes(action) ? [] : action === 'earlySound' ? [false] : inline ? [true] : [false, true]
     if (needsTap) expected.push(action !== 'sound')
-    if (inline && (rejectedAttempts === 2 || action === 'stalled')) expected.push(true)
+    if (inline && (rejectedAttempts === 2 || ['stalled', 'manualPause'].includes(action))) expected.push(true)
     assert.deepEqual(await page.evaluate(() => window.playAttempts), expected)
     if (action === 'earlySound') {
       assert.ok(Number.isInteger(snapshot.stages.MANUAL_PLAY))
@@ -419,6 +484,8 @@ async function main() {
       {rejectedAttempts:1,action:'lateShare'}, {rejectedAttempts:1,facebook:false},
       {rejectedAttempts:0,facebook:false}, {rejectedAttempts:0}, {rejectedAttempts:0,hidden:true}, {rejectedAttempts:1},
       {rejectedAttempts:2}, {rejectedAttempts:0,pending:true}, {rejectedAttempts:1,action:'sound'},
+      {rejectedAttempts:1,action:'passiveTap'}, {rejectedAttempts:2,action:'passiveRetry'},
+      {rejectedAttempts:1,action:'manualPause'}, {rejectedAttempts:1,action:'obscured'}, {rejectedAttempts:1,action:'shortViewport'},
       {rejectedAttempts:1,action:'touchOnly'}, {rejectedAttempts:1,action:'keyboard'}, {rejectedAttempts:1,action:'stalled'}]) {
       await verify(browser, { ...options, inline: true, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     }

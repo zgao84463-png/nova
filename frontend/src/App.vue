@@ -30,7 +30,7 @@ import { createEpisodeSwipe } from './player-gestures.js'
 import { createEpisodeUnlocker } from './episode-unlock.js'
 import { createWatchTracker, createWatchTransport } from './watch-tracker.js'
 import { qualityWindow } from './playback-quality.js'
-import { qualityDrama, qualityLanding, flushQuality, shareAttribution, initializeTraffic, notePlaybackStartup, reportPlaybackPageHidden, reportPlaybackStartup, trackLoginPopup, trackView } from './traffic.js'
+import { qualityDrama, qualityLanding, flushQuality, shareAttribution, initializeTraffic, notePlaybackPrompt, notePlaybackStartup, reportPlaybackPageHidden, reportPlaybackStartup, trackLoginPopup, trackView } from './traffic.js'
 import { billingText } from './billing-text.js'
 import { publicDescription, publicError } from './public-text.js'
 import './auth.css'
@@ -880,6 +880,11 @@ function playerCovered() {
   return exitRecommendationsOpen.value || showLogin.value || showBilling.value || showBatch.value ||
     !!legal.value || !!shareData.value || commentsOpen.value || mobilePicker.value?.isOpen
 }
+function onPromptStep(step) {
+  if (facebookInline && promotionPlayback.value && directOpener.value) {
+    notePlaybackPrompt(selectedDrama.value.id, selectedEpisode.value, step)
+  }
+}
 function playAfterAutoplayBlocked() {
   if (!autoplayBlocked.value || !video.value || document.hidden || episodeSwipe.isBusy || playerCovered()) return
   onPlaybackStartupStage('MANUAL_PLAY')
@@ -941,7 +946,10 @@ function onPlaybackWaiting() {
     if (video.value && !video.value.paused && video.value.readyState < 3) buffering.value = true
   }, 400)
 }
-function onPlaybackPause() { quality?.finish(); clearBuffering(); watchTracker.pause(); void saveProgress() }
+function onPlaybackPause() {
+  if (facebookInline && video.value?.paused) startPrompt.value?.interrupt()
+  quality?.finish(); clearBuffering(); watchTracker.pause(); void saveProgress()
+}
 function onPlaybackSeeked() { if (video.value && !video.value.paused && video.value.readyState >= 3) onPlaybackPlaying() }
 function retryPlayback() {
   if (videoLoading.value || !selectedDrama.value) return
@@ -976,7 +984,8 @@ function onWatchPageHide() { quality?.finish(); nextLoader.reset(); reportPlayba
 const episodeSwipe = createEpisodeSwipe({
   enabled: () => matchMedia('(max-width: 980px)').matches && !!selectedDrama.value,
   blocked: () => videoLoading.value || playerCovered(),
-  onPlayTap: target => startPrompt.value?.startFromTouch(target),
+  inlineTap: facebookInline,
+  onPlayTap: (target, event) => startPrompt.value?.startFromTouch(target, event),
   onOffset: value => { swipeOffset.value = value },
   onPhase: value => { swipePhase.value = value },
   canSwipe: direction => !!(direction === 'next' ? nextEpisode.value : previousEpisode.value),
@@ -1071,7 +1080,7 @@ function togglePlayerSound() {
   // in-flight attempt and fallback as the play button instead of playing twice.
   const prompt = startPrompt.value
   video.value?.setMuted(!playbackMuted.value, !prompt)
-  prompt?.start()
+  prompt?.start('SOUND')
 }
 function cancelDirectPlayback() {
   openingDirect.value = false
@@ -1308,7 +1317,7 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
             <template v-else><p role="alert">{{ videoError }}</p><button class="ghost-button" @click="retryPlayback">{{ t('retryPlayback') }}</button></template>
           </div>
           <PlaybackStartPrompt v-else-if="autoplayBlocked && videoUrl && promotionPlayback && directOpener" ref="startPrompt"
-            :class="{ 'facebook-start': facebookInline }"
+            :facebook="facebookInline" :covered="!!playerCovered()" @step="onPromptStep"
             :key="videoUrl" :drama="selectedDrama" :play="playAfterAutoplayBlocked" />
           <div v-else-if="autoplayBlocked && videoUrl" class="player-prompt autoplay-prompt">
             <button type="button" class="primary-button" @click="playAfterAutoplayBlocked">{{ t('clickToPlay') }}</button>

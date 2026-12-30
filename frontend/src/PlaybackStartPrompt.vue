@@ -1,51 +1,114 @@
 <script setup>
-import { onBeforeUnmount, ref } from 'vue'
-import { useTimeoutFn } from '@vueuse/core'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useEventListener, useIntersectionObserver, useTimeoutFn } from '@vueuse/core'
 import PosterImage from './PosterImage.vue'
 import { useSiteLanguage } from './site-i18n.js'
 
-const props = defineProps({ drama: Object, play: Function })
+const props = defineProps({ drama: Object, play: Function, facebook: Boolean, covered: Boolean })
+const emit = defineEmits(['step'])
 const { t } = useSiteLanguage()
 const surface = ref(null), noPoster = ref(false), waiting = ref(false), retry = ref(false)
-let active
+const icon = ref(null), action = ref(null)
+let active, lastRelease
+function step(name) {
+  if (props.facebook) emit('step', name)
+}
+if (props.facebook) {
+  // Mount is not proof that the action is on screen. Check the actual play
+  // icon after layout, including the WebView viewport and topmost hit target.
+  let visible = false, frame
+  const recheck = useTimeoutFn(() => check(true), 450, { immediate: false })
+  function check(final = false) {
+    if (props.covered || document.hidden || document.prerendering || !surface.value) return
+    const viewport = window.visualViewport
+    if (viewport) {
+      // In a partial-height WebView, the layout viewport can extend behind
+      // browser chrome. Move the label and icon together, never the tap surface.
+      const bounds = surface.value.getBoundingClientRect()
+      const top = Math.max(viewport.offsetTop - bounds.top, 0)
+      const bottom = Math.min(viewport.offsetTop + viewport.height - bounds.top, bounds.height)
+      const clipped = viewport.scale === 1 && bottom - top > 0 && bottom - top < bounds.height - 40
+      action.value.style.top = clipped ? Math.round((top + bottom) / 2) + 'px' : ''
+    }
+    if (visible || !icon.value) return
+    const rect = icon.value.getBoundingClientRect()
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+    const inside = !viewport || (x >= viewport.offsetLeft && y >= viewport.offsetTop &&
+      x < viewport.offsetLeft + viewport.width && y < viewport.offsetTop + viewport.height)
+    const shown = icon.value.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ??
+      (getComputedStyle(icon.value).visibility === 'visible' && getComputedStyle(surface.value).opacity !== '0')
+    if (inside && shown && rect.width > 0 && rect.height > 0 &&
+        surface.value.contains(document.elementFromPoint(x, y))) {
+      visible = true
+      recheck.stop()
+      step('VISIBLE')
+    } else if (final) step('OBSCURED')
+    else if (!recheck.isPending.value) recheck.start()
+  }
+  function scheduleCheck() {
+    if (frame != null) return
+    frame = requestAnimationFrame(() => { frame = null; check() })
+  }
+  onMounted(() => { step('MOUNT'); scheduleCheck() })
+  useIntersectionObserver(icon, scheduleCheck, { threshold: [0, 0.5, 1] })
+  useEventListener([window, window.visualViewport], ['pageshow', 'focus', 'resize', 'scroll'], scheduleCheck, { passive: true })
+  useEventListener(document, 'visibilitychange', scheduleCheck)
+  watch([() => props.covered, retry], scheduleCheck, { flush: 'post' })
+  onBeforeUnmount(() => cancelAnimationFrame(frame))
+}
 // Keep the original video and its buffer. The timeout exposes the native
 // controls and a retry button, but never calls play() on behalf of the viewer.
-const recovery = useTimeoutFn(restore, 3500, { immediate: false })
-function restore() {
+const recovery = useTimeoutFn(() => restore('TIMEOUT'), 3500, { immediate: false })
+function restore(reason) {
+  if (!waiting.value) return
+  step(reason)
   recovery.stop()
   active = null
   waiting.value = false
   retry.value = true
 }
-function start() {
+function start(input = 'TAP') {
   if (waiting.value) return true
+  step(input)
+  if (retry.value) step('RETRY')
   const attempt = props.play()
   if (!attempt) return false
   active = attempt
   waiting.value = true
   recovery.start()
-  attempt.then(ok => { if (!ok && active === attempt) restore() })
+  attempt.then(ok => { if (!ok && active === attempt) restore('REJECTED') })
   return true
+}
+function click(event) {
+  // An immediate rejection can re-enable the button before the same finger's
+  // compatibility click. Never consume a keyboard/assistive click (detail 0).
+  if (event.detail && lastRelease != null && event.timeStamp - lastRelease < 500) return
+  start()
 }
 defineExpose({
   start,
+  interrupt: () => restore('INTERRUPTED'),
   focus: () => surface.value?.focus({ preventScroll: true }),
-  startFromTouch: target => surface.value === target && start()
+  startFromTouch(target, event) {
+    if (surface.value !== target || !start()) return false
+    if (!event.cancelable) lastRelease = event.timeStamp
+    return true
+  }
 })
 onBeforeUnmount(() => { active = null })
 </script>
 
 <template>
-  <button ref="surface" type="button" class="start-surface" data-episode-swipe :class="{ retry }"
-    :aria-busy="waiting" :aria-disabled="waiting" @click="start">
+  <button ref="surface" type="button" class="start-surface" data-episode-swipe :class="{ retry, 'facebook-start': facebook }"
+    :aria-busy="waiting" :aria-disabled="waiting" @touchstart.passive="step('TOUCH')" @click="click">
     <PosterImage v-if="!retry && drama.image && !noPoster" class="start-poster" alt=""
       :src="drama.image" :variants="drama.posterSizes" sizes="(max-width: 980px) 100vw, 540px"
       decoding="async" fetchpriority="high" draggable="false" @error="noPoster = true" />
-    <span class="start-action">
+    <span ref="action" class="start-action">
       <span class="start-main" :class="{ waiting }">
         <span v-if="waiting" class="start-spinner" aria-hidden="true"></span>
         <svg v-else-if="retry" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v6h6M3.5 10a8.6 8.6 0 1 1 1.2 7" /></svg>
-        <svg v-else viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M4 4.3c0-1.7 1.9-2.7 3.4-1.9l13 7.7a2.2 2.2 0 0 1 0 3.8l-13 7.7A2.25 2.25 0 0 1 4 19.7Z" /></svg>
+        <svg v-else ref="icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M4 4.3c0-1.7 1.9-2.7 3.4-1.9l13 7.7a2.2 2.2 0 0 1 0 3.8l-13 7.7A2.25 2.25 0 0 1 4 19.7Z" /></svg>
         <span aria-live="polite">{{ t(waiting ? 'videoLoading' : retry ? 'retryPlayback' : 'playFirstEpisode') }}</span>
       </span>
       <span class="start-hint" v-if="!waiting && !retry" aria-hidden="true">{{ t('playAnywhere') }}</span>
@@ -166,6 +229,7 @@ onBeforeUnmount(() => { active = null })
   .retry .start-action { left: 50%; top: 50% }
 }
 /* The whole surface stays tappable. Keep the centre icon clear of the action rail. */
+.facebook-start:not(.retry) { height: 100% }
 .facebook-start:not(.retry)::before {
   background: linear-gradient(#08061155, transparent 25%, #08061125 42%, #080611c9 68%, #080611);
 }
@@ -194,7 +258,24 @@ onBeforeUnmount(() => { active = null })
   background: linear-gradient(135deg, #ff3a5f, #cd074c);
   box-shadow: 0 0 0 7px #fff3, 0 4px 26px #3e001eaa;
 }
+.facebook-start:not(.retry) .start-spinner {
+  width: var(--disc);
+  height: var(--disc);
+  border-width: 5px;
+  background: #10081780;
+}
 .facebook-start:not(.retry) .start-main.waiting { min-height: var(--disc) }
+@media (orientation: portrait) and (min-height: 480px) {
+  .facebook-start:not(.retry) .start-main [aria-live] {
+    padding: 10px 20px;
+    border-radius: 999px;
+    background: #fff;
+    color: #250f21;
+    font-size: clamp(17px, 5vw, 22px);
+    text-shadow: none;
+    box-shadow: 0 4px 18px #08030a66;
+  }
+}
 .facebook-start .start-hint { top: calc(100% + 8px); font-size: 15px; color: #fff }
 .facebook-start:not(.retry):focus-visible .start-main { outline: none }
 .facebook-start:not(.retry):focus-visible .start-main svg { outline: 2px solid white; outline-offset: 6px }

@@ -319,7 +319,9 @@ public class TrafficServiceImpl implements TrafficService {
         if (MetaBotTraffic.excluded(request)) return;
         if (value.visitId == null || !value.visitId.matches("[a-f0-9]{32}") || value.dramaId <= 0 || value.episode <= 0
             || value.outcome == null || value.elapsedMs < 0 || value.elapsedMs > 600000 || value.stages == null
-            || value.stages.values().stream().anyMatch(ms -> ms == null || ms < 0 || ms > value.elapsedMs)) {
+            || value.stages.values().stream().anyMatch(ms -> ms == null || ms < 0 || ms > value.elapsedMs)
+            || (value.outcome == PlaybackStartup.Outcome.PROMPT && (value.prompt == null || value.prompt.isEmpty()))
+            || (value.prompt != null && value.prompt.values().stream().anyMatch(ms -> ms == null || ms < 0 || ms > value.elapsedMs))) {
             bad("首播诊断数据无效");
         }
         HttpSession session = request.getSession(false);
@@ -332,7 +334,8 @@ public class TrafficServiceImpl implements TrafficService {
                 + "AND v.created_at>=? AND l.drama_id=? AND l.episode=?",
             value.visitId, visitor, now().minusMinutes(15), value.dramaId, value.episode);
         if (matches.isEmpty()) return;
-        quality.record(value);
+        // A visible button or a gesture is diagnostic only, never a new quality sample.
+        if (value.outcome != PlaybackStartup.Outcome.PROMPT) quality.record(value);
         if (value.outcome == PlaybackStartup.Outcome.QUALITY) return;
         Map<String, Object> visit = matches.get(0);
         String ua = Objects.toString(visit.get("ua"), "");
@@ -341,7 +344,8 @@ public class TrafficServiceImpl implements TrafficService {
         String browser = ua.contains("Instagram") ? "instagram" : !facebook ? "other"
             : ua.contains("Android") ? "facebook_android" : ios ? "facebook_ios" : "facebook_other";
         String message = "link=" + visit.get("link_id") + " browser=" + browser + " visit=" + value.visitId
-            + " drama=" + value.dramaId + " episode=" + value.episode + " outcome=" + value.outcome + " stages_ms=" + value.stages;
+            + " drama=" + value.dramaId + " episode=" + value.episode + " outcome=" + value.outcome + " stages_ms=" + value.stages
+            + (value.prompt == null || value.prompt.isEmpty() ? "" : " prompt_ms=" + value.prompt);
         logs.record("INFO", "PLAYBACK", "PlaybackStartup", message, null, 0, value.elapsedMs);
     }
     @Override

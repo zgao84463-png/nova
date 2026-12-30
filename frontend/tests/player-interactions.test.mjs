@@ -103,6 +103,29 @@ test('a deliberate play tap starts synchronously on release without a second cli
   assert.equal(plays, 1)
 })
 
+test('Facebook inline taps work without a cancelable release or synthesized click, including wide iPads', () => {
+  const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target : null }
+  for (const wide of [false, true]) {
+    for (const inlineTap of [false, true]) {
+      let plays = 0
+      const { swipe, event, changes, state } = fixture({
+        inlineTap, onPlayTap: () => { plays++; return true }
+      })
+      state.enabled = !wide
+      swipe.start(event(50, 300, 0, { target }))
+      const end = event(53, 305, 140, { target, cancelable: false, touches: [] })
+      swipe.end(end)
+      assert.equal(plays, inlineTap ? 1 : 0)
+      assert.equal(end.prevented, undefined)
+      swipe.start(event(50, 300, 300, { target }))
+      swipe.move(event(50, 236, 350, { target }))
+      swipe.end(event(50, 300, 405, { target, cancelable: false, touches: [] }))
+      assert.equal(plays, inlineTap ? 1 : 0)
+      assert.deepEqual(changes, [])
+    }
+  }
+})
+
 test('release must belong to the same play surface and cannot be a swipe, pinch or cancelled gesture', () => {
   const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target : null }
   const other = { closest: () => null }
