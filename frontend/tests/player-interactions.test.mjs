@@ -126,6 +126,31 @@ test('Facebook inline taps work without a cancelable release or synthesized clic
   }
 })
 
+test('extra travel only counts for a short press beginning and ending on the inline play control', () => {
+  for (const mode of ['slight', 'diagonal', 'edge', 'outside', 'return', 'hold', 'poster', 'cancel', 'pinch', 'swipe']) {
+    const { swipe, event, changes, touch } = fixture({
+      inlineTap: true, onPlayTap: () => { plays++; return true }
+    })
+    let plays = 0
+    const control = {
+      contains: node => node === control,
+      ownerDocument: { elementFromPoint: () => mode === 'outside' ? null : control }
+    }
+    const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target
+      : selector === '[data-inline-play]' && mode !== 'poster' ? control : null }
+    const x = mode === 'diagonal' ? 114 : 100
+    const y = mode === 'swipe' ? 160 : mode === 'edge' ? 323 : mode === 'diagonal' ? 314 : 318
+    swipe.start(event(100, 300, 10, { target }))
+    swipe.move(event(x, y, 90, { target }))
+    if (mode === 'return') swipe.move(event(100, 336, 105, { target }))
+    if (mode === 'cancel') swipe.cancel()
+    if (mode === 'pinch') swipe.move(event(x, y, 104, { target, touches: [touch(x,y), touch(230,170,2)] }))
+    swipe.end(event(x, y, mode === 'hold' ? 670 : 150, { target, touches: [] }))
+    assert.equal(plays, ['slight', 'diagonal'].includes(mode) ? 1 : 0, mode)
+    assert.deepEqual(changes, mode === 'swipe' ? ['next'] : [], mode)
+  }
+})
+
 test('release must belong to the same play surface and cannot be a swipe, pinch or cancelled gesture', () => {
   const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target : null }
   const other = { closest: () => null }

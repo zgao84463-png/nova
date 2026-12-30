@@ -368,7 +368,32 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
           assert.equal(diagnostics.filter(x => x.outcome === 'PROMPT').length, 1)
         }
       }
-      if (action === 'sound') {
+      if (action === 'drift') {
+        const box = await tap.locator('.start-main svg').boundingBox()
+        const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2)
+        assert.ok(await page.evaluate(([x, y]) => [y, y + 18].every(v =>
+          document.elementFromPoint(x, v)?.closest('[data-inline-play]')), [x, y]))
+        if (browser.browserType() === chromium) {
+          const session = await context.newCDPSession(page)
+          for (const [type, dy] of [['touchStart', 0], ['touchMove', 18], ['touchEnd', 18]]) {
+            await session.send('Input.dispatchTouchEvent', {
+              type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: y + dy, id: 1 }]
+            })
+          }
+          await session.detach()
+        } else {
+          // Playwright's WebKit driver has tap but no continuous touch input.
+          await page.evaluate(([x, y]) => {
+            const node = document.elementFromPoint(x, y)
+            for (const type of ['touchstart', 'touchmove', 'touchend']) {
+              const touch = { clientX: x, clientY: type === 'touchstart' ? y : y + 18, identifier: 1 }
+              const event = new Event(type, { bubbles: true, cancelable: true })
+              node.dispatchEvent(Object.assign(event, { touches: type === 'touchend' ? [] : [touch], changedTouches: [touch] }))
+            }
+          }, [x, y])
+        }
+        await page.waitForFunction(() => window.playAttempts.length === 2, null, { timeout: 2000 })
+      } else if (action === 'sound') {
         await page.getByRole('button', { name: 'Enable sound', exact: true }).tap()
       } else if (action === 'keyboard') {
         await page.locator('button.facebook-start:focus').waitFor()
@@ -484,7 +509,7 @@ async function main() {
       {rejectedAttempts:1,action:'lateShare'}, {rejectedAttempts:1,facebook:false},
       {rejectedAttempts:0,facebook:false}, {rejectedAttempts:0}, {rejectedAttempts:0,hidden:true}, {rejectedAttempts:1},
       {rejectedAttempts:2}, {rejectedAttempts:0,pending:true}, {rejectedAttempts:1,action:'sound'},
-      {rejectedAttempts:1,action:'passiveTap'}, {rejectedAttempts:2,action:'passiveRetry'},
+      {rejectedAttempts:1,action:'passiveTap'}, {rejectedAttempts:2,action:'passiveRetry'}, {rejectedAttempts:1,action:'drift'},
       {rejectedAttempts:1,action:'manualPause'}, {rejectedAttempts:1,action:'obscured'}, {rejectedAttempts:1,action:'shortViewport'},
       {rejectedAttempts:1,action:'touchOnly'}, {rejectedAttempts:1,action:'keyboard'}, {rejectedAttempts:1,action:'stalled'}]) {
       await verify(browser, { ...options, inline: true, viewStatus: 200, outcome: 'VIEW_RECORDED' })

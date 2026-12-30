@@ -105,7 +105,7 @@ onBeforeUnmount(() => { active = null })
       :src="drama.image" :variants="drama.posterSizes" sizes="(max-width: 980px) 100vw, 540px"
       decoding="async" fetchpriority="high" draggable="false" @error="noPoster = true" />
     <span ref="action" class="start-action">
-      <span class="start-main" :class="{ waiting }">
+      <span class="start-main" :class="{ waiting }" :data-inline-play="facebook && !waiting ? '' : undefined">
         <span v-if="waiting" class="start-spinner" aria-hidden="true"></span>
         <svg v-else-if="retry" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v6h6M3.5 10a8.6 8.6 0 1 1 1.2 7" /></svg>
         <svg v-else ref="icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M4 4.3c0-1.7 1.9-2.7 3.4-1.9l13 7.7a2.2 2.2 0 0 1 0 3.8l-13 7.7A2.25 2.25 0 0 1 4 19.7Z" /></svg>
@@ -230,6 +230,12 @@ onBeforeUnmount(() => { active = null })
 }
 /* The whole surface stays tappable. Keep the centre icon clear of the action rail. */
 .facebook-start:not(.retry) { height: 100% }
+/* Only the icon and label get extra tap tolerance. Keep the surrounding
+   poster available for swipes and preserve pinch zoom. */
+[data-inline-play] svg, [data-inline-play] [aria-live] {
+  pointer-events: auto;
+  touch-action: pinch-zoom;
+}
 .facebook-start:not(.retry)::before {
   background: linear-gradient(#08061155, transparent 25%, #08061125 42%, #080611c9 68%, #080611);
 }

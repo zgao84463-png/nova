@@ -1,3 +1,8 @@
+// A short press can move slightly within the visible play button. Keep the
+// normal poster threshold everywhere else, below even the shortest flick.
+const controlTolerance = 22
+const tapTolerance = 12
+
 // Only the explicitly marked play surface handles taps. Episode access stays in the player.
 export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlineTap = false, onOffset = () => {},
   onPhase = () => {}, canSwipe = () => true, settleDuration = () => 260,
@@ -23,13 +28,14 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlin
     // The full-frame play surface accepts taps but still belongs to the episode viewport.
     if (event.target.closest?.('button:not([data-episode-swipe]),a,input,select,textarea,[role="slider"],[contenteditable="true"]')) return
     const playTarget = onPlayTap && event.target.closest?.('button[data-episode-swipe]')
+    const control = inlineTap && playTarget && event.target.closest?.('[data-inline-play]')
     // On a wide iPad use the same play gesture without enabling phone navigation.
     const tapOnly = !enabled()
     if (tapOnly && !(inlineTap && playTarget)) return
     const touch = event.touches[0], bounds = event.currentTarget.getBoundingClientRect()
     // Native controls have a closed shadow tree; reserve their bottom strip.
     if (event.target.closest?.('video') && touch.clientY >= bounds.bottom - 76) return
-    gesture = { playTarget, tapOnly, started: event.timeStamp, id: touch.identifier, x: touch.clientX, y: touch.clientY,
+    gesture = { playTarget, control, tapOnly, started: event.timeStamp, id: touch.identifier, x: touch.clientX, y: touch.clientY,
       height: bounds.height, sampleY: touch.clientY, sampleTime: event.timeStamp, velocity: 0, vertical: false }
   }
   function move(event) {
@@ -38,13 +44,18 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlin
     const touch = [...event.touches].find(t => t.identifier === gesture.id)
     if (!touch) { cancel(); return }
     const dx = touch.clientX - gesture.x, dy = touch.clientY - gesture.y
+    if (gesture.control) {
+      if (Math.hypot(dx, dy) <= controlTolerance) return
+      // Once a drag leaves the tolerance, coming back cannot turn it into play.
+      gesture.control = gesture.playTarget = null
+    }
     if (gesture.tapOnly) {
-      if (Math.hypot(dx, dy) > 12) cancel()
+      if (Math.hypot(dx, dy) > tapTolerance) cancel()
       return
     }
     if (!gesture.vertical) {
-      if (Math.abs(dx) > 12 && Math.abs(dx) >= Math.abs(dy)) { cancel(); return }
-      if (Math.abs(dy) < 12 || Math.abs(dy) < Math.abs(dx) * 1.5) return
+      if (Math.abs(dx) > tapTolerance && Math.abs(dx) >= Math.abs(dy)) { cancel(); return }
+      if (Math.abs(dy) < tapTolerance || Math.abs(dy) < Math.abs(dx) * 1.5) return
       gesture.vertical = true; onPhase('dragging')
     }
     if (event.cancelable) event.preventDefault()
@@ -70,9 +81,12 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlin
       cancel()
       // A non-cancelable touchend may still be the only gesture WebKit delivers.
       // Only prevent a synthesized click if the browser allows it.
+      const distance = Math.hypot(dx, dy)
+      const within = distance <= tapTolerance || (active.control && distance <= controlTolerance &&
+        active.control.contains(active.control.ownerDocument.elementFromPoint(touch.clientX, touch.clientY)))
       if (active.playTarget && active.playTarget === event.target.closest?.('button[data-episode-swipe]') &&
           (event.cancelable || inlineTap) && !event.touches.length && event.changedTouches.length === 1 &&
-          event.timeStamp - active.started < 500 && Math.hypot(dx, dy) <= 12 &&
+          event.timeStamp - active.started < 500 && within &&
           onPlayTap(active.playTarget, event) && event.cancelable) event.preventDefault()
       return
     }
