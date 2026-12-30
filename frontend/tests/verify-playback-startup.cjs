@@ -4,14 +4,17 @@ const { chromium, webkit } = require(process.env.PLAYWRIGHT_MODULE || 'playwrigh
 
 const origin = process.env.TEST_ORIGIN || 'http://127.0.0.1:4179'
 const visitId = 'a'.repeat(32)
-const publicFirst = 'https://cdn.novadramasshort.com/nova/imports/test/886/hls/1/startup-1p5-v1/' + 'b'.repeat(24) + '/index.m3u8'
+const standardFirst = 'https://cdn.novadramasshort.com/nova/imports/test/886/hls/1/startup-1p5-v1/' + 'b'.repeat(24) + '/index.m3u8'
 const drama = { id: 886, title: 'Playback fixture', en: 'Playback fixture', genre: 'Romance', description: 'Fixture',
   image: '', likeCount: 0, favoriteCount: 0, episodes: 1, episodeList: [{ number: 1, title: 'Episode 1' }],
   pricing: { freeEpisodes: 1, coinPrice: 10 } }
 
 async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent,
   inline = false, pending = false, hidden = false, action = 'tap', facebook = true }) {
-  const warm = action === 'prepared' || action === 'nativePause'
+  const warm = ['prepared', 'nativePause', 'localPrepared'].includes(action)
+  const publicFirst = action === 'localPrepared'
+    ? standardFirst.replace('/imports/test/886/', '/imports/local/20260101-demo-1/fixture-video/')
+    : standardFirst
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
     userAgent: inline ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 ' + (facebook ? '[FBAN/FBIOS;FBAV/500.0;]' : 'Instagram 300.0')
       : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36 [FBAN/FB4A]' })
@@ -352,6 +355,7 @@ async function main() {
     for (const options of [{rejectedAttempts:0,action:'focusOnly',hidden:true},
       {rejectedAttempts:0,action:'lateLayout'}, {rejectedAttempts:0,action:'viewport'},
       {rejectedAttempts:0,action:'prepared'}, {rejectedAttempts:1,action:'prepared'},
+      {rejectedAttempts:0,action:'localPrepared'}, {rejectedAttempts:1,action:'localPrepared'},
       {rejectedAttempts:0,action:'nativePause'}, {rejectedAttempts:0,action:'native'}, {rejectedAttempts:0,action:'ready'},
       {rejectedAttempts:0,action:'active'}, {rejectedAttempts:0,action:'offscreen'},
       {rejectedAttempts:0,action:'prerender'}, {rejectedAttempts:0,action:'suspend'},

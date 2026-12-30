@@ -12,7 +12,7 @@ const props = defineProps({
 const emit = defineEmits(['loadedmetadata', 'timeupdate', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'ended', 'error', 'mutedchange', 'startup', 'first-frame', 'needs-gesture'])
 const element = ref(null), host = ref(null)
 const prepared = props.inlineStart && props.facebookInline && props.muted && props.autoplay &&
-  isPublicFirstManifest(props.src) && props.preparedVideo?.src === props.src && props.preparedVideo
+  isPublicFirstManifest(props.src, 'native-inline') && props.preparedVideo?.src === props.src && props.preparedVideo
 let hls = null
 let recoveryAttempts = 0
 let startedInline = false

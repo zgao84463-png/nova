@@ -72,7 +72,7 @@ export function startLanding(isFirstEpisode, files, isPublicFirstManifest, poste
           // process may not share its cache with fetch() or a second video.
           if (native && isFacebookBrowser?.(navigator.userAgent) &&
               (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
-              isPublicFirstManifest(stream.url) && stream.url.includes('/hls/1/startup-1p5-v1/')) {
+              isPublicFirstManifest(stream.url, 'native-inline') && stream.url.includes('/hls/1/startup-1p5-v1/')) {
             script.firstStream.prepared = prepareVideo(stream.url, search)
           }
           // The Android MSE path is selected only after the approved URL is known.

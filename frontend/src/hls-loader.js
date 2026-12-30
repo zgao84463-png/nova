@@ -9,7 +9,10 @@ export function isFirstEpisodeLanding(params) {
 }
 
 // Also inlined in the landing HTML. Accept only versioned first-episode CDN files.
-export function isPublicFirstManifest(url) {
+export function isPublicFirstManifest(url, usage) {
+  // Local batches use a dated folder and a slug or content ID. Restrict
+  // this additional shape to the already authorized native opening.
+  if (usage === 'native-inline' && /^https:\/\/cdn\.novadramasshort\.com\/nova\/imports\/local\/\d{8}-[a-z0-9][a-z0-9-]{0,79}\/[a-z0-9][a-z0-9-]{0,95}\/hls\/1\/startup-1p5-v1\/[a-f0-9]{24}\/index\.m3u8$/.test(url)) return true
   return /^https:\/\/cdn\.novadramasshort\.com\/nova\/(?:imports\/[\w-]+\/\d+\/hls\/1\/(?:startup-1p5-v1\/)?|maintenance\/traffic-first-episode\/\d{8}\/\d+\/hls\/1\/startup-1p5-v1\/)[a-f0-9]{24}\/index\.m3u8$/.test(url)
 }
 

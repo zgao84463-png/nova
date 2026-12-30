@@ -116,3 +116,25 @@ test('abandoned, expired, failed or mismatched preparations cannot reach the pla
     assert.equal(a.plays.length,0)
   }
 })
+
+test('native Facebook iOS also prepares short first segments in the local import layout', async () => {
+  const base = source.replace('/imports/d/886/', '/imports/local/20260101-release-a1/show-token/')
+  for (const url of [base,base.replace('show-token','b'.repeat(24))]) {
+    const session = { firstStream:{dramaId:886,url} }
+    const a = await landing({session})
+    assert.equal(a.loads.length, 1)
+    assert.equal(a.script.firstStream.prepared.take(url).video, a.video)
+    assert.equal(isPublicFirstManifest(url), false, 'a native preload must not widen the MSE decoder allowlist')
+    assert.equal((await landing({session,device:{userAgent:'Android FBAV/591'}})).loads.length,0)
+    assert.equal((await landing({session,device:{userAgent:'iPhone Safari'}})).loads.length,0)
+  }
+  for (const bad of [
+    base + '?token=x', base + '#t=1', base.replace('/hls/1/', '/hls/2/'), base.replace('/local/', '/external/'),
+    base.replace('show-token', '../show-token'), base.replace('show-token','%2e%2e'), base.replace('show-token','show/file'),
+    base.replace('20260101-', ''), base.replace('/startup-1p5-v1/', '/'), base.replace('/index.m3u8','/index.mp4'),
+    base.replace('https:', 'http:'), base.replace('.com/', '.com.other.invalid/'), base.replace('b'.repeat(24), 'short')
+  ]) {
+    const a=await landing({session:{firstStream:{dramaId:886,url:bad}}})
+    assert.equal(a.loads.length, 0, bad)
+  }
+})
