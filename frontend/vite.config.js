@@ -1,6 +1,7 @@
 import { defineConfig, transformWithEsbuild } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { firstVodSegment, readLimited } from './src/episode-preload.js'
+import { isFacebookBrowser } from './src/facebook-inline.js'
 import { startLanding } from './landing-start.js'
 import { heroSizes, posterCandidates } from './src/poster-sizes.js'
 import { isFirstEpisodeLanding, isPublicFirstManifest, preferAndroidMse } from './src/hls-loader.js'
@@ -49,7 +50,7 @@ export default defineConfig({
         admin: resources('AdminApp'),
         hls: url(hls.fileName), androidHls: url(androidHls.fileName)
       }
-      const source = `(${startLanding})(${isFirstEpisodeLanding},${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates},${preferAndroidMse},${firstVodSegment},${readLimited})`
+      const source = `(${startLanding})(${isFirstEpisodeLanding},${JSON.stringify(files)},${isPublicFirstManifest},${posterCandidates},${preferAndroidMse},${firstVodSegment},${readLimited},${isFacebookBrowser})`
       const { code } = await transformWithEsbuild(source, 'landing-start.js', { minify: true, target: 'es2018' })
       if (!html.includes('<!-- first-episode-start -->')) throw new Error('Missing first episode placeholder')
       return html.replace('<!-- first-episode-start -->', () => `<script id="first-episode-start">${code}</script>`)

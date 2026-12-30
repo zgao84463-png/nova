@@ -2,14 +2,17 @@
 import { startFacebookInline } from './facebook-inline.js'
 import { isPreloadedStream } from './episode-preload.js'
 import { firstFragmentBytes, isPublicFirstManifest, loadHls, preferAndroidMse } from './hls-loader.js'
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useEventListener } from '@vueuse/core'
 
 const props = defineProps({
-  src: { type: String, required: true }, poster: String,
+  src: { type: String, required: true }, poster: String, preparedVideo: Object,
   autoplay: Boolean, muted: Boolean, promotionPlayback: Boolean, inlineStart: Boolean, facebookInline: Boolean
 })
 const emit = defineEmits(['loadedmetadata', 'timeupdate', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'ended', 'error', 'mutedchange', 'startup', 'first-frame', 'needs-gesture'])
-const element = ref(null)
+const element = ref(null), host = ref(null)
+const prepared = props.inlineStart && props.facebookInline && props.muted && props.autoplay &&
+  isPublicFirstManifest(props.src) && props.preparedVideo?.src === props.src && props.preparedVideo
 let hls = null
 let recoveryAttempts = 0
 let startedInline = false
@@ -27,7 +30,7 @@ function canStreamProgressively(url, verifiedNext) {
 function onMetadata(event) {
   // 续播先恢复进度。直达首集已在挂载时启动，无需重复 play()。
   emit('loadedmetadata', event)
-  if (props.autoplay && !startedInline) startPlayback()
+  if (props.autoplay && !startedInline && !prepared) startPlayback()
 }
 function startPlayback(announced = false) {
   const video = element.value
@@ -46,6 +49,29 @@ function startPlayback(announced = false) {
         else emit('error', retry)
       }
     } else emit('error', error)
+  })
+}
+const mediaEvents = {
+  volumechange: event => emit('mutedchange', event.target.muted),
+  loadedmetadata: onMetadata, playing, error: mediaError,
+  timeupdate: event => emit('timeupdate', event),
+  waiting: event => emit('waiting', event),
+  seeking: event => emit('seeking', event),
+  seeked: event => emit('seeked', event),
+  pause: event => emit('pause', event),
+  ended: event => emit('ended', event)
+}
+if (prepared) {
+  useEventListener(prepared, Object.keys(mediaEvents), event => mediaEvents[event.type](event))
+  onMounted(() => {
+    prepared.controls = true
+    host.value.appendChild(prepared)
+    element.value = prepared
+  })
+  onUnmounted(() => {
+    // The element can outlive its container in a mobile web view.
+    prepared.removeAttribute('src')
+    prepared.load()
   })
 }
 watch(() => props.muted, muted => { if (element.value) element.value.muted = muted })
@@ -78,6 +104,12 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
     clearTimeout(gestureTimer)
     if (!revealed) frameTimer = setTimeout(reveal, frameId == null ? 0 : 300)
   }
+  function pausedBeforeStart() {
+    // WebKit can begin native playback and then pause without a rejected
+    // play() promise. Offer a gesture, but never count this as BLOCKED.
+    if (!cancelled && !hasPlayed && video.paused && !video.error) emit('needs-gesture')
+  }
+  if (props.facebookInline && props.inlineStart) video.addEventListener('pause', pausedBeforeStart)
   video.addEventListener('playing', onPlaying, { once: true })
   frameId = video.requestVideoFrameCallback?.(() => {
     if (!cancelled && element.value === video && props.src === src && !document.hidden) emit('startup', 'FRAME')
@@ -86,6 +118,7 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
   onCleanup(() => {
     cancelled = true
     video.removeEventListener('playing', onPlaying)
+    video.removeEventListener('pause', pausedBeforeStart)
     clearTimeout(gestureTimer)
     stopFrameWatch()
   })
@@ -254,9 +287,7 @@ defineExpose({
 </script>
 
 <template>
-  <video ref="element" :poster="poster" :autoplay="autoplay" :muted="muted" controls playsinline :preload="inlineStart ? 'auto' : 'metadata'"
-    @volumechange="emit('mutedchange', element.muted)"
-    @loadedmetadata="onMetadata" @timeupdate="emit('timeupdate', $event)" @playing="playing"
-    @waiting="emit('waiting', $event)" @seeking="emit('seeking', $event)" @seeked="emit('seeked', $event)"
-    @pause="emit('pause', $event)" @ended="emit('ended', $event)" @error="mediaError"></video>
+  <div v-if="prepared" ref="host" style="display: contents"></div>
+  <video v-else ref="element" :poster="poster" :autoplay="autoplay" :muted="muted" controls playsinline
+    :preload="inlineStart ? 'auto' : 'metadata'" v-on="mediaEvents"></video>
 </template>

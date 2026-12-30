@@ -1,5 +1,5 @@
 // Inlined at build time. Keep this function independent of Vue and module scope.
-export function startLanding(isFirstEpisode, files, isPublicFirstManifest, posterCandidates, preferAndroidMse, firstVodSegment, readLimited) {
+export function startLanding(isFirstEpisode, files, isPublicFirstManifest, posterCandidates, preferAndroidMse, firstVodSegment, readLimited, isFacebookBrowser) {
   if (document.prerendering) return
   function preload(entry) {
     for (const url of entry.js) hint('modulepreload', url)
@@ -68,6 +68,13 @@ export function startLanding(isFirstEpisode, files, isPublicFirstManifest, poste
         const stream = session.firstStream
         if (combined && !session.authenticated && stream?.dramaId === id && typeof stream.url === 'string' && stream.url) {
           script.firstStream = { id, member: false, requested, ready: Math.round(performance.now()), request: Promise.resolve(stream) }
+          // Reuse the native HLS element, not a separate fetch: WebKit's media
+          // process may not share its cache with fetch() or a second video.
+          if (native && isFacebookBrowser?.(navigator.userAgent) &&
+              (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
+              isPublicFirstManifest(stream.url) && stream.url.includes('/hls/1/startup-1p5-v1/')) {
+            script.firstStream.prepared = prepareVideo(stream.url, search)
+          }
           // The Android MSE path is selected only after the approved URL is known.
           const android = native && preferAndroidMse?.(stream.url, navigator, globalThis.MediaSource, isPublicFirstManifest)
           if (android && files.androidHls) hint('modulepreload', files.androidHls)
@@ -91,7 +98,53 @@ export function startLanding(isFirstEpisode, files, isPublicFirstManifest, poste
       })
     }
   }
-  const native = document.createElement('video').canPlayType('application/vnd.apple.mpegurl')
+  const probe = document.createElement('video')
+  const native = probe.canPlayType('application/vnd.apple.mpegurl')
+  function prepareVideo(url, search) {
+    const eligible = () => !document.hidden && !document.prerendering && document.visibilityState === 'visible' &&
+      location.pathname === '/' && location.search === search && !navigator.connection?.saveData &&
+      !/^(slow-)?2g$/.test(navigator.connection?.effectiveType)
+    if (!eligible()) return
+    let metadataAt, timer, pending = true
+    function metadata() { metadataAt = Math.round(performance.now()) }
+    function detach() {
+      pending = false
+      clearTimeout(timer)
+      probe.removeEventListener('loadedmetadata', metadata)
+      document.removeEventListener('visibilitychange', cancel)
+      window.removeEventListener('pagehide', cancel)
+    }
+    function cancel() {
+      if (!pending) return
+      detach()
+      probe.removeAttribute('src')
+      probe.load()
+    }
+    try {
+      // Never play, reveal a frame or count a view before the actual player is mounted.
+      probe.autoplay = false
+      probe.defaultMuted = probe.muted = probe.playsInline = true
+      probe.setAttribute('webkit-playsinline', '')
+      probe.preload = 'auto'
+      probe.addEventListener('loadedmetadata', metadata, { once: true })
+      document.addEventListener('visibilitychange', cancel)
+      window.addEventListener('pagehide', cancel)
+      timer = setTimeout(cancel, 8000)
+      probe.src = url
+    } catch { cancel(); return }
+    return {
+      cancel,
+      take(src) {
+        if (!pending) return
+        if (!eligible() || src !== url || probe.src !== url || probe.error || !probe.paused || probe.isConnected) {
+          cancel()
+          return
+        }
+        detach()
+        return { video: probe, metadataAt }
+      }
+    }
+  }
   // Reuse the browser's completed playlist preload only while the approved
   // guest stream still belongs to this page and the player has not taken over.
   function warmOpening(preload, source, url, search) {

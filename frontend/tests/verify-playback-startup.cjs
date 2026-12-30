@@ -4,21 +4,23 @@ const { chromium, webkit } = require(process.env.PLAYWRIGHT_MODULE || 'playwrigh
 
 const origin = process.env.TEST_ORIGIN || 'http://127.0.0.1:4179'
 const visitId = 'a'.repeat(32)
+const publicFirst = 'https://cdn.novadramasshort.com/nova/imports/test/886/hls/1/startup-1p5-v1/' + 'b'.repeat(24) + '/index.m3u8'
 const drama = { id: 886, title: 'Playback fixture', en: 'Playback fixture', genre: 'Romance', description: 'Fixture',
   image: '', likeCount: 0, favoriteCount: 0, episodes: 1, episodeList: [{ number: 1, title: 'Episode 1' }],
   pricing: { freeEpisodes: 1, coinPrice: 10 } }
 
 async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent,
   inline = false, pending = false, hidden = false, action = 'tap', facebook = true }) {
+  const warm = action === 'prepared' || action === 'nativePause'
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
     userAgent: inline ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 ' + (facebook ? '[FBAN/FBIOS;FBAV/500.0;]' : 'Instagram 300.0')
       : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36 [FBAN/FB4A]' })
   try {
-    await context.addInitScript(({ count, inline, pending, hidden, action }) => {
+    await context.addInitScript(({ count, inline, pending, hidden, action, warm, publicFirst }) => {
       if (hidden) Object.defineProperty(document, 'hidden', { configurable: true, value: true })
       if (inline) {
         Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('Denied', 'SecurityError') } })
-        Object.defineProperty(AbortSignal, 'timeout', { value: undefined })
+        if (!warm) Object.defineProperty(AbortSignal, 'timeout', { value: undefined })
         Object.defineProperty(crypto, 'randomUUID', { value: undefined })
         Object.defineProperty(Array.prototype, 'at', { value: undefined })
       }
@@ -35,44 +37,72 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       // WebKit's media process can request a URL outside of Playwright route interception.
       // The fixture dispatches metadata and playing itself, so no media request is needed.
       const nativeSrc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
+      if (warm) {
+        window.sourceCount = 0
+        HTMLMediaElement.prototype.canPlayType = () => 'maybe'
+        const attr = HTMLVideoElement.prototype.getAttribute
+        HTMLVideoElement.prototype.getAttribute = function (name) {
+          return name === 'src' && this.fixtureSource ? this.fixtureSource : attr.call(this, name)
+        }
+      }
       Object.defineProperty(HTMLMediaElement.prototype, 'src', {
         ...nativeSrc,
+        get() { return this.fixtureSource || nativeSrc.get.call(this) },
         set(src) {
-          if (src !== '/startup-fixture.mp4') nativeSrc.set.call(this, src)
-          else {
-            window.inlineFlags = [this.muted, this.defaultMuted, this.playsInline]
-            window.sourceFlags = [this.hasAttribute('webkit-playsinline'), this.autoplay, this.hasAttribute('muted')]
-            window.inMount = true
-            queueMicrotask(() => { window.inMount = false })
-            if (action === 'native') {
+          if (src !== '/startup-fixture.mp4' && src !== publicFirst) return nativeSrc.set.call(this, src)
+          if (src === publicFirst) {
+            window.sourceCount++
+            this.fixtureSource = src
+            window.preparedVideo = this
+            window.beforeAttach = [this.isConnected, this.autoplay, this.muted, this.playsInline]
+            Object.defineProperty(this, 'readyState', { configurable: true, value: 3 })
+            this.dispatchEvent(new Event('loadedmetadata'))
+          }
+          window.inlineFlags = [this.muted, this.defaultMuted, this.playsInline]
+          window.sourceFlags = [this.hasAttribute('webkit-playsinline'), this.autoplay, this.hasAttribute('muted')]
+          window.inMount = true
+          queueMicrotask(() => { window.inMount = false })
+          if (action === 'nativePause') {
+            const observe = new MutationObserver(() => {
+              if (!this.isConnected) return
+              observe.disconnect()
+              Object.defineProperty(this, 'paused', { configurable: true, value: false })
+              this.dispatchEvent(new Event('play'))
               setTimeout(() => {
-                if (!this.autoplay || !this.muted || !this.playsInline) return
-                Object.defineProperty(this, 'paused', { configurable: true, value: false })
-                this.dispatchEvent(new Event('play'))
-                this.dispatchEvent(new Event('playing'))
-              }, 25)
-            }
-            if (action === 'slowReady' || action === 'stuckNetwork') {
-              Object.defineProperty(this, 'networkState', { configurable: true, value: this.NETWORK_LOADING })
-            }
-            if (action === 'ready' || action === 'slowReady') {
-              setTimeout(() => {
-                window.mediaReady = true
-                Object.defineProperty(this, 'readyState', { configurable: true, value: 3 })
-                this.dispatchEvent(new Event('loadedmetadata'))
-                this.dispatchEvent(new Event('canplay'))
-              }, action === 'slowReady' ? 390 : 35)
-            }
-            if (action === 'offscreen') this.style.transform = 'translateX(-200vw)'
-            if (action === 'earlySound' || action === 'comments') {
-              setTimeout(() => {
-                const label = action === 'earlySound' ? 'Enable sound' : 'Open comments'
-                document.querySelector('button[aria-label="' + label + '"]')?.click()
-              }, 15)
-            }
-            if (action === 'suspend') {
-              setTimeout(() => window.dispatchEvent(new Event('pagehide')), 15)
-            }
+                Object.defineProperty(this, 'paused', { configurable: true, value: true })
+                this.dispatchEvent(new Event('pause'))
+              }, 20)
+            })
+            observe.observe(document, { childList: true, subtree: true })
+          }
+          if (action === 'native') {
+            setTimeout(() => {
+              if (!this.autoplay || !this.muted || !this.playsInline) return
+              Object.defineProperty(this, 'paused', { configurable: true, value: false })
+              this.dispatchEvent(new Event('play'))
+              this.dispatchEvent(new Event('playing'))
+            }, 25)
+          }
+          if (action === 'slowReady' || action === 'stuckNetwork') {
+            Object.defineProperty(this, 'networkState', { configurable: true, value: this.NETWORK_LOADING })
+          }
+          if (action === 'ready' || action === 'slowReady') {
+            setTimeout(() => {
+              window.mediaReady = true
+              Object.defineProperty(this, 'readyState', { configurable: true, value: 3 })
+              this.dispatchEvent(new Event('loadedmetadata'))
+              this.dispatchEvent(new Event('canplay'))
+            }, action === 'slowReady' ? 390 : 35)
+          }
+          if (action === 'offscreen') this.style.transform = 'translateX(-200vw)'
+          if (action === 'earlySound' || action === 'comments') {
+            setTimeout(() => {
+              const label = action === 'earlySound' ? 'Enable sound' : 'Open comments'
+              document.querySelector('button[aria-label="' + label + '"]')?.click()
+            }, 15)
+          }
+          if (action === 'suspend') {
+            setTimeout(() => window.dispatchEvent(new Event('pagehide')), 15)
           }
         }
       })
@@ -89,7 +119,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         setTimeout(() => this.dispatchEvent(new Event('playing')), 0)
         return Promise.resolve()
       }
-    }, { count: rejectedAttempts, inline, pending, hidden, action })
+    }, { count: rejectedAttempts, inline, pending, hidden, action, warm, publicFirst })
     const page = await context.newPage(), requests = [], diagnostics = [], errors = []
     page.on('pageerror', error => errors.push(error.message))
     // The direct opener must not fetch cover art on the successful autoplay path.
@@ -104,7 +134,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       const data = {
         '/api/home': { hero: { items: [drama] }, sections: [] },
         '/api/dramas/genres': [],
-        '/api/auth/me': { authenticated: false },
+        '/api/auth/me': { authenticated: false, ...(warm ? { firstStream: { dramaId: 886, url: publicFirst } } : {}) },
         '/api/auth/csrf': { token: 'fixture' },
         '/api/dramas/886': { ...drama, image: '/fixture-poster.jpg' },
         '/api/dramas/886/engagement': { liked: false, likeCount: 0, favoriteCount: 0 },
@@ -172,13 +202,20 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         assert.equal(await page.evaluate(() => window.playAttempts.length), 0)
         await page.keyboard.press('Escape')
         await page.locator('.comments-sheet').waitFor({ state: 'hidden' })
-      } else if (action === 'native') {
+      } else if (action === 'native' || action === 'nativePause') {
         await page.waitForTimeout(340)
         assert.deepEqual(await page.evaluate(() => window.playAttempts), [], 'native playback must not be started a second time')
       } else {
         await page.waitForFunction(() => window.playAttempts.length > 0, null, { timeout: 5000 })
       }
       const [legacyInline, autoAtSource, mutedAtSource] = await page.evaluate(() => window.sourceFlags)
+      if (warm) {
+        await page.locator('.player-screen video').waitFor()
+        assert.deepEqual(await page.evaluate(() => window.beforeAttach), [false, false, true, true])
+        assert.equal(await page.locator('.player-screen video').evaluate(v => v === window.preparedVideo && v.controls), true)
+        assert.equal(await page.evaluate(() => window.sourceCount), 1)
+        assert.ok(!requests.includes('/api/dramas/886/episodes/1/stream'))
+      }
       assert.equal(legacyInline, facebook)
       assert.equal(mutedAtSource, true)
       if (hidden || action === 'prerender') assert.equal(autoAtSource, false)
@@ -189,7 +226,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       throw new Error(`Fixture player did not load. Requests: ${requests.join(', ')}. Errors: ${errors.join(', ')}.`, { cause: error })
     })
     const tap = page.getByRole('button', { name: 'Play Episode 1', exact: true })
-    const needsTap = inline ? rejectedAttempts >= 1 || pending || action === 'comments' : rejectedAttempts === 2
+    const needsTap = inline ? rejectedAttempts >= 1 || pending || ['comments', 'nativePause'].includes(action) : rejectedAttempts === 2
     if (needsTap) {
       await tap.waitFor({ state: 'visible', timeout: 5000 })
       assert.ok(!requests.includes('/api/traffic/view'), 'blocked autoplay cannot count as playback')
@@ -246,6 +283,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     }
     const snapshot = diagnostics.find(entry => entry.outcome === outcome)
     assert.equal(snapshot.visitId, visitId)
+    if (warm) assert.ok(snapshot.stages.METADATA <= snapshot.stages.AUTOPLAY)
     for (const stage of ['VISIT_ACK', 'STREAM_REQUESTED', 'STREAM_READY', 'AUTOPLAY', 'PLAYING']) {
       assert.ok(Number.isInteger(snapshot.stages[stage]), stage)
     }
@@ -253,13 +291,13 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     else assert.ok(Number.isInteger(snapshot.stages.METADATA))
     if (needsTap) {
       assert.ok(Number.isInteger(snapshot.stages.MANUAL_PLAY))
-      assert.equal(diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'), !pending && action !== 'comments')
+      assert.equal(diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'), !pending && !['comments', 'nativePause'].includes(action))
     } else {
       assert.ok(!diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'))
     }
     assert.equal(requests.filter(path => path === '/api/traffic/view').length, 1)
     assert.ok(requests.includes('/api/me/playback'))
-    const expected = ['native', 'comments'].includes(action) ? [] : action === 'earlySound' ? [false] : inline ? [true] : [false, true]
+    const expected = ['native', 'comments', 'nativePause'].includes(action) ? [] : action === 'earlySound' ? [false] : inline ? [true] : [false, true]
     if (needsTap) expected.push(action !== 'sound')
     if (inline && (rejectedAttempts === 2 || action === 'stalled')) expected.push(true)
     assert.deepEqual(await page.evaluate(() => window.playAttempts), expected)
@@ -284,7 +322,8 @@ async function main() {
   const browser = await engine.launch(exe ? { executablePath: exe, headless: true }
     : engine === chromium ? { channel: 'chrome', headless: true } : {})
   try {
-    for (const options of [{rejectedAttempts:0,action:'native'}, {rejectedAttempts:0,action:'ready'},
+    for (const options of [{rejectedAttempts:0,action:'prepared'}, {rejectedAttempts:1,action:'prepared'},
+      {rejectedAttempts:0,action:'nativePause'}, {rejectedAttempts:0,action:'native'}, {rejectedAttempts:0,action:'ready'},
       {rejectedAttempts:0,action:'active'}, {rejectedAttempts:0,action:'offscreen'},
       {rejectedAttempts:0,action:'prerender'}, {rejectedAttempts:0,action:'suspend'},
       {rejectedAttempts:0,action:'slowReady'}, {rejectedAttempts:1,action:'stuckNetwork'},
@@ -300,7 +339,7 @@ async function main() {
     await verify(browser, { rejectedAttempts: 2, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 503, outcome: 'VIEW_FAILED' })
-    console.log('Verified inline startup, native autoplay, activation, visibility, touch release, keyboard, stalled retry and reporting.')
+    console.log('Verified inline startup, prepared source reuse, interrupted startup, native autoplay, activation, visibility, touch release, keyboard, stalled retry and reporting.')
   } finally { await browser.close() }
 }
 

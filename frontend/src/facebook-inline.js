@@ -16,7 +16,7 @@ export function startFacebookInline(video, src, announce, request) {
   const fallback = useTimeoutFn(attempt, 650, { immediate: false })
   const ready = useTimeoutFn(attempt, 64, { immediate: false })
   const idle = useTimeoutFn(() => {
-    if (!video.readyState && video.networkState !== video.NETWORK_LOADING) attempt()
+    if (video.readyState < 2 && video.networkState !== video.NETWORK_LOADING) attempt()
   }, 160, { immediate: false })
   const observer = useIntersectionObserver(video, () => update())
   const listeners = [
@@ -83,7 +83,8 @@ export function startFacebookInline(video, src, announce, request) {
     announced = true
     announce()
   }
-  video.src = src
+  // Reassigning even an identical src discards WebKit's prepared media.
+  if (video.getAttribute('src') !== src) video.src = src
   update()
   return () => {
     if (done) return false

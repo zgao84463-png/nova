@@ -108,6 +108,7 @@ const videoError = ref('')
 const videoLoading = ref(false)
 const autoplayBlocked = ref(false)
 const startPrompt = ref(null)
+const preparedFirst = shallowRef(null)
 const video = ref(null)
 const openingDirect = ref(false)
 const directLanding = ref(isFirstEpisodeLanding(new URLSearchParams(location.search)))
@@ -124,7 +125,8 @@ function clearBuffering() {
   bufferingTimer = null
   buffering.value = false
 }
-watch(videoUrl, () => {
+watch(videoUrl, url => {
+  if (!url) preparedFirst.value = null
   frameVisible.value = false
   clearBuffering()
 }, { flush: 'sync' })
@@ -727,6 +729,11 @@ async function playDrama(drama, initialEpisode = null, early = null) {
         resumeSeconds = 0
         lastSaved = -1
         sequentialRecharge.value = null
+        if (facebookInline && playbackMuted.value && early?.request === firstStream) {
+          const prepared = early.prepared?.take(stream.url)
+          if (prepared?.metadataAt != null) notePlaybackStartup(drama.id, 1, 'METADATA', prepared.metadataAt)
+          preparedFirst.value = prepared?.video || null
+        }
         attachStream(drama.id, 1, stream)
         started = true
         await nextTick()
@@ -761,6 +768,9 @@ async function playDrama(drama, initialEpisode = null, early = null) {
     if (videoUrl.value) { showToast(e.message); return }
     reportPlaybackStartup(drama.id, initialEpisode ?? 1, 'CATALOG_ERROR')
     videoError.value = e.message
+  } finally {
+    // Discard only an unused preload. A successful take transfers ownership.
+    early?.prepared?.cancel()
   }
 }
 async function selectEpisode(number, resume = false, firstStream = null) {
@@ -1047,6 +1057,7 @@ function togglePlayerSound() {
 }
 function cancelDirectPlayback() {
   openingDirect.value = false
+  document.getElementById('first-episode-start')?.firstStream?.prepared?.cancel()
   const url = new URL(location.href)
   url.searchParams.delete('drama')
   url.searchParams.delete('episode')
@@ -1167,7 +1178,10 @@ onMounted(async () => {
   const confirmedTarget = returnedPaymentEpisode
   returnedPaymentEpisode = null
   const early = directFirst && !API_BASE && startup?.firstStream
-  if (startup) delete startup.firstStream
+  if (startup) {
+    if (!early || confirmedTarget || !linkedDrama || early.id !== linkedDrama.id) startup.firstStream?.prepared?.cancel()
+    delete startup.firstStream
+  }
   if (confirmedTarget) await resumePaymentEpisode(confirmedTarget)
   else if (linkedDrama) await playDrama(linkedDrama, Number(url.searchParams.get('episode')) || null, early)
   else if (returnId && (checkoutUser.value || paymentOrder)) await playDrama(dramas.value.find(d => d.id === returnId) || { id: returnId }, returnEpisode)
@@ -1244,7 +1258,7 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
           <div v-if="previousEpisode" class="episode-preview episode-preview-previous" aria-hidden="true"><img :src="imageUrl(selectedDrama.image)" alt="" /><div><strong>{{ displayTitle(selectedDrama) }}</strong><span>EP.{{ previousEpisode.number }}</span></div></div>
           <div class="player-screen">
           <HlsPlayer v-if="videoUrl" ref="video" :key="videoUrl" :src="videoUrl" :poster="directOpener ? undefined : imageUrl(selectedDrama.image)" :muted="playbackMuted" autoplay
-            :promotion-playback="promotionPlayback" :facebook-inline="facebookInline" :inline-start="inlineStart && promotionPlayback && directOpener" @needs-gesture="autoplayBlocked = true"
+            :prepared-video="preparedFirst" :promotion-playback="promotionPlayback" :facebook-inline="facebookInline" :inline-start="inlineStart && promotionPlayback && directOpener" @needs-gesture="autoplayBlocked = true"
             @first-frame="frameVisible = true" @mutedchange="playbackMuted = $event" @loadedmetadata="onMetadata" @startup="onPlaybackStartupStage"
             @timeupdate="onTimeUpdate" @playing="onPlaybackPlaying(true)" @pause="onPlaybackPause" @waiting="onPlaybackWaiting" @seeking="quality?.finish(); watchTracker.waiting()" @seeked="onPlaybackSeeked" @error="onPlaybackError" @ended="onEpisodeEnded" />
           <template v-else-if="!startingPlayback"><img v-if="selectedDrama.image" :src="imageUrl(selectedDrama.image)" :alt="displayTitle(selectedDrama)" /><div class="player-gradient"></div></template>
