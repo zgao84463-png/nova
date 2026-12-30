@@ -1,4 +1,7 @@
 <script setup>
+import './showcase.css'
+import './mobile-catalog.css'
+import './desktop-home.css'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import DramaCard from './DramaCard.vue'
 import PosterImage from './PosterImage.vue'

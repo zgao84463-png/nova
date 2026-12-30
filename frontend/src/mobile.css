@@ -10,72 +10,6 @@
   .home-page .top-actions .login-link,.home-page .avatar-button,.home-page .billing-wallet-button{min-width:44px;min-height:44px;font-size:12px;display:flex;align-items:center;justify-content:center;padding:8px 10px}
   .home-page .profile-popover{position:absolute;right:16px;top:calc(54px + env(safe-area-inset-top,0px));width:min(260px,calc(100vw - 32px));overflow-wrap:anywhere}
   .home-page .profile-popover button{min-height:44px;font-size:13px}
-  /* A full-cover carousel: artwork first, one clear action, no narrow text column. */
-  .home-page .spotlight.hero-section{display:flex;flex-direction:column;gap:0;align-items:stretch;padding:18px 0 4px;min-height:0;background:radial-gradient(ellipse at 50% 28%,#38263f 0%,#18131f 43%,#09080e 78%)}
-  .spotlight-stage{--hero-cover-width:min(66vw,244px);position:relative;display:block;width:100%;height:clamp(260px,39svh,340px);isolation:isolate;touch-action:pan-y;overflow:hidden}
-  .spotlight-art{position:absolute;inset:0 auto 0 50%;width:var(--hero-cover-width);height:100%;min-width:0;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;z-index:2}
-  .spotlight-background{width:auto;max-width:100%;height:100%;object-fit:contain;object-position:center;opacity:1;border-radius:13px;filter:drop-shadow(0 12px 18px #0009);user-select:none}
-  .spotlight-peek{position:absolute;display:flex;align-items:center;justify-content:center;top:8%;width:var(--hero-cover-width);height:84%;z-index:0;opacity:.38;pointer-events:none}
-  .spotlight-peek img{max-width:100%;width:auto;height:100%;object-fit:contain;border-radius:12px;filter:brightness(.8);user-select:none}
-  .spotlight-peek-previous{left:calc(50% - var(--hero-cover-width)*1.35);transform:rotate(-6deg)}
-  .spotlight-peek-next{right:calc(50% - var(--hero-cover-width)*1.35);transform:rotate(6deg)}
-  .spotlight-art .spotlight-play{inset:0;width:100%;height:100%;padding:0;border:0;border-radius:13px;background:transparent;backdrop-filter:none;transform:none;color:white}
-  .spotlight-art .spotlight-play svg{width:48px;height:48px;padding:11px;border:1px solid #ffffff9c;border-radius:50%;background:#100b1c70;filter:drop-shadow(0 2px 8px #0007)}
-  .spotlight-art .spotlight-play:hover{transform:none;background:#0000000a}
-  .spotlight-art .spotlight-play:focus-visible{outline-offset:-3px}
-  .spotlight-shade{display:none}
-  .home-page .spotlight .hero-copy{display:flex;flex-direction:column;align-items:center;width:100%;padding:18px 24px 0;text-align:center;min-width:0}
-  .home-page .spotlight .hero-copy>.section-eyebrow{order:0;font-size:9px;line-height:1.3;letter-spacing:.2em;margin:0 0 8px;color:#c7a4df}
-  .home-page .spotlight h1{min-width:0;min-height:2.5em;max-height:2.5em;width:100%;max-width:540px;margin:0;font-size:clamp(20px,5.6vw,26px);font-weight:750;line-height:1.25;letter-spacing:-.025em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;text-wrap:balance}
-  .home-page .spotlight-meta{justify-content:center;flex-wrap:wrap;gap:4px 10px;margin:9px 0 0;min-height:20px;color:#c5bacf;font-size:12px;line-height:1.5}
-  .home-page .spotlight-description{display:none}
-  .home-page .spotlight .hero-actions{display:flex;width:100%;max-width:360px;gap:10px;margin-top:16px;justify-content:center}
-  .home-page .spotlight .hero-actions button{display:flex;align-items:center;justify-content:center;min-height:48px;padding:12px 16px;font-size:14px;font-weight:700;transform:none;border-radius:12px}
-  .home-page .spotlight .hero-actions .primary-button{flex:1;background:linear-gradient(110deg,#c995f3,#af70dd);box-shadow:0 5px 22px #b576e52b;color:#170d20;gap:8px}
-  .home-page .spotlight .hero-actions .spotlight-save{flex:none;width:104px;gap:7px;padding:12px;background:#ffffff08;color:#ded2e8;border:1px solid #ffffff25}
-  .spotlight-save[aria-pressed=true]{color:#e3b4ff!important;border-color:#cb94ee88!important}
-  .spotlight-thumbnails,.spotlight-count{display:none}
-  .spotlight-pagination{display:flex;align-items:center;justify-content:center;gap:12px;margin:8px auto 0;max-width:100%;padding:0 12px}
-  .spotlight-pagination button{display:grid;place-items:center;flex:none;height:44px;padding:0;background:none;color:#c2aecf;border:0;border-radius:10px}
-  .spotlight-pagination .spotlight-arrow{width:44px}
-  .spotlight-arrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-  .spotlight-dots{display:flex;align-items:center;justify-content:center}
-  .spotlight-dots button{width:28px}
-  .spotlight-dots span{display:block;width:5px;height:5px;border-radius:5px;background:#84718d;transition:width .2s,background .2s}
-  .spotlight-dots .active span{width:21px;background:#ca96eb;box-shadow:0 0 10px #c08be633}
-  .spotlight-thumbnails::-webkit-scrollbar,.showcase-tabs::-webkit-scrollbar,.home-page .catalog-filters .genre-tabs::-webkit-scrollbar{display:none}
-  .showcase-tabs{justify-content:flex-start;flex-wrap:nowrap;gap:8px;padding:14px 16px 8px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
-  .showcase-tabs button{flex:none;min-height:44px;padding:10px 16px;font-size:12px}
-  .home-page .recommendation-section{padding:20px 0 24px}
-  .home-page .recommendation-section .section-heading h2{font-size:20px;line-height:1.35}
-  .home-page .recommendation-section .section-eyebrow{font-size:9px;line-height:1.7}
-  .home-page .recommendation-section .more-link{align-self:center;justify-content:flex-end;min-width:54px;min-height:44px;font-size:13px;border-bottom:0}
-  .home-page .recommendation-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 12px}
-  .home-page .showcase-card h3{font-size:14px;line-height:1.5;min-height:42px}
-  .home-page .showcase-card .card-category{font-size:12px;line-height:1.55;margin-top:5px;color:#b0a0bd}
-  .home-page .showcase-card .card-favorite{width:44px;height:44px;font-size:23px;right:4px;top:4px;line-height:1}
-  .home-page .showcase-card .poster-wrap{border-radius:10px}
-  .home-page .showcase-card .poster-wrap>img{filter:none}
-  .poster-views{font-size:11px;left:10px;bottom:10px}
-  .poster-placeholder strong{font-size:20px}
-  .home-page .detail-card{grid-template-columns:104px minmax(0,1fr);gap:14px;padding:12px}
-  .home-page .detail-card h3{font-size:16px;min-height:0}
-  .home-page .detail-card .card-category{font-size:11px}
-  .home-page .detail-card .card-description{font-family:inherit;font-size:12px;line-height:1.65;color:#bdaccb;margin:10px 0 12px}
-  .home-page .detail-card .poster-placeholder strong{font-size:14px}
-  .detail-play{font-size:12px}
-  .discover-heading{gap:12px;margin-bottom:22px}
-  .discover-heading h1{font-size:28px;overflow-wrap:anywhere}
-  .discover-heading p{font-size:13px;line-height:1.7}
-  .catalog-total{font-size:12px;margin-top:25px}
-  .catalog-filters{gap:14px;min-width:0}
-  .home-page .catalog-filters .genre-tabs{width:100%;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:0 0 3px}
-  .home-page .catalog-filters .genre-tabs button{min-height:44px;flex:none;font-size:13px;padding:10px 15px}
-  .catalog-sort{font-size:12px;gap:12px}
-  .catalog-sort select{min-height:44px;font-size:16px;padding:9px 13px}
-  .home-page .empty-state{padding:30px 16px}
-  .home-page .empty-state h2{font-size:22px;line-height:1.45}
-  .home-page .empty-state .view-all{display:inline-flex;min-height:44px;max-width:100%;font-size:14px;justify-content:center}
   .app-shell.home-page>footer{width:calc(100% - 32px);padding-bottom:calc(24px + env(safe-area-inset-bottom,0px));gap:16px}
   .app-shell.home-page>footer .footer-links{gap:0 16px;font-size:12px}
   .home-page footer .footer-links a{display:flex;align-items:center;min-height:44px;line-height:1.5}
@@ -83,9 +17,7 @@
   .home-page .toast-message{max-width:calc(100vw - 32px);bottom:calc(20px + env(safe-area-inset-bottom,0px));overflow-wrap:anywhere;font-size:13px;line-height:1.6}
   .home-page button,.home-page a,.home-page label{touch-action:manipulation}
 }
-@media(min-width:521px) and (max-width:720px){.home-page .recommendation-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.spotlight-stage{height:360px;--hero-cover-width:260px}}
-@media(min-width:721px) and (max-width:960px){.home-page{overflow:clip}.home-page .topbar{position:sticky}.home-page main{padding-top:0}.home-page .main-nav a{min-height:44px;display:flex;align-items:center}.home-page .billing-wallet-button,.home-page .login-link,.home-page .avatar-button{min-height:44px}}
-@media(max-width:360px){.home-page .detail-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.home-page .detail-card h3{font-size:14px}.home-page .detail-card .card-category{font-size:10px}.home-page .recommendation-section .section-heading h2{font-size:18px}.home-page .brand{font-size:16px}.home-page .spotlight .hero-copy{padding-inline:16px}.spotlight-pagination{gap:4px}.home-page .catalog-total{font-size:11px}.home-page .discover-heading h1{font-size:25px}}
+@media(min-width:721px) and (max-width:960px){.home-page{overflow:clip}.home-page .topbar{position:sticky}.home-page .main-nav a{min-height:44px;display:flex;align-items:center}.home-page .billing-wallet-button,.home-page .login-link,.home-page .avatar-button{min-height:44px}}
 @media(max-width:980px){
   .home-page .player-modal{padding-bottom:env(safe-area-inset-bottom,0px)}
   .home-page .watch-navigation{top:calc(12px + env(safe-area-inset-top,0px));left:max(12px,env(safe-area-inset-left,0px));gap:8px}
@@ -187,48 +119,10 @@
   .legal-page-content .legal-copy{font-size:14px;line-height:1.85}
   .legal-page-bottom{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 }
-@media(hover:none){.home-page .showcase-card:hover,.home-page .billing-plan:hover,.home-page .primary-button:hover{transform:none}.home-page .showcase-card:hover .poster-wrap>img{transform:none}.home-page .showcase-card .card-play{display:none}}
+@media(hover:none){.home-page .billing-plan:hover,.home-page .primary-button:hover{transform:none}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 
-@media(prefers-reduced-motion:reduce){.spotlight-dots span{transition:none}}
-
 @media(max-width:720px){
-  .home-page .spotlight.hero-section {padding:12px 0 0}
-  .home-page .spotlight-stage {height:clamp(228px,34svh,322px);--hero-cover-width:min(62vw,226px)}
-  .home-page .spotlight .hero-copy {padding:14px 20px 0}
-  .home-page .spotlight .hero-copy>.section-eyebrow {display:none}
-  .home-page .spotlight h1 {display:flex;align-items:center;justify-content:center;line-height:1.2;min-height:2.4em;max-height:2.4em;letter-spacing:-.028em;color:#fff;background:none;-webkit-text-fill-color:currentColor}
-  .home-page .spotlight h1 span {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
-  .home-page .spotlight-meta {margin:3px 0 0}
-  .home-page .spotlight .hero-actions {margin-top:12px}
-  .home-page .spotlight .spotlight-pagination {position:relative;margin:4px auto 0;width:min(100%,384px);gap:5px;padding:0 8px;justify-content:center}
-  .home-page .spotlight-pagination .spotlight-autoplay {display:grid;position:absolute;right:7px;top:0;width:44px;color:#cbb4dc}
-  .home-page .spotlight-autoplay svg {width:15px;height:15px}
-  .home-page .spotlight-pagination .spotlight-dots {flex:0 1 auto;min-width:0;max-width:calc(100% - 184px)}
-  .home-page .spotlight-dots button {flex:1 1 28px;min-width:0}
-  .home-page .spotlight-dots .active span {width:min(19px,92%)}
-  .home-page .showcase-tabs {padding:7px 16px 9px;scroll-padding-inline:16px}
-  .home-page .showcase-tabs button {font-size:13px;font-weight:550;padding:8px 15px;color:#cec1d7}
-  .home-page .showcase-tabs button.active {background:#dec2fa;color:#24172d}
-  .home-page .recommendation-section {padding:14px 0 18px}
-  .home-page .recommendation-section .section-heading {margin-bottom:12px}
-  .home-page .recommendation-section .section-heading h2 {font-size:21px;gap:9px}
-  .home-page .showcase-card .card-favorite {width:40px;height:40px;right:6px;top:6px}
-  .home-page .showcase-card .card-favorite::before {content:'';position:absolute;inset:-2px}
-  .home-page .showcase-card .card-favorite svg {width:19px;height:19px}
-  .home-page .showcase-card h3 {min-height:0}
-  .home-page .discover-page {padding-top:22px}
-  .home-page .discover-heading {margin-bottom:16px}
-  .home-page .discover-heading h1 {font-size:clamp(22px,6vw,29px)}
-  .home-page .catalog-total {font-size:12px;padding-bottom:1px}
-  .home-page .catalog-filters {gap:12px 8px;margin-bottom:15px}
-  .home-page .catalog-filters:not(:has(.catalog-sort)) .catalog-search {grid-column:1/-1}
-  .home-page .catalog-search input,.home-page .catalog-sort select {font-size:16px}
-  .home-page .catalog-search input::placeholder {font-size:13px}
-  .home-page .catalog-sort select {padding-left:11px;padding-right:27px}
-  .home-page .catalog-sort svg {right:7px}
-  .home-page .catalog-filters .genre-tabs button {padding:7px 15px}
-  .home-page .catalog-filters .genre-tabs {margin:0 -16px;padding:0 16px 2px;width:calc(100% + 32px);scroll-padding-inline:16px}
   .home-page .top-actions {gap:6px}
   .home-page .top-actions .billing-wallet-button {max-width:96px;white-space:nowrap;overflow:hidden}
   .home-page .top-actions .login-link {padding:6px 9px}
@@ -238,10 +132,5 @@
   .home-page .top-actions {gap:4px}
   .home-page .top-actions .login-link {padding:4px 6px;font-size:11px}
   .home-page .top-actions .billing-wallet-button {padding:6px;min-width:0;max-width:75px;font-size:11px}
-  .home-page .catalog-search input {padding-left:9px}
-  .home-page .catalog-search input::placeholder {font-size:12px}
-  .home-page .catalog-filters .catalog-sort select {padding-left:8px;padding-right:23px}
-  .home-page .catalog-search button {width:40px}
-  .home-page .spotlight .hero-actions button {padding:10px 12px}
 }
 

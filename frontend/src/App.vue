@@ -2,7 +2,7 @@
 import './public-layout.css'
 import { takeHomeRequest } from './home-bootstrap.js'
 import { takeViewerReturn, viewerSignal } from './viewer-request.js'
-import { computed, shallowRef, defineAsyncComponent, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
+import { computed, shallowRef, defineAsyncComponent, h, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { siteName } from './site-brand.js'
 import { googleLoginUrl, completeFrontendLogin } from './frontend-login.js'
 import { useSiteLanguage } from './site-i18n.js'
@@ -23,8 +23,6 @@ import SubscriptionManager from './SubscriptionManager.vue'
 import BatchUnlockModal from './BatchUnlockModal.vue'
 import CloseIcon from './CloseIcon.vue'
 import MobileEpisodePicker from './MobileEpisodePicker.vue'
-import PlaybackShareSheet from './PlaybackShareSheet.vue'
-import PlaybackComments from './PlaybackComments.vue'
 import ExitRecommendations from './ExitRecommendations.vue'
 import { createPlayerExitHistory } from './player-exit-history.js'
 import { playbackShare } from './playback-share.js'
@@ -38,6 +36,20 @@ import { publicDescription, publicError } from './public-text.js'
 import './auth.css'
 import './viewer-ui.css'
 
+// Leave nonessential sheets and their CSS out of the first-episode request.
+// A viewer can still dismiss a sheet while its module is in flight or offline.
+function playerSheet(loader, close) {
+  const feedback = ({ error }) => h('div', {
+    class: 'modal-backdrop sheet-loading', role: 'dialog', 'aria-modal': 'true',
+    'aria-label': t(error ? 'panelFailed' : 'panelLoading')
+  }, [
+    h('span', { role: error ? 'alert' : 'status' }, t(error ? 'panelFailed' : 'panelLoading')),
+    h('button', { type: 'button', class: 'ghost-button', onClick: close }, t('close'))
+  ])
+  return defineAsyncComponent({ loader, loadingComponent: feedback, errorComponent: feedback, delay: 0 })
+}
+const PlaybackShareSheet = playerSheet(() => import('./PlaybackShareSheet.vue'), closePlaybackShare)
+const PlaybackComments = playerSheet(() => import('./PlaybackComments.vue'), closeComments)
 const LegalDocument = defineAsyncComponent(() => import('./LegalDocument.vue'))
 const CatalogShowcase = defineAsyncComponent(() => import('./CatalogShowcase.vue'))
 
@@ -117,6 +129,12 @@ const promotionPlayback = computed(() => qualityLanding && directLanding.value &
 const inlineStart = qualityLanding && directLanding.value &&
   (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
 const facebookInline = inlineStart && isFacebookBrowser(navigator.userAgent)
+watch(startPrompt, prompt => {
+  // Offer Enter on the primary play action without moving focus off a chosen control.
+  if (facebookInline && prompt && document.activeElement?.classList.contains('player-modal')) {
+    prompt.focus()
+  }
+}, { flush: 'post' })
 const frameVisible = ref(false)
 const buffering = ref(false)
 let bufferingTimer
@@ -170,14 +188,14 @@ let enteredFullscreen = false
 let fullscreenWanted = false, dramaOpenSequence = 0
 const playerDetailsOpen = ref(true)
 const episodeGroup = ref(0)
-const shareData = ref(null), shareDialog = ref(null), swipeOffset = ref(0)
+const shareData = ref(null), swipeOffset = ref(0)
 const swipePhase = ref('idle'), commentCount = ref(0)
 // Avoid fetching an offscreen full-size poster alongside the play prompt.
 const deferNextPreview = computed(() => directOpener.value && (startingPlayback.value ||
   (promotionPlayback.value && autoplayBlocked.value && swipePhase.value === 'idle')))
 let commentCountSequence = 0
 let sharedPlayer = null
-const commentsOpen = ref(false), commentsDialog = ref(null)
+const commentsOpen = ref(false)
 let commentedPlayer = null
 const legal = ref(null)
 const wallet = ref({ coins: 0, subscribed: false, unlocks: [] })
@@ -1027,8 +1045,8 @@ function onCatalogPop(event) {
   if (homeAfterPlayerExit) { homeAfterPlayerExit = false; navigate('首页'); return }
   if (selectedDrama.value && playerExitHistory.popped(event)) {
     if (exitRecommendationsOpen.value) closePlayer()
-    else if (commentsOpen.value) { commentsDialog.value?.dismiss(); playerExitHistory.enter() }
-    else if (shareData.value) { shareDialog.value?.dismiss(); playerExitHistory.enter() }
+    else if (commentsOpen.value) { closeComments(); playerExitHistory.enter() }
+    else if (shareData.value) { closePlaybackShare(); playerExitHistory.enter() }
     else if (showBilling.value) { dismissBillingView(); playerExitHistory.enter() }
     else if (showBatch.value) { batchDialog.value?.dismiss(); playerExitHistory.enter() }
     else if (legal.value) { legal.value = null; playerExitHistory.enter() }
@@ -1076,7 +1094,7 @@ function onKey(event) {
     return
   }
   if (event.key === 'Escape' && openingDirect.value && !showLogin.value) { cancelDirectPlayback(); return }
-  if (event.key === 'Escape') { if (exitRecommendationsOpen.value) closePlayer(); else if (commentsOpen.value) commentsDialog.value?.dismiss(); else if (shareData.value) shareDialog.value?.dismiss(); else if (showBilling.value) dismissBillingView(); else if (showBatch.value) batchDialog.value?.dismiss(); else if (legal.value) legal.value = null; else if (showLogin.value) showLogin.value = false; else if (!mobilePicker.value?.dismiss()) requestPlayerExit(); return }
+  if (event.key === 'Escape') { if (exitRecommendationsOpen.value) closePlayer(); else if (commentsOpen.value) closeComments(); else if (shareData.value) closePlaybackShare(); else if (showBilling.value) dismissBillingView(); else if (showBatch.value) batchDialog.value?.dismiss(); else if (legal.value) legal.value = null; else if (showLogin.value) showLogin.value = false; else if (!mobilePicker.value?.dismiss()) requestPlayerExit(); return }
   if (event.key !== 'Tab') return
   const dialogs = [...document.querySelectorAll('[role="dialog"]')]
   const dialog = dialogs[dialogs.length - 1]
@@ -1088,13 +1106,29 @@ function onKey(event) {
   else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
 }
-watch(() => showSubscriptions.value ? 'subscriptions' : exitRecommendationsOpen.value ? 'exit-recommendations' : showBilling.value ? 'billing' : showBatch.value ? 'batch' : legal.value ? 'legal' : showLogin.value ? 'login' : selectedDrama.value ? 'player' : openingDirect.value ? 'opening-player' : '', async (opened, previous) => {
+watch(() => showSubscriptions.value ? 'subscriptions' : exitRecommendationsOpen.value ? 'exit-recommendations' : showBilling.value ? 'billing' : showBatch.value ? 'batch' : legal.value ? 'legal' : showLogin.value ? 'login' : selectedDrama.value ? 'player' : openingDirect.value ? 'opening-player' : '', async (opened, previous, onCleanup) => {
   document.body.style.overflow = opened ? 'hidden' : ''
   if (opened) {
     if (!previous) previousFocus = document.activeElement
+    function focusDialog() {
+      const dialogs = document.querySelectorAll('[role="dialog"]')
+      const dialog = dialogs[dialogs.length - 1]
+      const direct = opened === 'player' && directLanding.value && dialog?.classList.contains('player-modal')
+      const target = direct ? dialog.querySelector('.facebook-start') || dialog : dialog?.querySelector('button')
+      target?.focus({ preventScroll: true })
+    }
+    // A ready guest session can replace the loading dialog in the same turn.
+    // Avoid laying out a disappearing dialog, without stealing the viewer's focus.
+    if (directLanding.value && (opened === 'opening-player' || opened === 'player')) {
+      const current = document.activeElement
+      const frame = requestAnimationFrame(() => {
+        if (document.activeElement === current || document.activeElement === document.body) focusDialog()
+      })
+      onCleanup(() => cancelAnimationFrame(frame))
+      return
+    }
     await nextTick()
-    const dialogs = document.querySelectorAll('[role="dialog"]')
-    dialogs[dialogs.length - 1]?.querySelector('button')?.focus()
+    focusDialog()
   }
   else previousFocus?.focus({ preventScroll: true })
 })
@@ -1197,43 +1231,45 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
 
 <template>
   <div class="app-shell home-page">
-    <div class="ambient ambient-one"></div>
-    <div class="ambient ambient-two"></div>
-    <header class="topbar" :class="{ scrolled: isScrolled }">
-      <a class="brand" href="/" @click="followNavigation($event, '首页')">
-        <span class="brand-mark"><i></i><i></i><i></i></span>
-        <span>{{ siteName }}<span class="brand-dot">.</span></span>
-      </a>
-      <nav class="main-nav">
-        <a v-for="item in navItems" :key="item.key" :href="({ 首页: '/', 短剧库: '/discover', 排行榜: '/ranking', 我的收藏: '/favorites' })[item.key]" :class="{ active: activeNav === item.key }" :aria-current="activeNav === item.key ? 'page' : undefined" @click="followNavigation($event, item.key)">{{ item.label }}</a>
-      </nav>
-      <div class="top-actions">
-        <button v-if="checkoutUser || guestCheckoutEnabled || novaCheckout" class="billing-wallet-button" @click="openBilling()">✦ {{ checkoutUser ? wallet.coins : bt('recharge') }}</button>
-        <button v-if="checkoutGuest" class="login-link" @click="showSubscriptions = true">My subscriptions</button>
-        <button v-if="!currentUser" class="login-link" @click="showLogin = true">{{ t('login') }}</button>
-        <button v-else ref="profileTrigger" class="avatar-button" aria-controls="viewer-profile" :aria-expanded="showProfile" :aria-label="currentUser.name || currentUser.email" @click="showProfile = !showProfile"><img v-if="currentUser.avatar && !directLanding" :src="currentUser.avatar" alt="Profile picture" referrerpolicy="no-referrer" /><span v-else>◎</span><span>{{ currentUser.name }}</span></button>
-        <div v-if="showProfile" ref="profileMenu" id="viewer-profile" class="profile-popover">
-          <strong>{{ currentUser.name }}</strong><span>{{ currentUser.email }}</span>
-          <button @click="showSubscriptions = true; showProfile = false">My subscriptions</button>
-          <button @click="logout">{{ t('logout') }}</button>
+    <template v-if="!directLanding">
+      <div class="ambient ambient-one"></div>
+      <div class="ambient ambient-two"></div>
+      <header class="topbar" :class="{ scrolled: isScrolled }">
+        <a class="brand" href="/" @click="followNavigation($event, '首页')">
+          <span class="brand-mark"><i></i><i></i><i></i></span>
+          <span>{{ siteName }}<span class="brand-dot">.</span></span>
+        </a>
+        <nav class="main-nav">
+          <a v-for="item in navItems" :key="item.key" :href="({ 首页: '/', 短剧库: '/discover', 排行榜: '/ranking', 我的收藏: '/favorites' })[item.key]" :class="{ active: activeNav === item.key }" :aria-current="activeNav === item.key ? 'page' : undefined" @click="followNavigation($event, item.key)">{{ item.label }}</a>
+        </nav>
+        <div class="top-actions">
+          <button v-if="checkoutUser || guestCheckoutEnabled || novaCheckout" class="billing-wallet-button" @click="openBilling()">✦ {{ checkoutUser ? wallet.coins : bt('recharge') }}</button>
+          <button v-if="checkoutGuest" class="login-link" @click="showSubscriptions = true">My subscriptions</button>
+          <button v-if="!currentUser" class="login-link" @click="showLogin = true">{{ t('login') }}</button>
+          <button v-else ref="profileTrigger" class="avatar-button" aria-controls="viewer-profile" :aria-expanded="showProfile" :aria-label="currentUser.name || currentUser.email" @click="showProfile = !showProfile"><img v-if="currentUser.avatar && !directLanding" :src="currentUser.avatar" alt="Profile picture" referrerpolicy="no-referrer" /><span v-else>◎</span><span>{{ currentUser.name }}</span></button>
+          <div v-if="showProfile" ref="profileMenu" id="viewer-profile" class="profile-popover">
+            <strong>{{ currentUser.name }}</strong><span>{{ currentUser.email }}</span>
+            <button @click="showSubscriptions = true; showProfile = false">My subscriptions</button>
+            <button @click="logout">{{ t('logout') }}</button>
+          </div>
         </div>
-      </div>
-    </header>
+      </header>
 
-    <main id="top" :aria-busy="activeNav === '首页' && isLoading">
-      <CatalogShowcase v-if="!directLanding" ref="catalogView" :account-ready="accountReady" :authenticated="!!currentUser" @login="showLogin = true" :paused="!!selectedDrama || showLogin || showBilling || !!legal" :home="homeData" :genres="catalogGenres" :loading="isLoading" :offline="apiOffline" :active-nav="activeNav" :route-url="catalogRoute" :favorites="favorites" :api="api" @play="playDrama" @favorite="toggleFavorite" @navigate="navigate" @retry="loadDramas" @loaded="catalogLoaded" />
-    </main>
+      <main id="top" :aria-busy="activeNav === '首页' && isLoading">
+        <CatalogShowcase ref="catalogView" :account-ready="accountReady" :authenticated="!!currentUser" @login="showLogin = true" :paused="!!selectedDrama || showLogin || showBilling || !!legal" :home="homeData" :genres="catalogGenres" :loading="isLoading" :offline="apiOffline" :active-nav="activeNav" :route-url="catalogRoute" :favorites="favorites" :api="api" @play="playDrama" @favorite="toggleFavorite" @navigate="navigate" @retry="loadDramas" @loaded="catalogLoaded" />
+      </main>
 
-    <footer>
-      <div class="footer-brand"><span class="brand-mark"><i></i><i></i><i></i></span><strong>{{ siteName }}<span class="brand-dot">.</span></strong><p>{{ t('footerTagline') }}</p></div>
-      <div class="footer-links" :aria-label="t('notice')"><a v-for="item in legalItems" :key="item.key" :href="item.href" @click.prevent="legal = item.key">{{ item.label }}</a></div>
-      <address class="footer-company" lang="en" translate="no">
-        <strong>SAGORA PTE. LTD</strong>
-        <span>3 PHILIP STREET, # 17-01, ROYAL GROUP BUILDING, SINGAPORE 048693</span>
-        <a v-if="siteName === 'NOVA'" class="footer-email" href="mailto:tianba66888@163.com">tianba66888@163.com</a>
-      </address>
-      <span class="copyright">{{ t('copyright') }}</span>
-    </footer>
+      <footer>
+        <div class="footer-brand"><span class="brand-mark"><i></i><i></i><i></i></span><strong>{{ siteName }}<span class="brand-dot">.</span></strong><p>{{ t('footerTagline') }}</p></div>
+        <div class="footer-links" :aria-label="t('notice')"><a v-for="item in legalItems" :key="item.key" :href="item.href" @click.prevent="legal = item.key">{{ item.label }}</a></div>
+        <address class="footer-company" lang="en" translate="no">
+          <strong>SAGORA PTE. LTD</strong>
+          <span>3 PHILIP STREET, # 17-01, ROYAL GROUP BUILDING, SINGAPORE 048693</span>
+          <a v-if="siteName === 'NOVA'" class="footer-email" href="mailto:tianba66888@163.com">tianba66888@163.com</a>
+        </address>
+        <span class="copyright">{{ t('copyright') }}</span>
+      </footer>
+    </template>
 
 
     <div v-if="openingDirect && !selectedDrama && !showLogin" class="modal-backdrop player-backdrop" role="dialog" aria-modal="true" :aria-label="t('videoLoading')">
@@ -1272,6 +1308,7 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
             <template v-else><p role="alert">{{ videoError }}</p><button class="ghost-button" @click="retryPlayback">{{ t('retryPlayback') }}</button></template>
           </div>
           <PlaybackStartPrompt v-else-if="autoplayBlocked && videoUrl && promotionPlayback && directOpener" ref="startPrompt"
+            :class="{ 'facebook-start': facebookInline }"
             :key="videoUrl" :drama="selectedDrama" :play="playAfterAutoplayBlocked" />
           <div v-else-if="autoplayBlocked && videoUrl" class="player-prompt autoplay-prompt">
             <button type="button" class="primary-button" @click="playAfterAutoplayBlocked">{{ t('clickToPlay') }}</button>
@@ -1316,8 +1353,8 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
     </div>
     <ExitRecommendations v-if="exitRecommendationsOpen && selectedDrama" :items="exitRecommendations" :locale="locale" :title-for="displayTitle" @play="playDrama($event, 1)" @exit="closePlayer" />
     <BatchUnlockModal v-if="showBatch && selectedDrama" ref="batchDialog" v-model:selected="batchSelected" :api="api" :drama-id="selectedDrama.id" :title="displayTitle(selectedDrama)" :episodes="lockedEpisodes" :current-episode="selectedEpisode" @close="showBatch = false" @recharge="rechargeForBatch" @completed="batchComplete" />
-    <PlaybackShareSheet v-if="shareData && selectedDrama" ref="shareDialog" :data="shareData" @close="closePlaybackShare" />
-    <PlaybackComments v-if="commentsOpen && selectedDrama" :key="selectedDrama.id + ':' + (currentUser ? currentUser.email || currentUser.name || 'member' : 'guest')" ref="commentsDialog" :api="api" :drama-id="selectedDrama.id" :title="displayTitle(selectedDrama)" :episode="selectedEpisode" :authenticated="!!currentUser" :locale="locale" @close="closeComments" @login="loginToComment" @count="updateCommentCount" />
+    <PlaybackShareSheet v-if="shareData && selectedDrama" :data="shareData" @close="closePlaybackShare" />
+    <PlaybackComments v-if="commentsOpen && selectedDrama" :key="selectedDrama.id + ':' + (currentUser ? currentUser.email || currentUser.name || 'member' : 'guest')" :api="api" :drama-id="selectedDrama.id" :title="displayTitle(selectedDrama)" :episode="selectedEpisode" :authenticated="!!currentUser" :locale="locale" @close="closeComments" @login="loginToComment" @count="updateCommentCount" />
     <PaymentReturnStatus v-if="paymentReturn.orderId && checkoutUser" :state="paymentReturn" @check="paymentRecovery.check({ manual: true })" />
     <div v-if="billingOpen && !billingView" class="modal-backdrop billing-backdrop" @click.self="closeBilling">
       <section class="billing-modal viewer-panel-wait" role="dialog" aria-modal="true" aria-label="Checkout">
@@ -1362,6 +1399,18 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
 </template>
 
 <style scoped>
+:global(.sheet-loading) {
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 20px;
+  color: white;
+  text-align: center;
+  background: #090710db;
+}
 .autoplay-prompt {
   background: transparent;
   pointer-events: none;

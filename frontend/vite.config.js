@@ -56,6 +56,18 @@ export default defineConfig({
       return html.replace('<!-- first-episode-start -->', () => `<script id="first-episode-start">${code}</script>`)
     }
   }],
+  // Cache the shared runtime independently of the route and player entry hashes.
+  // Keep HLS, payments, catalog and admin modules in their own on-demand chunks.
+  build: {
+    rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (/\/node_modules\/(?:vue|@vue|@vueuse)\//.test(id) || id.includes('plugin-vue:export-helper')) return 'vue'
+        }
+      }
+    }
+  },
   server: {
     port: 5173,
     proxy: {

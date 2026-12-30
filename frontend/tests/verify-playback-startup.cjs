@@ -126,6 +126,20 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     }, { count: rejectedAttempts, inline, pending, hidden, action, warm, publicFirst })
     const page = await context.newPage(), requests = [], diagnostics = [], errors = []
     page.on('pageerror', error => errors.push(error.message))
+    const deferred = []
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (/\/(?:CatalogShowcase|PlaybackComments|PlaybackShareSheet|mobile-catalog|desktop-home|showcase)(?:-|\.)/.test(path)) deferred.push(path)
+    })
+    const shareModule = /\/PlaybackShareSheet(?:-[^/]+\.js|\.vue)(?:\?.*)?$/
+    let releaseShare
+    if (action === 'lateShare') {
+      const gate = new Promise(resolve => { releaseShare = resolve })
+      await page.route(shareModule, async route => {
+        await gate
+        await route.continue()
+      })
+    }
     // The direct opener must not fetch cover art on the successful autoplay path.
     const posters = []
     await page.route('**/fixture-poster.jpg', route => {
@@ -157,6 +171,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     void finished.catch(() => {})
     await page.goto(`${origin}/?traffic_id=fixture&drama=886&episode=1`, { waitUntil: 'domcontentloaded' })
     await visit
+    if (action !== 'comments') assert.deepEqual(deferred, [], 'the viewer must not wait for catalogue or social panels')
     if (hidden) {
       await page.waitForFunction(() => window.inlineFlags)
       assert.equal(await page.evaluate(() => window.playAttempts.length), 0)
@@ -262,6 +277,45 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       assert.ok(box.width >= 380 && box.height >= 800, 'the fallback covers the mobile picture')
       await page.waitForFunction(() => !document.querySelector('.start-poster'))
       assert.ok(posters.length > 0, 'show the drama poster after denial')
+      assert.equal(await tap.evaluate(el => el.classList.contains('facebook-start')), inline && facebook)
+      if (action === 'lateShare') {
+        assert.deepEqual(deferred, [])
+        const share = page.getByRole('button', { name: 'Share this episode', exact: true })
+        const loading = page.locator('.sheet-loading')
+        try {
+          await Promise.all([page.waitForRequest(shareModule, { timeout: 10000 }), share.tap()])
+          await loading.waitFor({ timeout: 5000 })
+          await page.keyboard.press('Escape')
+          await loading.waitFor({ state: 'hidden' })
+        } finally { releaseShare() }
+        await share.tap()
+        await page.locator('.playback-share-sheet').waitFor()
+        await page.keyboard.press('Escape')
+        await page.locator('.playback-share-sheet').waitFor({ state: 'hidden' })
+        assert.equal(requests.includes('/api/traffic/view'), false)
+      }
+      if (action === 'touchOnly') {
+        await page.emulateMedia({ reducedMotion: 'reduce' })
+        for (const [width, height] of [[320, 450], [320, 568], [568, 262], [844, 390], [390, 844]]) {
+          await page.setViewportSize({ width, height })
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+          const hit = await tap.evaluate(el => {
+            const icon = el.querySelector('.start-main svg')
+            const size = icon.getBoundingClientRect().width
+            const ring = getComputedStyle(el.querySelector('.start-main'), '::after').animationName
+            const unobstructed = [...el.querySelectorAll('.start-main svg, .start-main [aria-live], .start-hint')].every(child => {
+              const b = child.getBoundingClientRect()
+              if (!b.width) return true
+              return [.1, .5, .9].every(y => [.1, .5, .9].every(x =>
+                el.contains(document.elementFromPoint(b.left + b.width * x, b.top + b.height * y))))
+            })
+            return { size, ring, unobstructed }
+          })
+          assert.ok(hit.size >= (height > 550 ? 86 : 52), JSON.stringify({ width, height, ...hit }))
+          assert.equal(hit.ring, 'none')
+          assert.ok(hit.unobstructed, JSON.stringify({ width, height, ...hit }))
+        }
+      }
       if (action === 'stuckNetwork') {
         await page.locator('video').dispatchEvent('canplay')
         await page.evaluate(() => {
@@ -276,7 +330,8 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       if (action === 'sound') {
         await page.getByRole('button', { name: 'Enable sound', exact: true }).tap()
       } else if (action === 'keyboard') {
-        await tap.press('Enter')
+        await page.locator('button.facebook-start:focus').waitFor()
+        await page.keyboard.press('Enter')
       } else {
         // Some embedded browsers don't synthesize a click after touchend.
         if (action === 'touchOnly') await page.evaluate(() => {
@@ -361,6 +416,7 @@ async function main() {
       {rejectedAttempts:0,action:'prerender'}, {rejectedAttempts:0,action:'suspend'},
       {rejectedAttempts:0,action:'slowReady'}, {rejectedAttempts:1,action:'stuckNetwork'},
       {rejectedAttempts:0,action:'comments'}, {rejectedAttempts:0,action:'earlySound'},
+      {rejectedAttempts:1,action:'lateShare'}, {rejectedAttempts:1,facebook:false},
       {rejectedAttempts:0,facebook:false}, {rejectedAttempts:0}, {rejectedAttempts:0,hidden:true}, {rejectedAttempts:1},
       {rejectedAttempts:2}, {rejectedAttempts:0,pending:true}, {rejectedAttempts:1,action:'sound'},
       {rejectedAttempts:1,action:'touchOnly'}, {rejectedAttempts:1,action:'keyboard'}, {rejectedAttempts:1,action:'stalled'}]) {
@@ -372,7 +428,7 @@ async function main() {
     await verify(browser, { rejectedAttempts: 2, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 503, outcome: 'VIEW_FAILED' })
-    console.log('Verified inline startup, focus and viewport return, prepared source reuse, interrupted startup, native autoplay, activation, visibility, touch release, keyboard, stalled retry and reporting.')
+    console.log('Verified inline startup, large play target, deferred panels, focus and viewport return, prepared source reuse, interrupted startup, native autoplay, activation, visibility, touch release, keyboard, stalled retry and reporting.')
   } finally { await browser.close() }
 }
 

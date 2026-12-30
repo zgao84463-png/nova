@@ -1,8 +1,6 @@
 /* Preserve responsive overrides when the standalone policy pages share mobile styles. */
 @import './home.css';
 @import './player.css';
-@import './showcase.css';
 @import './mobile.css';
 @import './public-theme.css';
 @import './mobile-player.css';
-@import './desktop-home.css';

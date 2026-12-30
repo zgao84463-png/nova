@@ -437,6 +437,18 @@ const extraMessages = {
     "Google ログインが完了しませんでした。",
     "Google 로그인이 완료되지 않았습니다."
   ],
+  "panelLoading": [
+    "正在加载…",
+    "Loading…",
+    "読み込み中…",
+    "불러오는 중…"
+  ],
+  "panelFailed": [
+    "加载失败，请关闭后重试。",
+    "Couldn’t load. Close and try again.",
+    "読み込めませんでした。閉じてからもう一度お試しください。",
+    "불러오지 못했습니다. 닫고 다시 시도하세요."
+  ],
   "videoLoading": [
     "正在加载视频…",
     "Loading video…",

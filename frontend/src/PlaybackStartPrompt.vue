@@ -27,7 +27,11 @@ function start() {
   attempt.then(ok => { if (!ok && active === attempt) restore() })
   return true
 }
-defineExpose({ start, startFromTouch: target => surface.value === target && start() })
+defineExpose({
+  start,
+  focus: () => surface.value?.focus({ preventScroll: true }),
+  startFromTouch: target => surface.value === target && start()
+})
 onBeforeUnmount(() => { active = null })
 </script>
 
@@ -138,7 +142,7 @@ onBeforeUnmount(() => { active = null })
 }
 @keyframes start-spin { to { transform: rotate(360deg) } }
 @media (prefers-reduced-motion: no-preference) {
-  .start-surface:not(.retry) .start-main:not(.waiting)::after {
+  .start-surface:not(.retry):not(.facebook-start) .start-main:not(.waiting)::after {
     content: '';
     position: absolute;
     inset: -1px;
@@ -160,6 +164,79 @@ onBeforeUnmount(() => { active = null })
   .start-poster { left: 3%; top: 54%; width: 43%; max-height: 86%; transform: translateY(-48%) }
   .start-action { left: 69%; top: 46%; width: min(238px, 42%) }
   .retry .start-action { left: 50%; top: 50% }
+}
+/* The whole surface stays tappable. Keep the centre icon clear of the action rail. */
+.facebook-start:not(.retry)::before {
+  background: linear-gradient(#08061155, transparent 25%, #08061125 42%, #080611c9 68%, #080611);
+}
+.facebook-start:not(.retry) .start-action {
+  --disc: clamp(86px, min(26vw, 13vh), 112px);
+  top: 59%;
+  width: min(272px, 72%);
+}
+.facebook-start:not(.retry) .start-main {
+  flex-direction: column;
+  gap: 18px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font-size: clamp(21px, 6vw, 26px);
+  text-shadow: 0 2px 10px #08030a, 0 1px 4px #08030a;
+}
+.facebook-start:not(.retry) .start-main svg {
+  box-sizing: border-box;
+  width: var(--disc);
+  height: var(--disc);
+  padding: calc(var(--disc) * .235);
+  border-radius: 50%;
+  border: 4px solid white;
+  background: linear-gradient(135deg, #ff3a5f, #cd074c);
+  box-shadow: 0 0 0 7px #fff3, 0 4px 26px #3e001eaa;
+}
+.facebook-start:not(.retry) .start-main.waiting { min-height: var(--disc) }
+.facebook-start .start-hint { top: calc(100% + 8px); font-size: 15px; color: #fff }
+.facebook-start:not(.retry):focus-visible .start-main { outline: none }
+.facebook-start:not(.retry):focus-visible .start-main svg { outline: 2px solid white; outline-offset: 6px }
+@media (prefers-reduced-motion: no-preference) {
+  .facebook-start:not(.retry) .start-main:not(.waiting)::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    width: var(--disc);
+    height: var(--disc);
+    border: 2px solid #fff;
+    border-radius: 50%;
+    box-sizing: border-box;
+    animation: start-pulse 1.4s ease-out 2 forwards;
+  }
+  @keyframes start-pulse {
+    from { opacity: .9; transform: scale(1.04) }
+    to { opacity: 0; transform: scale(1.45) }
+  }
+}
+@media (max-width: 980px) and (orientation: landscape) {
+  .facebook-start:not(.retry) .start-action {
+    --disc: clamp(60px, 22vh, 90px);
+    top: calc(44% - env(safe-area-inset-bottom, 0px) / 2);
+    width: min(278px, 45%);
+  }
+  .facebook-start:not(.retry) .start-main { gap: 12px; font-size: 20px }
+}
+/* In shorter web views the social controls move into a horizontal row. */
+@media (max-width: 480px) and (min-height: 551px) {
+  .facebook-start:not(.retry) .start-action { left: calc(50% - 20px); width: min(272px, 100% - 100px) }
+}
+@media (max-width: 980px) and (max-height: 550px) {
+  .facebook-start .start-hint { display: none }
+  .facebook-start:not(.retry) .start-action {
+    top: calc(50% - 38px - env(safe-area-inset-bottom, 0px) / 2);
+  }
+}
+@media (max-width: 980px) and (max-height: 370px) {
+  .facebook-start:not(.retry) .start-action { --disc: clamp(54px, 20vh, 72px); width: min(300px, 50%) }
+  .facebook-start:not(.retry) .start-main { flex-direction: row; gap: 14px; font-size: 18px }
+  .facebook-start:not(.retry) .start-main:not(.waiting)::after { display: none }
 }
 @media (prefers-reduced-motion: reduce) { .start-spinner { animation: none } }
 </style>

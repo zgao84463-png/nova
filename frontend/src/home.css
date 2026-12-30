@@ -278,3 +278,8 @@ body:has(.home-page) { min-width: 0; }
   .home-page .main-nav a { font-size: 11px; }
   .home-page .stats-row strong { font-size: 20px; }
 }
+.home-page{--home-width:1280px;background:#09080e}
+.home-page .ambient{display:none}
+.home-page main{padding-top:84px}
+.home-page .topbar{background:#100e17ee;border-bottom:1px solid #ffffff0b}
+.home-page footer{margin-top:35px;border-top:1px solid #ffffff0e}
