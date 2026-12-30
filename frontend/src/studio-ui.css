@@ -216,21 +216,3 @@
   .admin-shell .admin-pagination>span:first-child,.admin-shell .admin-pagination>label{grid-column:1/-1;justify-self:center;text-align:center}
   .admin-shell .admin-pagination .admin-pagination-jump{grid-row:4}
 }
-
-
-body:has(.admin-shell) dialog.cinema-preview[open] {
-  position:fixed;inset:0;margin:0;padding:0;width:100vw;height:100dvh;max-width:none;max-height:none;
-  border:none;border-radius:0;box-shadow:none;outline:0;background:#050615;overscroll-behavior:contain;color:#fff;animation:none;
-}
-body:has(.admin-shell) dialog.cinema-preview[open]::backdrop{background:#050615;backdrop-filter:none}
-html:has(dialog.cinema-preview[open]){overflow:hidden;scrollbar-gutter:auto}
-.admin-shell .admin-actions .show-premiere {
-  display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 11px;height:38px;
-  color:var(--ui-accent);font-size:14px;font-weight:550;background:var(--ui-paper);border:1px solid var(--ui-line);
-  border-radius:10px;white-space:nowrap
-}
-.admin-shell .admin-actions .show-premiere:hover{background:var(--ui-tint)}
-@media(max-width:1100px) {
-  .admin-shell .admin-actions .show-premiere {width:35px;padding:0}
-  .admin-shell .show-premiere span{display:none}
-}

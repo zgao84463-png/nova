@@ -8,7 +8,6 @@ import AdminCopy from './AdminCopy.vue'
 import { useTitle } from '@vueuse/core'
 import StudioThemePicker from './StudioThemePicker.vue'
 import StudioLogin from './StudioLogin.vue'
-import StudioCinema from './StudioCinema.vue'
 import { restoreStudioTheme, saveStudioTheme, setStudioTheme } from './admin-theme.js'
 import { useAdminConfirm } from './admin-confirm.js'
 const askAdmin = useAdminConfirm()
@@ -200,12 +199,6 @@ const error = ref('')
 const adminUsername = ref('')
 const adminPassword = ref('')
 const loginBusy = ref(false)
-const cinema = ref(null)
-const previewVisible = ref(false)
-function previewOpening() {
-  cinema.value.showModal()
-  previewVisible.value = true
-}
 const adminPanels = [
   ...(isDemoAdmin()?[]:[{id:'quality',name:'播放质量监控',icon:'play',subtitle:'推广首集开播、首帧与卡顿表现',eyebrow:'PLAYBACK QUALITY'}]),
   {id:'marketing',name:'消耗与 ROI',icon:'target',subtitle:'录入投放消耗，分析首充 ROI、长期回款与批次表现。',eyebrow:'SPEND & RETURN ON INVESTMENT'},
@@ -448,7 +441,6 @@ async function ensureCatalog() {
 }
 watch([user,needsCatalog], ([current]) => {
   if (current) { ensureCatalog(); return }
-  previewVisible.value = false
   trafficReview.last = trafficReview.watch = null
   uploadDramaId.value = null
   qualityLink.value = null
@@ -819,14 +811,8 @@ onUnmounted(() => {
 
 <template>
   <AdminConfirm />
-  <dialog ref="cinema" v-if="user" class="cinema-preview" aria-label="片头预览" @close="previewVisible = false">
-    <StudioCinema v-if="previewVisible" preview :brand="loginBrand" :theme="theme" @close="cinema.close()" />
-  </dialog>
   <AdminLibraryPreview ref="libraryPreview" :api="api" />
-  <StudioLogin v-if="!user && !bootFailure && (!booting || loginBusy)"
-    v-model:username="adminUsername" v-model:password="adminPassword" :brand="loginBrand" :homepage="homepage"
-    :theme="theme" @update:theme="selectTheme" :busy="loginBusy" :error="error" @login="login" />
-  <div v-else class="admin-shell" lang="zh-CN" translate="no" :class="{ 'is-login': !user, 'dark-theme': theme !== 'day', 'studio-compact': compact && user, 'has-series-workspace': activePanel === 'storage' }">
+  <div class="admin-shell" lang="zh-CN" translate="no" :class="{ 'is-login': !user, 'dark-theme': theme !== 'day', 'studio-compact': compact && user, 'has-series-workspace': activePanel === 'storage' }">
     <aside v-if="user" class="studio-sidebar">
       <a :href="adminBase" class="studio-brand"><img src="/favicon.svg" alt="" /><div><b>{{ workspace.name }}<span> STUDIO</span></b><small>短剧内容管理平台</small></div></a>
       <AdminSiteSwitcher v-if="siteWorkspacesEnabled" :model-value="selectedSite" :sites="siteOptions" :disabled="busy" @update:model-value="switchSite" />
@@ -842,7 +828,7 @@ onUnmounted(() => {
       <div class="sidebar-bottom"><div class="sidebar-account"><span class="account-avatar">{{ (user.name || 'A').slice(0,1) }}</span><div><b>{{ user.name }}</b><small>{{ isOperator?'投手子账户':'内容运营' }}</small></div><button aria-label="退出登录" title="退出登录" @click="logout"><LogOut :size="17" /></button></div></div>
     </aside>
     <main class="admin-workspace" :data-view="user ? activePanel : 'login'">
-<header v-if="user || bootFailure" class="admin-header">
+<header v-if="user || bootFailure || !booting || loginBusy" class="admin-header">
   <div v-if="user" class="studio-title">
     <button class="rail-toggle" type="button" :aria-label="compact?'展开导航':'收起导航'" :title="compact?'展开导航':'收起导航'" @click="compact=!compact"><component :is="compact ? PanelLeftOpen : PanelLeftClose" :size="19" /></button>
     <div class="studio-heading">
@@ -852,13 +838,13 @@ onUnmounted(() => {
   </div>
   <div v-else class="studio-login-brand"><img src="/favicon.svg" alt="" width="32" /> {{ loginBrand }} Studio</div>
   <div class="admin-actions">
-    <button v-if="user" type="button" class="show-premiere" title="片头预览" aria-label="片头预览" @click="previewOpening">
-      <Clapperboard :size="17" aria-hidden="true" /><span>片头预览</span>
-    </button>
     <StudioThemePicker :model-value="theme" @update:model-value="selectTheme" />
     <a :href="homepage" aria-label="返回前台" title="返回前台"><span>返回前台</span><ArrowUpRight :size="15" /></a><button v-if="user" class="mobile-logout" aria-label="退出登录" @click="logout"><LogOut :size="18" /></button></div>
 </header>
-<AdminPanelStatus v-if="booting" message="正在打开工作台…" />
+<StudioLogin v-if="!user && !bootFailure && (!booting || loginBusy)"
+  v-model:username="adminUsername" v-model:password="adminPassword"
+  :busy="loginBusy" :error="error" @login="login" />
+<AdminPanelStatus v-else-if="booting" message="正在打开工作台…" />
 <AdminPanelStatus v-else-if="bootFailure && !user" :error="bootFailure" retryable @retry="load" />
     <template v-else>
       <div v-if="!isOperator && activePanel === 'library' && catalogReady" class="admin-stats metric-tiles">

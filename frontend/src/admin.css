@@ -186,8 +186,7 @@
 .global-message { display:flex; gap:9px; align-items:center; border:1px solid var(--night-line,#dbece4); background:var(--night-subtle,#f2faf6); padding:11px 14px; border-radius:8px; margin:0 0 18px }
 .global-message.admin-error { background:var(--night-raised,#fff4f7); border-color:var(--night-line,#f3dae4) }
 .global-message button { background:none; border:0; padding:0 2px; margin-left:auto; color:inherit; font-size:21px }
-.is-login { background:radial-gradient(ellipse at 5% 2%,#ede0f840,transparent 50%),var(--night-raised,#f8f6fb) }
-.is-login .admin-workspace { margin:0; max-width:1180px; padding:38px 45px; margin-inline:auto }
+.is-login .admin-workspace { display:flex; flex-direction:column; min-height:100vh; min-height:100svh; max-width:1320px; padding:30px 40px; margin-inline:auto }
 .is-login .admin-header { margin-bottom:42px }.is-login .admin-header h1 { font-size:27px }
 @media(min-width:1500px) { .library-layout { grid-template-columns:340px minmax(0,1fr) }.admin-workspace { padding-inline:48px }.drama-thumbnail { width:42px; height:55px }.form-grid { gap:22px 28px } }
 @media(max-width:1240px) { .studio-sidebar { width:196px; padding-inline:15px }.admin-workspace { margin-left:196px; padding:27px 23px 40px }.studio-brand b { font-size:16px }.studio-brand b span { font-size:13px }.studio-brand small { font-size:11px }.library-layout { grid-template-columns:235px minmax(0,1fr); gap:17px }.admin-stats>div { padding:19px 18px 32px; gap:12px }.taxonomy-grid { grid-template-columns:1fr }.admin-grid { grid-template-columns:1fr }.users-panel .section-head { flex-wrap:wrap }.users-panel .search-box { width:100% }.users-panel .search-box input { flex:1 } }

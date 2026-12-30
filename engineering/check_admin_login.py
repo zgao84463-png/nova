@@ -7,7 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 from check_system_views import BUILD, button, fixture
 
 
-def exercise(browser, site, width, height, demo=False, offline=False):
+def exercise(browser, site, width, height, demo=False, saved_scene=False):
     host = "glowsshort.com" if site == "GLOWS" else "novadramasshort.com"
     root = "/adminadmin" if demo else "/admin"
     pg = browser.new_page(viewport=dict(width=width, height=height), service_workers="block")
@@ -25,10 +25,9 @@ def exercise(browser, site, width, height, demo=False, offline=False):
             errors.append("external request")
             return r.abort()
         if not u.path.startswith("/api/"):
-            if "StudioOpening-" in u.path and u.path.endswith(".js"):
+            if any(name in u.path for name in ("StudioOpening-", "StudioCinema-", "StudioPremiere-")):
                 artwork.append(u.path)
-                if offline:
-                    return r.abort()
+                return r.abort()
             file = BUILD / "NOVA" / ("index.html" if u.path.startswith(root) else u.path[1:])
             if req.method == "GET" and file.is_file():
                 return r.fulfill(path=file)
@@ -74,22 +73,23 @@ def exercise(browser, site, width, height, demo=False, offline=False):
         else:
             pg.locator('.orders-list[aria-busy="false"]').wait_for()
 
+    if saved_scene:
+        pg.add_init_script("""localStorage.setItem('studio.login.scene.NOVA','whale')
+            localStorage.setItem('studio.login.scene.GLOWS','lantern')
+            localStorage.setItem('studio.login.paused','0')""")
     pg.route("**/*", route)
     try:
         pg.goto("https://" + host + root + ("/library" if operator else "/orders"))
         user, password = pg.get_by_label("后台账号", exact=True), pg.get_by_label("登录密码", exact=True)
         login = button(pg, "登录")
-        skip = button(pg, "跳过开场")
-        if not offline:
-            expect(skip).to_be_visible()
-            assert skip.evaluate("el => el.contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2))")
-            if operator:
-                pg.keyboard.press("Escape")
-            elif demo:
-                pg.mouse.click(width // 2, height // 2)
-                expect(skip).to_have_count(0, timeout=2000)
-            else:
-                expect(skip).to_have_count(0, timeout=8000)
+        expect(login).to_be_visible()
+        expect(button(pg, "跳过开场")).to_have_count(0)
+        expect(pg.locator(".screen, .space, [data-scene], .studio-entry[inert]")).to_have_count(0)
+        expect(pg.get_by_role("group", name="登录场景")).to_have_count(0)
+        expect(pg.locator(".studio-login-brand")).to_contain_text(site)
+        assert pg.locator(".is-login").evaluate("e => getComputedStyle(e).backgroundImage === 'none'")
+        expect_idle()
+        assert not artwork
         expect(login).to_be_enabled()
         expect(pg).to_have_title(site + " Studio · 后台登录")
         expect(user).to_have_attribute("autocomplete", "username")
@@ -104,40 +104,13 @@ def exercise(browser, site, width, height, demo=False, offline=False):
         expect(password).to_have_attribute("type", "text")
         button(pg, "隐藏密码").click()
         expect(password).to_have_attribute("type", "password")
-        expect(pg.locator(".identity")).to_contain_text(site)
-        if offline:
-            expect(pg.locator(".screen")).to_contain_text(site)
-            assert artwork
+        # Some embedded keyboards emit a plain keyup with no getModifierState.
+        password.evaluate("el => el.dispatchEvent(new Event('keyup', { bubbles:true }))")
+        for theme in ("日间", "夜间", "柔和"):
+            button(pg, theme + "模式").click()
+            expect(button(pg, theme + "模式")).to_have_attribute("data-state", "on")
+            assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             expect_idle()
-        else:
-            names = ["霓虹飞驰", "深海巨鲸", "千灯夜景", "星际穿越", "星环胶片", "晶体光影"]
-            scene = pg.get_by_role("group", name="登录场景")
-            expect(button(scene, names[0 if site == "NOVA" else 2])).to_have_attribute("aria-pressed", "true")
-            expect(button(pg, "自动轮播")).to_have_attribute("aria-pressed", "false")
-            button(pg, "暂停动画").click()
-            expect(button(pg, "继续动画")).to_be_visible()
-            expect_idle()
-            button(pg, "继续动画").click()
-            button(pg, "重播开场").click()
-            expect(skip).to_be_visible()
-            pg.keyboard.press("Escape")
-            for name in names:
-                button(scene, name).click()
-                expect(button(scene, name)).to_have_attribute("aria-pressed", "true")
-            expect(pg.locator(".screen svg").last).to_be_visible()
-            button(pg, "下一幕").click()
-            expect(button(scene, names[0])).to_have_attribute("aria-pressed", "true")
-            for theme in ("日间", "夜间", "柔和"):
-                button(pg, theme + "模式").click()
-                expect(button(pg, theme + "模式")).to_have_attribute("data-state", "on")
-                assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
-            pg.emulate_media(reduced_motion="reduce")
-            expect(button(pg, "暂停动画")).to_have_count(0)
-            expect(button(pg, "重播开场")).to_have_count(0)
-            button(scene, names[4]).click()
-            expect(pg.locator('.screen [data-part="name"]').last).to_have_css("opacity", "1")
-            expect_idle()
-            pg.emulate_media(reduced_motion="no-preference")
         expect(user).to_have_value("  local-only  ")
         expect(password).to_have_value("sample-only")
         for attempt in (1, 2):
@@ -165,59 +138,37 @@ def exercise(browser, site, width, height, demo=False, offline=False):
             expect(button(pg, "订单管理")).to_have_count(0)
         else:
             expect(pg.get_by_role("heading", name="订单管理", exact=True)).to_be_visible()
-        if not offline and not demo:
-            artwork.clear()
+        expect(button(pg, "片头预览")).to_have_count(0)
+        expect(pg.locator(".cinema-preview")).to_have_count(0)
+        if not demo:
             pg.reload()
             workspace_ready()
             expect(pg.locator(".studio-entry")).to_have_count(0)
-            assert not artwork
-            if not operator:
-                pg.get_by_placeholder("输入订单编号", exact=True).fill("local-filter")
-            button(pg, "片头预览").click()
-            preview = pg.get_by_role("dialog", name="片头预览")
-            expect(preview).to_be_visible()
-            expect(preview.locator("input")).to_have_count(0)
-            expect(skip).to_be_visible()
-            skip.click()
-            expect(button(preview, "自动轮播")).to_have_attribute("aria-pressed", "true")
-            assert preview.evaluate("""el => Math.abs(el.offsetWidth - innerWidth) <= 1 &&
-                Math.abs(el.offsetHeight - innerHeight) <= 1""")
-            button(preview, "深海巨鲸").click()
-            expect(button(preview, "自动轮播")).to_have_attribute("aria-pressed", "false")
-            button(preview, "重播开场").click()
-            expect(skip).to_be_visible()
-            pg.keyboard.press("Escape")
-            expect(button(preview, "返回后台")).to_be_visible()
-            button(preview, "暂停动画").click()
-            expect(button(preview, "继续动画")).to_be_visible()
-            button(preview, "返回后台").click()
-            expect(preview).to_have_count(0)
-            workspace_ready()
-            if not operator:
-                expect(pg.get_by_placeholder("输入订单编号", exact=True)).to_have_value("local-filter")
+            expect(button(pg, "片头预览")).to_have_count(0)
             assert len(pending) == 2
         button(pg, "退出登录").click()
-        if not offline:
-            skip.click()
-            if not demo:
-                expect(button(pg, "深海巨鲸")).to_have_attribute("aria-pressed", "true")
+        expect(button(pg, "跳过开场")).to_have_count(0)
         expect(login).to_be_enabled()
         expect(pg).to_have_title(site + " Studio · 后台登录")
         expect(password).to_have_value("")
         assert not pg.evaluate("JSON.stringify([localStorage, sessionStorage]).includes('sample-only')")
+        expect_idle()
+        assert not artwork
         assert not errors, errors
         print("PASS", site, width, "demo" if demo else "operator" if operator else "admin",
-              "fallback" if offline else "motion", flush=True)
+              "saved scene ignored" if saved_scene else "direct login", flush=True)
     finally:
         pg.close()
 
 
 if __name__ == "__main__":
+    for site in ("NOVA", "GLOWS"):
+        assert not list((BUILD / site / "assets").glob("StudioOpening-*"))
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         for brand in ("NOVA", "GLOWS"):
             exercise(browser, brand, 1440, 900)
             exercise(browser, brand, 390, 844)
             exercise(browser, brand, 320, 680, demo=True)
-            exercise(browser, brand, 1280, 720, offline=True)
+            exercise(browser, brand, 1280, 720, saved_scene=True)
         browser.close()
