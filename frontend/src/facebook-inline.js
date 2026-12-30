@@ -18,10 +18,15 @@ export function startFacebookInline(video, src, announce, request) {
   const idle = useTimeoutFn(() => {
     if (video.readyState < 2 && video.networkState !== video.NETWORK_LOADING) attempt()
   }, 160, { immediate: false })
+  // Some in-app views restore focus before viewport geometry is final.
+  // Recheck once, only if playback is still waiting for a visible surface.
+  const settled = useTimeoutFn(() => update(), 220, { immediate: false })
   const observer = useIntersectionObserver(video, () => update())
   const listeners = [
     useEventListener(document, ['visibilitychange', 'prerenderingchange'], update),
-    useEventListener(window, ['pageshow', 'pagehide', 'resize', 'scroll'], update, { passive: true }),
+    useEventListener(window, ['focus', 'pageshow'], onReturn),
+    useEventListener(window, 'pagehide', update),
+    useEventListener([window, window.visualViewport], ['resize', 'scroll'], update, { passive: true }),
     useEventListener(video, ['loadeddata', 'canplay'], update),
     useEventListener(video, ['play', 'playing', 'pause', 'error'], finish)
   ]
@@ -42,6 +47,7 @@ export function startFacebookInline(video, src, announce, request) {
   function finish() {
     if (done) return
     done = true
+    settled.stop()
     clearWait()
     observer.stop()
     listeners.forEach(stop => stop())
@@ -52,9 +58,14 @@ export function startFacebookInline(video, src, announce, request) {
     finish()
     if (video.paused && video.muted && !video.error) request(performance.now() - visibleSince)
   }
+  function onReturn(event) {
+    if (done || (event.type === 'focus' && (suspended || visibleSince != null))) return
+    update(event)
+    if (!done && !suspended && visibleSince == null) settled.start()
+  }
   function update(event) {
     if (done) return
-    if (event?.type === 'pagehide') suspended = true
+    if (event?.type === 'pagehide') { suspended = true; settled.stop() }
     if (event?.type === 'pageshow') suspended = false
     if (!video.paused || !video.muted || video.error) return finish()
     if (!visible()) {

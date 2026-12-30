@@ -94,6 +94,7 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
               this.dispatchEvent(new Event('canplay'))
             }, action === 'slowReady' ? 390 : 35)
           }
+          if (action === 'lateLayout' || action === 'viewport') this.style.visibility = 'hidden'
           if (action === 'offscreen') this.style.transform = 'translateX(-200vw)'
           if (action === 'earlySound' || action === 'comments') {
             setTimeout(() => {
@@ -157,11 +158,21 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       await page.waitForFunction(() => window.inlineFlags)
       assert.equal(await page.evaluate(() => window.playAttempts.length), 0)
       assert.equal(await page.locator('video').evaluate(v => v.autoplay), false)
-      await page.evaluate(() => {
+      if (action === 'focusOnly') {
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+        await page.waitForTimeout(320)
+        assert.equal(await page.evaluate(() => window.playAttempts.length), 0, 'focus cannot start a hidden video')
+      }
+      await page.evaluate(action => {
         delete document.hidden
+        if (action === 'focusOnly') {
+          window.dispatchEvent(new Event('focus'))
+          window.dispatchEvent(new Event('focus'))
+          return
+        }
         document.dispatchEvent(new Event('visibilitychange'))
         document.dispatchEvent(new Event('visibilitychange'))
-      })
+      }, action)
     }
     if (earlyEvent) {
       // hls.js can finish a seek with readyState >= 3 before the first frame starts.
@@ -182,6 +193,20 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     if (inline) {
       await page.waitForFunction(() => window.inlineFlags, null, { timeout: 5000 })
       assert.deepEqual(await page.evaluate(() => window.inlineFlags), [true, true, true])
+      if (action === 'lateLayout' || action === 'viewport') {
+        await page.waitForTimeout(340)
+        assert.equal(await page.evaluate(() => window.playAttempts.length), 0)
+        await page.evaluate(action => {
+          const video = document.querySelector('video')
+          if (action === 'lateLayout') {
+            window.dispatchEvent(new Event('focus'))
+            setTimeout(() => { video.style.visibility = 'visible' }, 70)
+          } else {
+            video.style.visibility = 'visible'
+            window.visualViewport.dispatchEvent(new Event('resize'))
+          }
+        }, action)
+      }
       if (['offscreen', 'suspend', 'prerender'].includes(action)) {
         await page.waitForTimeout(320)
         assert.equal(await page.evaluate(() => window.playAttempts.length), 0, action)
@@ -238,6 +263,8 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         await page.locator('video').dispatchEvent('canplay')
         await page.evaluate(() => {
           document.dispatchEvent(new Event('visibilitychange'))
+          window.dispatchEvent(new Event('focus'))
+          window.visualViewport.dispatchEvent(new Event('resize'))
           window.dispatchEvent(new Event('pageshow'))
         })
         await page.waitForTimeout(710)
@@ -322,7 +349,9 @@ async function main() {
   const browser = await engine.launch(exe ? { executablePath: exe, headless: true }
     : engine === chromium ? { channel: 'chrome', headless: true } : {})
   try {
-    for (const options of [{rejectedAttempts:0,action:'prepared'}, {rejectedAttempts:1,action:'prepared'},
+    for (const options of [{rejectedAttempts:0,action:'focusOnly',hidden:true},
+      {rejectedAttempts:0,action:'lateLayout'}, {rejectedAttempts:0,action:'viewport'},
+      {rejectedAttempts:0,action:'prepared'}, {rejectedAttempts:1,action:'prepared'},
       {rejectedAttempts:0,action:'nativePause'}, {rejectedAttempts:0,action:'native'}, {rejectedAttempts:0,action:'ready'},
       {rejectedAttempts:0,action:'active'}, {rejectedAttempts:0,action:'offscreen'},
       {rejectedAttempts:0,action:'prerender'}, {rejectedAttempts:0,action:'suspend'},
@@ -339,7 +368,7 @@ async function main() {
     await verify(browser, { rejectedAttempts: 2, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 503, outcome: 'VIEW_FAILED' })
-    console.log('Verified inline startup, prepared source reuse, interrupted startup, native autoplay, activation, visibility, touch release, keyboard, stalled retry and reporting.')
+    console.log('Verified inline startup, focus and viewport return, prepared source reuse, interrupted startup, native autoplay, activation, visibility, touch release, keyboard, stalled retry and reporting.')
   } finally { await browser.close() }
 }
 
