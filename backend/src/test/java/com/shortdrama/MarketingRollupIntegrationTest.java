@@ -100,6 +100,13 @@ class MarketingRollupIntegrationTest {
         assertEquals(599,admin.period);
         assertEquals(210,admin.allActive);
         assertEquals(210,rollups.history(today.minusDays(4),today,"USD",owner,false).period);
+        Map<String,String> range=query(-3,0,"USD");
+        range.put("history","daily");
+        ObjectNode scoped=json.valueToTree(reports.report(range,owner));
+        assertTrue(scoped.has("historyAsOf"));
+        assertEquals(1,scoped.at("/summary/periodPaidUsers").asLong());
+        assertEquals(3,scoped.at("/summary/periodPaidOrders").asLong());
+        assertEquals(443,scoped.at("/summary/periodRevenueMinor").asLong());
     }
     @Test void historyAndTodayMeetOnceAtTheCutoffEvenOutsideTheSelectedDates() {
         order(151,"USD",start,"RENEWAL","stripe",true);
@@ -169,6 +176,8 @@ class MarketingRollupIntegrationTest {
         q.remove("history");
         assertEquals(1143,json.valueToTree(reports.report(q,null)).at("/summary/firstRevenueMinor").asLong());
         assertEquals(csv,reports.export(q,null));
+        assertTrue(csv.indexOf(today.toString()) < csv.indexOf(today.minusDays(1).toString()));
+        assertTrue(csv.indexOf(today.minusDays(1).toString()) < csv.indexOf(today.minusDays(2).toString()));
         assertEquals(roi,reports.exportRoiSummary(q,null));
         q.put("history","daily");
         q.put("accountId","rollup");

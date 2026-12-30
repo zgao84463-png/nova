@@ -218,6 +218,10 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(800,panel.get("revenueMinor").asLong());
         assertEquals(2,panel.get("paidOrders").asInt());
         assertEquals(1,panel.get("paidUsers").asInt());
+        JsonNode selected=report(a).path("summary");
+        assertEquals(panel.get("paidUsers").asLong(),selected.get("periodPaidUsers").asLong());
+        assertEquals(panel.get("paidOrders").asLong(),selected.get("periodPaidOrders").asLong());
+        assertEquals(panel.get("revenueMinor").asLong(),selected.get("periodRevenueMinor").asLong());
         assertEquals(panel.get("revenueMinor").asLong(),daily.at("/cells/0/revenueMinor").asLong());
         assertEquals(1,daily.get("paidCustomers").asInt());
         assertEquals(2,daily.get("paidOrders").asInt());
@@ -243,6 +247,42 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(2,link.path("paidOrders").asInt());
         query.put("currency","EUR");
         assertEquals(222,json.valueToTree(trafficService.linksPage(query)).at("/items/0/revenueMinor").asLong());
+    }
+
+    @Test void operatorLogCountsRespectFiltersAndDeduplicateAcrossDatesAndPages() throws Exception {
+        pay(user,100,0,"stripe","USD");
+        pay(user,200,1,"stripe","USD");
+        pay(foreign,300,0,"stripe","USD");
+        String secondAccount="log-"+uuid();
+        long another=link(a,other);
+        jdbc.update("UPDATE nova_ad_link SET account=? WHERE id=?",secondAccount,another);
+        pay(customer(another,AdminTime.utcStart(day)),400,0,"stripe","USD");
+        Map<String,String> query=q();
+        query.put("operatorId",String.valueOf(b));
+        query.put("to",day.plusDays(1).toString());
+        query.put("size","1");
+        JsonNode first=json.valueToTree(service.page(query,a,owner.getId()));
+        assertEquals(2,first.at("/summary/periodPaidUsers").asInt());
+        assertEquals(3,first.at("/summary/periodPaidOrders").asInt());
+        assertEquals(700,first.at("/summary/periodRevenueMinor").asInt());
+        query.put("snapshot",first.get("snapshot").asText());
+        query.put("page","2");
+        assertEquals(first.path("summary"),json.valueToTree(service.page(query,a,owner.getId())).path("summary"));
+        query.put("accountId",account);
+        JsonNode one=json.valueToTree(service.page(query,a,owner.getId()));
+        assertEquals(1,one.at("/summary/periodPaidUsers").asInt());
+        assertEquals(2,one.at("/summary/periodPaidOrders").asInt());
+        assertEquals(3,one.at("/overview/totalPaidOrders").asInt());
+        query.put("dramaId",Integer.toString(other));
+        JsonNode none=json.valueToTree(service.report(query,a));
+        assertEquals(0,none.at("/summary/periodPaidUsers").asInt(-1));
+        assertEquals(0,none.at("/summary/periodPaidOrders").asInt(-1));
+        assertFalse(report(null).path("summary").has("periodPaidUsers"));
+        mvc.perform(get("/api/admin/marketing/report").session(owner).param("operatorId",String.valueOf(b))
+            .param("from",day.toString()).param("to",day.toString()).param("dramaId",Integer.toString(other)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.summary.periodPaidUsers").value(1))
+            .andExpect(jsonPath("$.data.summary.periodPaidOrders").value(1))
+            .andExpect(jsonPath("$.data.summary.periodRevenueMinor").value(400));
     }
 
     @Test void signupUsesVerifiedTouchAcrossPanelsAndDoesNotMoveAcquisitionOrPayment() throws Exception {

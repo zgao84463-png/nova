@@ -428,6 +428,49 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
     }
     private Map<String,Object> sum(List<Map<String,Object>> rows,boolean admin){Map<String,Object> result=map("spendMinor",0L,"customers",0L,"firstRevenueMinor",0L,"sameDayRevenueMinor",0L,"return365Minor",0L);if(admin){result.put("lifetimeRevenueMinor",0L);result.put("retainedCustomers",0L);}for(Map<String,Object> r:rows)for(String field:new ArrayList<>(result.keySet()))result.put(field,number(result.get(field))+number(r.get(field)));return result;}
 
+    // Daily rollups contain amounts only. Count distinct payers over the entire
+    // selected payment interval, including repeats across pages, dates and accounts.
+    private void addPeriodReceipts(Map<String,Object> summary,Filter f,History history) {
+        long historical=history==null?0:history.period;
+        if(!f.operatorView && history!=null && f.to.isBefore(history.cutoff)){
+            summary.put("periodRevenueMinor",historical);
+            return;
+        }
+        LocalDate liveFrom=history==null?f.from:history.liveFrom(f.from);
+        List<Object> args=new ArrayList<>();
+        String amount="o.price_minor";
+        if(f.operatorView && liveFrom.isAfter(f.from)){
+            // Keep the existing cutover for revenue without excluding earlier payers.
+            amount="CASE WHEN o.paid_at>=? THEN o.price_minor ELSE 0 END";
+            args.add(AdminTime.utcStart(liveFrom));
+        }
+        String where=f.where("attribution","cohort_day",false,args);
+        args.add(f.currency);
+        args.add(AdminTime.utcStart(f.operatorView?f.from:liveFrom));
+        args.add(AdminTime.utcStart(f.to.plusDays(1)));
+        Map<String,Object> paid=jdbc.queryForMap("SELECT COALESCE(SUM("+amount+"),0) recentMinor"+
+            (f.operatorView?",COUNT(DISTINCT o.subject) paidUsers,COUNT(*) paidOrders":"")+
+            " FROM nova_payment_order o"+ORDER_OWNERSHIP+where+" AND "+
+            (f.operatorView?REAL_TO_DATE+" AND "+SubmittedCardPayment.activePurchase("o"):REAL)+
+            " AND o.currency=? AND o.paid_at>=? AND o.paid_at<?",args.toArray());
+        summary.put("periodRevenueMinor",historical+number(paid.get("recentMinor")));
+        if(f.operatorView){
+            summary.put("periodPaidUsers",number(paid.get("paidUsers")));
+            summary.put("periodPaidOrders",number(paid.get("paidOrders")));
+        }
+    }
+
+    // A grouped query does not guarantee row order. Use the same stable order
+    // in the report and the CSV even when two dates have identical amounts.
+    private void sortReport(List<Map<String,Object>> rows,Map<String,String> q,boolean admin){
+        String sort=q.getOrDefault("sort","day");Comparator<Map<String,Object>> comparator;
+        if("firstRoi".equals(sort))comparator=Comparator.comparingDouble(r->r.get("firstRoi")==null?-1:((Number)r.get("firstRoi")).doubleValue());
+        else if("spend".equals(sort))comparator=Comparator.comparingLong(r->number(r.get("spendMinor")));
+        else if("totalRoi".equals(sort)&&admin)comparator=Comparator.comparingDouble(r->r.get("totalRoi")==null?-1:((Number)r.get("totalRoi")).doubleValue());
+        else if("day".equals(sort))comparator=Comparator.comparing(r->str(r.get("day")));else throw bad("排序字段无效");
+        rows.sort(comparator.reversed().thenComparing(r->str(r.get("operatorId"))).thenComparing(r->str(r.get("resourceId")))
+            .thenComparing(r->str(r.get("day")),Comparator.reverseOrder()));
+    }
     @Override @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ) public Map<String,Object> report(Map<String,String> q,Long scope){
         return page(q,scope,null);
     }
@@ -456,15 +499,9 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
             basis.put(summary,admin);
         }
         decorate(summary,rules,admin,f.dramaView());
-        // 所选日期的实际到账（含历史批次），与批次首充及生命周期指标区分。
-        List<Object> args=new ArrayList<>();String w=f.where("attribution","cohort_day",false,args);args.add(f.currency);
-        args.add(AdminTime.utcStart(history==null?f.from:history.liveFrom(f.from)));
-        args.add(AdminTime.utcStart(f.to.plusDays(1)));
-        long recent=history!=null&&f.to.isBefore(history.cutoff)?0:jdbc.queryForObject("SELECT COALESCE(SUM(o.price_minor),0) FROM nova_payment_order o"+ORDER_OWNERSHIP+w+" AND "+REAL+
-            (admin?"":" AND "+SubmittedCardPayment.activePurchase("o")+" AND o.paid_at<=UTC_TIMESTAMP(3)")+
-            " AND o.currency=? AND o.paid_at>=? AND o.paid_at<?",Long.class,args.toArray());
-        summary.put("periodRevenueMinor",recent+(history==null?0:history.period));
-        args.clear();w=f.where("s","spend_day",false,args);args.add(f.to);args.add(f.ledger());args.add(f.currency);
+        addPeriodReceipts(summary,f,history);
+        List<Object> args=new ArrayList<>();
+        String w=f.where("s","spend_day",false,args);args.add(f.to);args.add(f.ledger());args.add(f.currency);
         summary.put("cumulativeSpendMinor",jdbc.queryForObject("SELECT COALESCE(SUM(s.amount_minor),0) FROM nova_marketing_spend s"+w+" AND s.spend_day<=? AND s.dimension=? AND s.currency=?",Long.class,args.toArray()));
         Map<String,Map<String,Object>> days=new TreeMap<>();for(LocalDate d=f.from;!d.isAfter(f.to);d=d.plusDays(1))days.put(d.toString(),map("day",d.toString(),"spendRecorded",false,"spendMinor",0L,"firstRevenueMinor",0L));
         for(Map<String,Object> r:rows){
@@ -477,12 +514,7 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
             RoiBasis checked=dateBasis.get(str(d.get("day")));
             d.put("firstRoi",checked==null?null:ratio(checked.revenue,checked.spend));
         }
-        String sort=q.getOrDefault("sort","day");Comparator<Map<String,Object>> comparator;
-        if("firstRoi".equals(sort))comparator=Comparator.comparingDouble(r->r.get("firstRoi")==null?-1:((Number)r.get("firstRoi")).doubleValue());
-        else if("spend".equals(sort))comparator=Comparator.comparingLong(r->number(r.get("spendMinor")));
-        else if("totalRoi".equals(sort)&&admin)comparator=Comparator.comparingDouble(r->r.get("totalRoi")==null?-1:((Number)r.get("totalRoi")).doubleValue());
-        else if("day".equals(sort))comparator=Comparator.comparing(r->str(r.get("day")));else throw bad("排序字段无效");
-        rows.sort(comparator.reversed().thenComparing(r->str(r.get("operatorId"))).thenComparing(r->str(r.get("resourceId"))));
+        sortReport(rows,q,admin);
         Map<String,Object> freshness=freshness(rows);
         Map<String,Object> metadata=map("generatedAt",Instant.now().toString(),"freshness",freshness,"comparison",comparison(rows,f.dramaView(),rules),"overview",overview(f,history),"summary",summary,"trend",days.values(),"dimension",f.dimension,"currency",f.currency,"from",f.from.toString(),"to",f.to.toString(),"note",scope==null?NOTE:OPERATOR_NOTE,"ledgerNote","ROI 仅使用广告账户消耗。剧集消耗仅供对账，不计算分剧 ROI。累计消耗截至所选结束日。"+(admin?"总充值和本月总充值按到账日期统计，含自动续订。本月 ROI 仅计已核对的主动充值。":"仅统计按实际到账日期归属的主动充值。")+"各币种分别统计。","timeZone","UTC−7");
         if(history!=null)metadata.put("historyAsOf",history.built.toString());
@@ -705,6 +737,7 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
     }
     @Override @Transactional(readOnly=true) public String export(Map<String,String> q,Long scope){
         Filter f=new Filter(q,scope);List<Map<String,Object>> rows=rows(f,scope==null,settings(),null);List<String> fields=new ArrayList<>(Arrays.asList("day","operatorName","resourceId","label","spendMinor","cumulativeSpendMinor","customers","firstRevenueMinor","firstRoi","sameDayRevenueMinor","return365Minor","health"));if(scope==null)fields.addAll(Arrays.asList("lifetimeRevenueMinor","totalRoi","retainedCustomers"));
+        sortReport(rows,q,scope==null);
         fields.addAll(Arrays.asList("previousSpendMinor","spendChange","spendUpdatedAt","spendRecorded"));
         if(!str(q.get("columns")).isEmpty()){List<String> selected=new ArrayList<>();for(String field:q.get("columns").split(",")){if(!fields.contains(field))throw bad("导出列无效或无权查看");if(!selected.contains(field))selected.add(field);}fields=selected;}
         StringBuilder csv=new StringBuilder("\uFEFF");line(csv,fields);for(Map<String,Object> r:rows){List<String> cells=new ArrayList<>();for(String field:fields)cells.add("spendMinor".equals(field)&&!Boolean.TRUE.equals(r.get("spendRecorded"))?"":str(r.get(field)));line(csv,cells);}line(csv,Arrays.asList("币种",f.currency,"金额单位：最小货币单位（分）","时区 UTC−7"));line(csv,Collections.singletonList(f.operatorView?OPERATOR_NOTE:NOTE));

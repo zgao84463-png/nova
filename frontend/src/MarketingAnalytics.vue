@@ -3,7 +3,7 @@ import StudioMetricLegend from './StudioMetricLegend.vue'
 import { metricTone, roiTone, metricCategory } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
 import StudioDialog from './StudioDialog.vue'
-import { Wallet, CreditCard, ReceiptText, CircleDollarSign, ChartNoAxesColumn, Download, RefreshCw, SlidersHorizontal, Plus } from '@lucide/vue'
+import { Wallet, CreditCard, ReceiptText, CircleDollarSign, ChartNoAxesColumn, Download, RefreshCw, SlidersHorizontal, Plus, Users } from '@lucide/vue'
 import AdminOrderDetail from './AdminOrderDetail.vue'
 import MarketingExports from './MarketingExports.vue'
 import { useDramaTitle } from './catalog-titles.js'
@@ -395,6 +395,25 @@ onMounted(() => {
     <div v-if="rulesFailed" class="marketing-error report-notice" role="alert">阈值暂时无法加载。<button @click="loadRules">重新加载阈值</button></div>
 
     <MarketingSpendEntry v-if="showEntry" :api="api" :operator="operator" :options="options" :initial="entryInitial" @close="showEntry = false" @saved="entrySaved" />
+    <section v-if="operator && data && summary.periodPaidUsers != null && summary.periodPaidOrders != null"
+      class="marketing-card period-receipts" aria-label="所选日期充值统计">
+      <div>
+        <h3>所选日期到账 <small>{{ data.from }}<template v-if="data.from !== data.to"> 至 {{ data.to }}</template> · UTC−7</small></h3>
+        <p>{{ applied?.accountId ? '广告账户 ' + applied.accountId : '全部广告账户' }} · {{ applied?.dramaId ? '剧集 ' + applied.dramaId : '全部剧集' }} · {{ data.currency }} · 仅主动充值</p>
+      </div>
+      <dl>
+        <div>
+          <dt><Users :size="16" aria-hidden="true" />充值人数</dt>
+          <dd data-category="people" :data-metric="metricTone('people', summary.periodPaidUsers)">{{ countFormat.format(summary.periodPaidUsers) }} 人</dd>
+          <dd class="period-note">同一账号只计一次</dd>
+        </div>
+        <div>
+          <dt><ReceiptText :size="16" aria-hidden="true" />订单数</dt>
+          <dd data-category="orders" :data-metric="metricTone('orders', summary.periodPaidOrders)">{{ countFormat.format(summary.periodPaidOrders) }} 笔</dd>
+          <dd class="period-note">仅成交订单，含主动复购</dd>
+        </div>
+      </dl>
+    </section>
     <p v-if="data" class="marketing-note"><strong>投手全量 · 全部广告账户</strong>　以下累计和本月数据不随单个广告账户筛选变化。</p>
     <div v-if="data" class="marketing-overview metric-tiles">
       <article :data-metric="metricTone('spend', data.overview?.totalSpendMinor)"><span><Wallet :size="17" aria-hidden="true" />投手总消耗</span><strong>{{ money(data.overview?.totalSpendMinor) }}</strong><small>历次录入消耗之和</small></article>
@@ -406,11 +425,11 @@ onMounted(() => {
         <small>{{ card.note }}</small>
         <dl v-if="card.users != null && card.orders != null" class="receipt-counts">
           <div title="同一账号在此期间内多次付款只计一人">
-            <dt>付费人数</dt>
+            <dt>{{ operator ? '充值人数' : '付费人数' }}</dt>
             <dd data-category="people" :data-metric="metricTone('people',card.users)">{{ countFormat.format(card.users) }} 人</dd>
           </div>
           <div title="仅统计实际支付成功的订单">
-            <dt>订单数量</dt>
+            <dt>{{ operator ? '订单数' : '订单数量' }}</dt>
             <dd data-category="orders" :data-metric="metricTone('orders',card.orders)">{{ countFormat.format(card.orders) }} 笔</dd>
           </div>
         </dl>
@@ -576,6 +595,23 @@ onMounted(() => {
 .marketing-fields :deep(.searchable-select){min-width:0}
 .marketing-fields :deep(.searchable-select-trigger),.marketing-workspace input,.marketing-workspace select{min-width:0;box-sizing:border-box;width:100%;min-height:40px;border:1px solid var(--slate-7);border-radius:9px;background:var(--mk-paper);padding:9px 10px;font:inherit;font-size:14px;color:var(--mk-ink);margin:0}
 .marketing-fields button.marketing-primary{min-height:40px}
+.period-receipts{display:grid;grid-template-columns:minmax(0,1fr) minmax(430px,54%);align-items:center;gap:16px;padding-block:16px}
+.period-receipts h3{margin:0}
+.period-receipts p,.period-receipts dl{margin:0}
+.period-receipts p,.period-receipts .period-note{color:var(--mk-muted);font-size:13px;line-height:1.5}
+.period-receipts p{margin-top:6px;overflow-wrap:anywhere}
+.period-receipts dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.period-receipts dl>div{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;border-left:1px solid var(--mk-line);padding-left:var(--mk-pad)}
+.period-receipts dt{display:flex;align-items:center;gap:6px;font-weight:600}
+.period-receipts dd{margin:0;overflow-wrap:anywhere}
+.period-receipts dd[data-metric]{font-size:clamp(20px,2cqi,28px);font-weight:700;line-height:1.25;color:var(--metric-ink)}
+.period-receipts .period-note{width:100%}
+@container marketing (max-width:820px){
+ .period-receipts{grid-template-columns:1fr;gap:12px}
+ .period-receipts dl{border-top:1px solid var(--mk-line);padding-top:12px}
+ .period-receipts dl>div:first-child{padding:0 10px 0 0;border:0}
+ .period-receipts dl>div{align-content:start;padding-left:12px}
+}
 .marketing-overview,.marketing-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));min-width:0}
 .receipt-card{display:flex;flex-direction:column}
 .receipt-card>small{flex:1}
@@ -660,6 +696,8 @@ onMounted(() => {
  .marketing-fields,.marketing-kpis.compact{grid-template-columns:repeat(2,minmax(0,1fr))}
  .metric-key{grid-row:2}
  .marketing-overview{grid-row:3}
+ .period-receipts{grid-row:3}
+ .period-receipts~.marketing-overview{grid-row:4}
  .marketing-overview article{grid-column:span 3}
  .marketing-workspace .marketing-kpis article{padding-inline:10px 0}
  .marketing-kpis article:nth-child(odd){padding-left:0;border-left:0}

@@ -55,6 +55,7 @@ def respond(p, q, domain, role):
             ),
             summary=dict(
                 spendMinor=9600, customers=16, firstRevenueMinor=4800,
+                periodPaidUsers=7, periodPaidOrders=11,
                 firstRoi=0.5, health="LOSS", totalRoi=1.25,
             ),
             thresholds=dict(
@@ -272,6 +273,13 @@ def test(browser, role="admin"):
         check_operator_view()
         assert receipts.locator('span').all_inner_texts() == labels
         assert receipts.locator('strong').all_inner_texts() == amounts
+        period = pg.locator('.period-receipts')
+        assert period.count() == (1 if role == 'op' else 0)
+        if role == 'op':
+            assert '2026-12-01 至 2026-12-25' in period.inner_text()
+            assert period.locator('dt').all_inner_texts() == ['充值人数','订单数']
+            assert period.locator('dd[data-category]').all_inner_texts() == ['7 人','11 笔']
+            assert receipts.locator('dt').all_inner_texts() == ['充值人数','订单数'] * 2
         assert receipts.locator('dd[data-category=people]').all_inner_texts() == ['105 人','15 人']
         assert receipts.locator('dd[data-category=orders]').all_inner_texts() == ['132 笔','19 笔']
         assert all(('仅主动充值' if role == 'op' else '含自动续订') in s for s in receipts.locator('small').all_inner_texts())
@@ -286,6 +294,9 @@ def test(browser, role="admin"):
     values = tbody.inner_text()
     order_key = pg.locator('.metric-key [data-metric=orders]')
     order_key.click()
+    if role == 'op':
+        assert pg.locator('.period-receipts dd[data-category=orders]').evaluate(
+            "el=>getComputedStyle(el).outlineStyle==='solid'")
     assert pg.locator('.receipt-counts dd[data-category=orders]').evaluate_all(
         "cells=>cells.length===2 && cells.every(cell=>getComputedStyle(cell).outlineStyle==='solid')")
     order_key.click()
