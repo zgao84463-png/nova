@@ -1,18 +1,19 @@
 <script setup>
+import { startFacebookInline } from './facebook-inline.js'
 import { isPreloadedStream } from './episode-preload.js'
 import { firstFragmentBytes, isPublicFirstManifest, loadHls, preferAndroidMse } from './hls-loader.js'
 import { onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps({
   src: { type: String, required: true }, poster: String,
-  autoplay: Boolean, muted: Boolean, promotionPlayback: Boolean, inlineStart: Boolean
+  autoplay: Boolean, muted: Boolean, promotionPlayback: Boolean, inlineStart: Boolean, facebookInline: Boolean
 })
 const emit = defineEmits(['loadedmetadata', 'timeupdate', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'ended', 'error', 'mutedchange', 'startup', 'first-frame', 'needs-gesture'])
 const element = ref(null)
 let hls = null
 let recoveryAttempts = 0
 let startedInline = false
-let nativeFallback
+let nativeFallback, cancelInlineStart
 function mediaError(error) {
   if (nativeFallback) nativeFallback()
   else emit('error', error)
@@ -28,10 +29,10 @@ function onMetadata(event) {
   emit('loadedmetadata', event)
   if (props.autoplay && !startedInline) startPlayback()
 }
-function startPlayback() {
+function startPlayback(announced = false) {
   const video = element.value
   const source = props.src
-  emit('startup', 'AUTOPLAY')
+  if (!announced) emit('startup', 'AUTOPLAY')
   video?.play()?.catch(async error => {
     if (element.value !== video || props.src !== source || !video.paused || error.name === 'AbortError') return
     // 手机拦截有声自动播放时先静音播放，用户点声音按钮后在点击手势内取消静音。
@@ -50,7 +51,12 @@ function startPlayback() {
 watch(() => props.muted, muted => { if (element.value) element.value.muted = muted })
 watch(() => [props.src, element.value], async ([src, video], _previous, onCleanup) => {
   let cancelled = false
-  onCleanup(() => { cancelled = true; nativeFallback = null; destroy() })
+  onCleanup(() => {
+    cancelled = true
+    cancelInlineStart?.()
+    cancelInlineStart = nativeFallback = null
+    destroy()
+  })
   destroy(); recoveryAttempts = 0; startedInline = false
   if (!video || !src) return
   video.muted = props.muted
@@ -104,6 +110,19 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
       // Keep loading the source, but wait for a visible page to request playback.
       if (document.hidden) video.autoplay = false
     }
+    function requestInline(nativeWait = 0) {
+      if (cancelled || hasPlayed || !video.paused || video.error || !props.autoplay) return
+      startPlayback(props.facebookInline)
+      // Give native and scripted starts one shared prompt deadline. A
+      // pending download alone is not evidence of a browser policy denial.
+      gestureTimer = setTimeout(() => {
+        if (!cancelled && !hasPlayed && video.paused && !video.error) emit('needs-gesture')
+      }, Math.max(0, 850 - nativeWait))
+    }
+    if (startedInline && props.facebookInline) {
+      cancelInlineStart = startFacebookInline(video, src, () => emit('startup', 'AUTOPLAY'), requestInline)
+      return
+    }
     video.src = src
     if (!startedInline) return
     function startVisible() {
@@ -111,11 +130,7 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
       document.removeEventListener('visibilitychange', startVisible)
       if (cancelled || hasPlayed || !video.paused || video.error || !props.autoplay) return
       video.autoplay = true
-      startPlayback()
-      // Only prompt a paused player. A pending download isn't a policy rejection.
-      gestureTimer = setTimeout(() => {
-        if (!cancelled && !hasPlayed && video.paused && !video.error) emit('needs-gesture')
-      }, 850)
+      requestInline()
     }
     if (document.hidden) {
       document.addEventListener('visibilitychange', startVisible)
@@ -189,8 +204,15 @@ defineExpose({
   get seeking() { return element.value?.seeking ?? false },
   get paused() { return element.value?.paused ?? true },
   get ended() { return element.value?.ended ?? false },
-  pause() { element.value?.pause() },
+  pause() {
+    const interrupted = cancelInlineStart?.()
+    element.value?.pause()
+    // If comments or sharing interrupted the native start, leave a real
+    // play button when the viewer returns, not an indefinite loading screen.
+    if (interrupted) emit('needs-gesture')
+  },
   async play() {
+    cancelInlineStart?.()
     const video = element.value
     if (!video) return false
     try {
@@ -203,9 +225,17 @@ defineExpose({
     }
   },
   setMuted(value, resume = true) {
-    if (!element.value) return
-    element.value.muted = value; emit('mutedchange', value)
-    if (resume && props.autoplay) element.value.play()?.catch(error => { if (!['NotAllowedError', 'AbortError'].includes(error.name)) emit('error', error) })
+    const video = element.value
+    if (!video) return
+    const firstGesture = cancelInlineStart?.()
+    video.muted = value; emit('mutedchange', value)
+    if (!resume || !props.autoplay) return
+    if (firstGesture) emit('startup', 'MANUAL_PLAY')
+    video.play()?.catch(error => {
+      if (element.value !== video) return
+      if (!['NotAllowedError', 'AbortError'].includes(error.name)) emit('error', error)
+      else if (firstGesture && video.paused) emit('needs-gesture')
+    })
   },
   get currentTime() { return element.value?.currentTime || 0 },
   set currentTime(value) { if (element.value) element.value.currentTime = value },

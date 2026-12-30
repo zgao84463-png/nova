@@ -8,6 +8,7 @@ import { googleLoginUrl, completeFrontendLogin } from './frontend-login.js'
 import { useSiteLanguage } from './site-i18n.js'
 import { legalKeys, legalHref } from './legal-routes.js'
 import HlsPlayer from './HlsPlayer.vue'
+import { isFacebookBrowser } from './facebook-inline.js'
 import PlaybackLoading from './PlaybackLoading.vue'
 import PlaybackStartPrompt from './PlaybackStartPrompt.vue'
 import { createEpisodePreloader } from './episode-preload.js'
@@ -114,6 +115,7 @@ const directOpener = computed(() => directLanding.value && selectedEpisode.value
 const promotionPlayback = computed(() => qualityLanding && directLanding.value && selectedDrama.value?.id === qualityDrama)
 const inlineStart = qualityLanding && directLanding.value &&
   (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+const facebookInline = inlineStart && isFacebookBrowser(navigator.userAgent)
 const frameVisible = ref(false)
 const buffering = ref(false)
 let bufferingTimer
@@ -687,7 +689,9 @@ async function playDrama(drama, initialEpisode = null, early = null) {
   episodeSwipe.cancel()
   const opening = ++dramaOpenSequence
   // 在点击手势内请求整个页面全屏，登录和购买弹窗仍处于同一全屏根节点内。
-  enterPlayerFullscreen()
+  // Preserve any transient activation for the Facebook web view's first play.
+  // The mobile stage already covers the viewport without the Fullscreen API.
+  if (!(facebookInline && directLanding.value && drama.id === qualityDrama && (initialEpisode ?? 1) === 1)) enterPlayerFullscreen()
   await saveProgress()
   if (opening !== dramaOpenSequence) return
   quality?.finish()
@@ -1240,7 +1244,7 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
           <div v-if="previousEpisode" class="episode-preview episode-preview-previous" aria-hidden="true"><img :src="imageUrl(selectedDrama.image)" alt="" /><div><strong>{{ displayTitle(selectedDrama) }}</strong><span>EP.{{ previousEpisode.number }}</span></div></div>
           <div class="player-screen">
           <HlsPlayer v-if="videoUrl" ref="video" :key="videoUrl" :src="videoUrl" :poster="directOpener ? undefined : imageUrl(selectedDrama.image)" :muted="playbackMuted" autoplay
-            :promotion-playback="promotionPlayback" :inline-start="inlineStart && promotionPlayback && directOpener" @needs-gesture="autoplayBlocked = true"
+            :promotion-playback="promotionPlayback" :facebook-inline="facebookInline" :inline-start="inlineStart && promotionPlayback && directOpener" @needs-gesture="autoplayBlocked = true"
             @first-frame="frameVisible = true" @mutedchange="playbackMuted = $event" @loadedmetadata="onMetadata" @startup="onPlaybackStartupStage"
             @timeupdate="onTimeUpdate" @playing="onPlaybackPlaying(true)" @pause="onPlaybackPause" @waiting="onPlaybackWaiting" @seeking="quality?.finish(); watchTracker.waiting()" @seeked="onPlaybackSeeked" @error="onPlaybackError" @ended="onEpisodeEnded" />
           <template v-else-if="!startingPlayback"><img v-if="selectedDrama.image" :src="imageUrl(selectedDrama.image)" :alt="displayTitle(selectedDrama)" /><div class="player-gradient"></div></template>

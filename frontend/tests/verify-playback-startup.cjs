@@ -9,9 +9,9 @@ const drama = { id: 886, title: 'Playback fixture', en: 'Playback fixture', genr
   pricing: { freeEpisodes: 1, coinPrice: 10 } }
 
 async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEvent,
-  inline = false, pending = false, hidden = false, action = 'tap' }) {
+  inline = false, pending = false, hidden = false, action = 'tap', facebook = true }) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
-    userAgent: inline ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0;]'
+    userAgent: inline ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 ' + (facebook ? '[FBAN/FBIOS;FBAV/500.0;]' : 'Instagram 300.0')
       : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36 [FBAN/FB4A]' })
   try {
     await context.addInitScript(({ count, inline, pending, hidden, action }) => {
@@ -23,6 +23,15 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         Object.defineProperty(Array.prototype, 'at', { value: undefined })
       }
       window.playAttempts = []
+      window.fullscreenRequests = 0
+      if (action === 'active') {
+        Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: true } })
+        Element.prototype.requestFullscreen = async () => {
+          window.fullscreenRequests++
+          navigator.userActivation.isActive = false
+        }
+      }
+      if (action === 'prerender') Object.defineProperty(document, 'prerendering', { configurable: true, value: true })
       // WebKit's media process can request a URL outside of Playwright route interception.
       // The fixture dispatches metadata and playing itself, so no media request is needed.
       const nativeSrc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
@@ -30,11 +39,50 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         ...nativeSrc,
         set(src) {
           if (src !== '/startup-fixture.mp4') nativeSrc.set.call(this, src)
-          else window.inlineFlags = [this.muted, this.defaultMuted, this.playsInline]
+          else {
+            window.inlineFlags = [this.muted, this.defaultMuted, this.playsInline]
+            window.sourceFlags = [this.hasAttribute('webkit-playsinline'), this.autoplay, this.hasAttribute('muted')]
+            window.inMount = true
+            queueMicrotask(() => { window.inMount = false })
+            if (action === 'native') {
+              setTimeout(() => {
+                if (!this.autoplay || !this.muted || !this.playsInline) return
+                Object.defineProperty(this, 'paused', { configurable: true, value: false })
+                this.dispatchEvent(new Event('play'))
+                this.dispatchEvent(new Event('playing'))
+              }, 25)
+            }
+            if (action === 'slowReady' || action === 'stuckNetwork') {
+              Object.defineProperty(this, 'networkState', { configurable: true, value: this.NETWORK_LOADING })
+            }
+            if (action === 'ready' || action === 'slowReady') {
+              setTimeout(() => {
+                window.mediaReady = true
+                Object.defineProperty(this, 'readyState', { configurable: true, value: 3 })
+                this.dispatchEvent(new Event('loadedmetadata'))
+                this.dispatchEvent(new Event('canplay'))
+              }, action === 'slowReady' ? 390 : 35)
+            }
+            if (action === 'offscreen') this.style.transform = 'translateX(-200vw)'
+            if (action === 'earlySound' || action === 'comments') {
+              setTimeout(() => {
+                const label = action === 'earlySound' ? 'Enable sound' : 'Open comments'
+                document.querySelector('button[aria-label="' + label + '"]')?.click()
+              }, 15)
+            }
+            if (action === 'suspend') {
+              setTimeout(() => window.dispatchEvent(new Event('pagehide')), 15)
+            }
+          }
         }
       })
       HTMLMediaElement.prototype.play = function () {
         window.playAttempts.push(this.muted)
+        window.playedInMount ??= !!window.inMount
+        if ((['ready', 'slowReady'].includes(action) && !window.mediaReady) ||
+            (action === 'active' && !navigator.userActivation.isActive)) {
+          return Promise.reject(new DOMException('Premature or lost activation', 'NotAllowedError'))
+        }
         if ((pending && window.playAttempts.length === 1) ||
             (action === 'stalled' && window.playAttempts.length === 2)) return new Promise(() => {})
         if (window.playAttempts.length <= count) return Promise.reject(new DOMException('Fixture rejection', 'NotAllowedError'))
@@ -102,20 +150,62 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       assert.ok(!requests.includes('/api/me/playback'), earlyEvent + ' before playing must not start watch time')
     }
     if (inline) {
-      await page.waitForFunction(() => window.playAttempts.length > 0, null, { timeout: 5000 })
+      await page.waitForFunction(() => window.inlineFlags, null, { timeout: 5000 })
       assert.deepEqual(await page.evaluate(() => window.inlineFlags), [true, true, true])
+      if (['offscreen', 'suspend', 'prerender'].includes(action)) {
+        await page.waitForTimeout(320)
+        assert.equal(await page.evaluate(() => window.playAttempts.length), 0, action)
+        assert.equal(await page.locator('video').evaluate(el => el.autoplay), false, action)
+        assert.equal(requests.includes('/api/traffic/view'), false)
+        await page.evaluate(action => {
+          if (action === 'prerender') {
+            delete document.prerendering
+            document.dispatchEvent(new Event('prerenderingchange'))
+          }
+          if (action === 'offscreen') document.querySelector('video').style.transform = ''
+          else window.dispatchEvent(new Event('pageshow'))
+        }, action)
+      }
+      if (action === 'comments') {
+        await page.locator('.comments-sheet').waitFor({ timeout: 4000 })
+        await page.waitForTimeout(330)
+        assert.equal(await page.evaluate(() => window.playAttempts.length), 0)
+        await page.keyboard.press('Escape')
+        await page.locator('.comments-sheet').waitFor({ state: 'hidden' })
+      } else if (action === 'native') {
+        await page.waitForTimeout(340)
+        assert.deepEqual(await page.evaluate(() => window.playAttempts), [], 'native playback must not be started a second time')
+      } else {
+        await page.waitForFunction(() => window.playAttempts.length > 0, null, { timeout: 5000 })
+      }
+      const [legacyInline, autoAtSource, mutedAtSource] = await page.evaluate(() => window.sourceFlags)
+      assert.equal(legacyInline, facebook)
+      assert.equal(mutedAtSource, true)
+      if (hidden || action === 'prerender') assert.equal(autoAtSource, false)
+      if (action === 'active') assert.equal(await page.evaluate(() => window.fullscreenRequests), 0)
+      if (!facebook || action === 'active') assert.equal(await page.evaluate(() => window.playedInMount), true)
+      if (action === 'ready' || action === 'slowReady') assert.equal(await page.evaluate(() => window.mediaReady), true)
     } else await page.locator('video').dispatchEvent('loadedmetadata', {}, { timeout: 10000 }).catch(error => {
       throw new Error(`Fixture player did not load. Requests: ${requests.join(', ')}. Errors: ${errors.join(', ')}.`, { cause: error })
     })
     const tap = page.getByRole('button', { name: 'Play Episode 1', exact: true })
-    const needsTap = inline ? rejectedAttempts >= 1 || pending : rejectedAttempts === 2
+    const needsTap = inline ? rejectedAttempts >= 1 || pending || action === 'comments' : rejectedAttempts === 2
     if (needsTap) {
-      await tap.waitFor({ state: 'visible' })
+      await tap.waitFor({ state: 'visible', timeout: 5000 })
       assert.ok(!requests.includes('/api/traffic/view'), 'blocked autoplay cannot count as playback')
       const box = await tap.boundingBox()
       assert.ok(box.width >= 380 && box.height >= 800, 'the fallback covers the mobile picture')
       await page.waitForFunction(() => !document.querySelector('.start-poster'))
       assert.ok(posters.length > 0, 'show the drama poster after denial')
+      if (action === 'stuckNetwork') {
+        await page.locator('video').dispatchEvent('canplay')
+        await page.evaluate(() => {
+          document.dispatchEvent(new Event('visibilitychange'))
+          window.dispatchEvent(new Event('pageshow'))
+        })
+        await page.waitForTimeout(710)
+        assert.deepEqual(await page.evaluate(() => window.playAttempts), [true], 'a policy rejection requires user action')
+      }
       if (action === 'sound') {
         await page.getByRole('button', { name: 'Enable sound', exact: true }).tap()
       } else if (action === 'keyboard') {
@@ -163,17 +253,21 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
     else assert.ok(Number.isInteger(snapshot.stages.METADATA))
     if (needsTap) {
       assert.ok(Number.isInteger(snapshot.stages.MANUAL_PLAY))
-      assert.equal(diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'), !pending)
+      assert.equal(diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'), !pending && action !== 'comments')
     } else {
       assert.ok(!diagnostics.some(entry => entry.outcome === 'AUTOPLAY_BLOCKED'))
     }
     assert.equal(requests.filter(path => path === '/api/traffic/view').length, 1)
     assert.ok(requests.includes('/api/me/playback'))
-    const expected = inline ? [true] : [false, true]
+    const expected = ['native', 'comments'].includes(action) ? [] : action === 'earlySound' ? [false] : inline ? [true] : [false, true]
     if (needsTap) expected.push(action !== 'sound')
     if (inline && (rejectedAttempts === 2 || action === 'stalled')) expected.push(true)
     assert.deepEqual(await page.evaluate(() => window.playAttempts), expected)
-    if (inline && !needsTap) {
+    if (action === 'earlySound') {
+      assert.ok(Number.isInteger(snapshot.stages.MANUAL_PLAY))
+      await page.waitForTimeout(260)
+      assert.deepEqual(await page.evaluate(() => window.playAttempts), [false])
+    } else if (inline && !needsTap) {
       await page.getByRole('button', { name: 'Enable sound', exact: true }).click()
       await page.getByRole('button', { name: 'Mute sound', exact: true }).waitFor()
       assert.equal(await page.locator('video').evaluate(v => v.muted), false)
@@ -190,7 +284,12 @@ async function main() {
   const browser = await engine.launch(exe ? { executablePath: exe, headless: true }
     : engine === chromium ? { channel: 'chrome', headless: true } : {})
   try {
-    for (const options of [{rejectedAttempts:0}, {rejectedAttempts:0,hidden:true}, {rejectedAttempts:1},
+    for (const options of [{rejectedAttempts:0,action:'native'}, {rejectedAttempts:0,action:'ready'},
+      {rejectedAttempts:0,action:'active'}, {rejectedAttempts:0,action:'offscreen'},
+      {rejectedAttempts:0,action:'prerender'}, {rejectedAttempts:0,action:'suspend'},
+      {rejectedAttempts:0,action:'slowReady'}, {rejectedAttempts:1,action:'stuckNetwork'},
+      {rejectedAttempts:0,action:'comments'}, {rejectedAttempts:0,action:'earlySound'},
+      {rejectedAttempts:0,facebook:false}, {rejectedAttempts:0}, {rejectedAttempts:0,hidden:true}, {rejectedAttempts:1},
       {rejectedAttempts:2}, {rejectedAttempts:0,pending:true}, {rejectedAttempts:1,action:'sound'},
       {rejectedAttempts:1,action:'touchOnly'}, {rejectedAttempts:1,action:'keyboard'}, {rejectedAttempts:1,action:'stalled'}]) {
       await verify(browser, { ...options, inline: true, viewStatus: 200, outcome: 'VIEW_RECORDED' })
@@ -201,7 +300,7 @@ async function main() {
     await verify(browser, { rejectedAttempts: 2, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     await verify(browser, { rejectedAttempts: 1, viewStatus: 503, outcome: 'VIEW_FAILED' })
-    console.log('Verified inline startup, visibility, touch release, keyboard, sound, stalled retry, muted fallback and reporting.')
+    console.log('Verified inline startup, native autoplay, activation, visibility, touch release, keyboard, stalled retry and reporting.')
   } finally { await browser.close() }
 }
 
