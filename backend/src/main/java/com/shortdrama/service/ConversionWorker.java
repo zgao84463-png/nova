@@ -36,8 +36,8 @@ public class ConversionWorker {
         if(jdbc.update("UPDATE nova_ad_delivery SET status='SENDING',lease_token=?,attempts=attempts+1,next_attempt=?,updated_at=? WHERE id=? AND status IN ('PENDING','RETRY') AND next_attempt<=?",lease,TrafficValues.now().plusMinutes(2),TrafficValues.now(),id,TrafficValues.now())==0)return;
         try {
             Map<String,Object> d=jdbc.queryForMap("SELECT * FROM nova_ad_delivery WHERE id=?",id);
-            Map<String,Object> e=jdbc.queryForMap("SELECT e.*,l.traffic_id FROM nova_ad_event e JOIN nova_ad_link l ON l.id=e.link_id WHERE e.id=?",d.get("event_id"));
-            if(!ConversionPayloadBuilder.isConversionEvent(e.get("event_name").toString())){finish(id,lease,"SKIPPED","该事件仅供站内统计");return;}
+            Map<String,Object> e=jdbc.queryForMap("SELECT e.*,l.traffic_id,l.platform FROM nova_ad_event e JOIN nova_ad_link l ON l.id=e.link_id WHERE e.id=?",d.get("event_id"));
+            if(!ConversionPayloadBuilder.canDeliver((String)e.get("platform"),(String)e.get("event_name"))){finish(id,lease,"SKIPPED","该事件仅供站内统计");return;}
             if(!firstConversion.allows(e)){finish(id,lease,"SKIPPED","该事件不符合归因或去重条件");return;}
             List<Map<String,Object>> pixels=jdbc.queryForList("SELECT p.* FROM nova_ad_pixel p JOIN nova_ad_product a ON a.id=p.product_id JOIN nova_ad_link l ON l.product_id=p.product_id WHERE p.id=? AND p.enabled=TRUE AND a.enabled=TRUE AND l.id=? AND l.enabled=TRUE AND l.deleted=FALSE AND l.platform=p.platform AND (l.pixel_id IS NULL OR l.pixel_id=p.id)",d.get("pixel_id"),e.get("link_id"));
             Map<String,Object> v=jdbc.queryForMap("SELECT * FROM nova_ad_visit WHERE id=?",e.get("visit_id"));
@@ -55,7 +55,7 @@ public class ConversionWorker {
     }
     /** 下单意向不要求已付款；成交必须已结算，模拟联调还需要明确开关及标记。 */
     private boolean validOrder(Map<String,Object> event){
-        String name=event.get("event_name").toString();if(!ConversionPayloadBuilder.isConversionEvent(name))return false;
+        String name=event.get("event_name").toString();
         if(name.equals("CompleteRegistration") && AccountIdentityService.GUEST_CHECKOUT_REGISTRATION.equals(event.get("content_id")))return false;
         if(name.equals("CompleteRegistration")||name.equals("PageView")||name.equals("ViewContent"))return "live".equals(event.get("mode"));
         List<Map<String,Object>> orders=jdbc.queryForList("SELECT o.* FROM nova_payment_order o WHERE o.id=? AND o.subject=? AND o.price_minor=? AND o.currency=? AND o.product_id=? AND o.price_minor>0 AND "+SubmittedCardPayment.activePurchase("o"),event.get("order_id"),event.get("subject"),event.get("value_minor"),event.get("currency"),event.get("content_id"));

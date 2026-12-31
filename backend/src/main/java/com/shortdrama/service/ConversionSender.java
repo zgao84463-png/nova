@@ -45,7 +45,8 @@ public class ConversionSender {
         if(!validCode(platform,code))return checkResult("failed","平台或像素 ID 配置无效");
         if(!validSecret(secret))return checkResult("failed","请先填写并保存回传密钥");
         if(!testCode.matches("[A-Za-z0-9_-]{0,100}"))return checkResult("failed","测试事件代码格式无效");
-        if("facebook".equals(platform)&&testCode.isEmpty())return checkMetaAccess(code,secret);
+        // Facebook 测试只检查像素权限，即使保存了测试代码也不构造浏览事件。
+        if("facebook".equals(platform))return checkMetaAccess(code,secret);
         if("tiktok".equals(platform)&&testCode.isEmpty())return checkResult("limited","请先保存 TikTok 测试事件代码，再验证平台接收");
         String eventId=UUID.randomUUID().toString();
         if("google".equals(platform))return checkGa4(code,secret,eventId);
@@ -56,18 +57,11 @@ public class ConversionSender {
         data.put("event_id",eventId);
         String externalId=ConversionPayloadBuilder.hash(eventId);
         Map<String,Object> payload=new LinkedHashMap<>();
-        if("facebook".equals(platform)){
-            data.put("event_name","PageView");
-            data.put("action_source","website");
-            data.put("event_source_url",siteUrl);
-            data.put("user_data",Collections.singletonMap("external_id",Collections.singletonList(externalId)));
-        }else{
-            payload.put("event_source","web");
-            payload.put("event_source_id",code);
-            data.put("event","Pageview");
-            data.put("page",Collections.singletonMap("url",siteUrl));
-            data.put("user",Collections.singletonMap("external_id",externalId));
-        }
+        data.put("event_source","web");
+        data.put("event_source_id",code);
+        data.put("event","Pageview");
+        data.put("page",Collections.singletonMap("url",siteUrl));
+        data.put("user",Collections.singletonMap("external_id",externalId));
         payload.put("test_event_code",testCode);
         payload.put("data",Collections.singletonList(data));
         Result result=send(Collections.emptyMap(),pixel,payload);
@@ -80,11 +74,11 @@ public class ConversionSender {
                 int status=response.getRawStatusCode();
                 JsonNode body=checkResponse(response.getBody());
                 if(status>=200&&status<300&&code.equals(body.path("id").asText()))
-                    return checkResult("success","Meta 已确认此密钥可访问该像素。保存测试事件代码后可验证事件接收");
+                    return checkResult("success","Meta 已确认此密钥可访问该像素，本次未发送事件");
                 int errorCode=body.path("error").path("code").asInt(-1);
                 if(status==401||errorCode==190)return checkResult("failed","Meta Access Token 无效或已过期");
                 if(status==400||status==403||status==404)
-                    return checkResult("limited","Meta 未确认像素读取权限。请核对像素 ID，或保存测试事件代码后验证回传");
+                    return checkResult("limited","Meta 未确认像素读取权限，请核对像素 ID 和密钥权限");
                 return checkResult("failed","Meta 像素检查失败（HTTP "+status+"）");
             });
         }catch(Exception error){return checkResult("failed",networkFailure(error).message);}
@@ -131,6 +125,14 @@ public class ConversionSender {
         String platform=Objects.toString(pixel.get("platform"),""),code=Objects.toString(pixel.get("pixel_code"),""),secret=Objects.toString(pixel.get("secret"),"");
         if(!validCode(platform,code))return failure(false,"平台或像素 ID 配置无效");
         if(!validSecret(secret))return failure(false,"回传密钥配置无效");
+        if("facebook".equals(platform)){
+            Object data=payload.get("data");
+            if(!(data instanceof List) || ((List<?>)data).size()!=1 || !(((List<?>)data).get(0) instanceof Map))
+                return failure(false,"Facebook 事件格式无效");
+            Object name=((Map<?,?>)((List<?>)data).get(0)).get("event_name");
+            if(!ConversionPayloadBuilder.canDeliver(platform,Objects.toString(name,"")) || !name.equals(event.get("event_name")))
+                return failure(false,"Facebook 仅回传正式注册、发起结账和购买");
+        }
         try{
             URI uri=endpoint(platform,code,secret);byte[] bytes=json.writeValueAsBytes(payload);
             Result result=rest.execute(uri,HttpMethod.POST,request->{

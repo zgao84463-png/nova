@@ -18,8 +18,8 @@ class ConversionSenderTest {
     private MockRestServiceServer server;private ConversionSender sender;
     private Map<String,Object> map(Object... args){Map<String,Object> m=new HashMap<>();for(int i=0;i<args.length;i+=2)m.put(args[i].toString(),args[i+1]);return m;}
     private Map<String,Object> pixel(String platform){return map("platform",platform,"pixel_code",platform.equals("google")?"G-TEST12345":"123456789","secret","test-only-token");}
-    private Map<String,Object> event(){return map("mode","live");}
-    private Map<String,Object> body(){return map("data",Collections.singletonList(map("event_name","PageView","event_id","stable-event")));}
+    private Map<String,Object> event(){return map("mode","live","event_name","CompleteRegistration");}
+    private Map<String,Object> body(){return map("data",Collections.singletonList(map("event_name","CompleteRegistration","event_id","stable-event")));}
     @BeforeEach void setup(){RestTemplate rest=new TrafficNetworkConfig().conversionRestTemplate("");server=MockRestServiceServer.createServer(rest);sender=new ConversionSender(new ObjectMapper(),rest,"v23.0");}
     @AfterEach void verify(){server.verify();}
     private String meta(){return "https://graph.facebook.com/v23.0/123456789/events";}
@@ -29,12 +29,22 @@ class ConversionSenderTest {
             .andRespond(withSuccess("{\"id\":\"123456789\"}",MediaType.APPLICATION_JSON));
         assertEquals("success",sender.checkPixel(pixel("facebook"),"https://example.test").get("status"));
     }
-    @Test void pixelCheckUsesOnlyMetaTestEventsWhenTestCodeIsSaved(){
+    @Test void savedMetaTestCodeStillUsesReadOnlyCheck(){
         Map<String,Object> pixel=pixel("facebook");pixel.put("test_code","TEST123");
-        server.expect(requestTo(meta())).andExpect(jsonPath("$.test_event_code").value("TEST123"))
-            .andExpect(jsonPath("$.data[0].event_name").value("PageView"))
-            .andRespond(withSuccess("{\"events_received\":1}",MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://graph.facebook.com/v23.0/123456789?fields=id")).andExpect(method(HttpMethod.GET))
+            .andExpect(header("Authorization","Bearer test-only-token"))
+            .andRespond(withSuccess("{\"id\":\"123456789\"}",MediaType.APPLICATION_JSON));
         assertEquals("success",sender.checkPixel(pixel,"https://example.test").get("status"));
+    }
+    @Test void metaBlocksViewsEvenIfTheEnvelopeAndPayloadDisagree(){
+        for(String name:Arrays.asList("PageView","ViewContent")){
+            Map<String,Object> blocked=map("event_name",name);
+            Map<String,Object> data=map("data",Collections.singletonList(blocked));
+            assertFalse(sender.send(blocked,pixel("facebook"),data).success);
+            assertFalse(sender.send(event(),pixel("facebook"),data).success);
+            assertFalse(sender.send(blocked,pixel("facebook"),body()).success);
+            assertFalse(sender.send(event(),pixel("facebook"),map("data",Arrays.asList(event(),blocked))).success);
+        }
     }
     @Test void pixelCheckRequiresTikTokTestCodeBeforeSubmitting(){
         assertEquals("limited",sender.checkPixel(pixel("tiktok"),"https://example.test").get("status"));
@@ -45,7 +55,7 @@ class ConversionSenderTest {
             .andRespond(withSuccess("{\"validationMessages\":[]}",MediaType.APPLICATION_JSON));
         assertEquals("limited",sender.checkPixel(pixel("google"),"https://example.test").get("status"));
     }
-    @Test void metaAcknowledgementAndServerTokenHeader(){server.expect(requestTo(meta())).andExpect(method(HttpMethod.POST)).andExpect(header("Authorization","Bearer test-only-token")).andExpect(content().json("{\"data\":[{\"event_name\":\"PageView\",\"event_id\":\"stable-event\"}]}"))
+    @Test void metaAcknowledgementAndServerTokenHeader(){server.expect(requestTo(meta())).andExpect(method(HttpMethod.POST)).andExpect(header("Authorization","Bearer test-only-token")).andExpect(content().json("{\"data\":[{\"event_name\":\"CompleteRegistration\",\"event_id\":\"stable-event\"}]}"))
         .andRespond(withSuccess("{\"events_received\":1,\"fbtrace_id\":\"trace\"}",MediaType.APPLICATION_JSON));ConversionSender.Result r=sender.send(event(),pixel("facebook"),body());assertTrue(r.success);assertFalse(r.retryable);}
     @Test void metaTransientErrorRetriesWithoutLeakingResponseText(){server.expect(requestTo(meta())).andRespond(withStatus(HttpStatus.BAD_REQUEST).body("{\"error\":{\"code\":2,\"is_transient\":true,\"message\":\"private response text\"}}").contentType(MediaType.APPLICATION_JSON));ConversionSender.Result r=sender.send(event(),pixel("facebook"),body());assertFalse(r.success);assertTrue(r.retryable);assertTrue(r.message.contains("错误码 2"));assertFalse(r.message.contains("private"));}
     @Test void badMetaTokenIsPermanent(){server.expect(requestTo(meta())).andRespond(withStatus(HttpStatus.BAD_REQUEST).body("{\"error\":{\"code\":190,\"message\":\"test-only-token\"}}").contentType(MediaType.APPLICATION_JSON));ConversionSender.Result r=sender.send(event(),pixel("facebook"),body());assertFalse(r.retryable);assertFalse(r.message.contains("test-only-token"));}

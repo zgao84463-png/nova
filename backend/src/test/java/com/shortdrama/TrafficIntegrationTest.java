@@ -520,7 +520,7 @@ class TrafficIntegrationTest {
         Map<String,Object> options=traffic.options();assertFalse(options.toString().contains("test-only-not-a-real-token"));assertFalse(options.toString().contains("secret="));
         Map<String,Object> l=link(p);visit(l);traffic.bindUser(subject(),true);long task=jdbc.queryForObject("SELECT d.id FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.link_id=? ORDER BY d.id DESC LIMIT 1",Long.class,l.get("id"));
         worker.process(task);assertEquals("READY",jdbc.queryForObject("SELECT status FROM nova_ad_delivery WHERE id=?",String.class,task));
-        visit(l);traffic.bindUser(subject(),false);long task2=jdbc.queryForObject("SELECT d.id FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.link_id=? ORDER BY d.id DESC LIMIT 1",Long.class,l.get("id"));traffic.withdraw(req,res);worker.process(task2);assertEquals("SKIPPED",jdbc.queryForObject("SELECT status FROM nova_ad_delivery WHERE id=?",String.class,task2));
+        visit(l);traffic.bindUser(subject(),true);long task2=jdbc.queryForObject("SELECT d.id FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.link_id=? ORDER BY d.id DESC LIMIT 1",Long.class,l.get("id"));traffic.withdraw(req,res);worker.process(task2);assertEquals("SKIPPED",jdbc.queryForObject("SELECT status FROM nova_ad_delivery WHERE id=?",String.class,task2));
     }
     @Test void invalidPixelCrossProductLinkAndDisabledLinksAreRejected(){
         long p=product(),other=product();Map<String,Object> l=link(p);
@@ -539,12 +539,12 @@ class TrafficIntegrationTest {
         long p=product();for(int i=0;i<2;i++)traffic.savePixel(null,map("productId",p,"name","Pixel "+i,"platform","facebook","pixelCode","12345678"+i,"secret","local-test","enabled",true));
         traffic.savePixel(null,map("productId",p,"name","GA4","platform","google","pixelCode","G-TEST12345","secret","local-test","enabled",true));
         Map<String,Object> l=link(p);String visit=visit(l);
-        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.event_name='PageView' AND e.visit_id=?",Integer.class,visit));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.event_name='PageView' AND e.visit_id=?",Integer.class,visit));
         traffic.bindUser(subject(),true);
         assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.event_name='CompleteRegistration' AND e.visit_id=?",Integer.class,visit));
         long pixel=jdbc.queryForObject("SELECT MIN(id) FROM nova_ad_pixel WHERE product_id=? AND platform='facebook'",Long.class,p);
         jdbc.update("UPDATE nova_ad_link SET pixel_id=? WHERE id=?",pixel,l.get("id"));String next=visit(l);traffic.bindUser(subject(),false);
-        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.visit_id=?",Integer.class,next));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.visit_id=?",Integer.class,next));
         String user=subject();traffic.bindUser(user,true);String order=billing.createOrder(user,"pass-week",UUID.randomUUID().toString()).get("id").toString();traffic.checkoutClicked(req,user,order,UUID.randomUUID().toString());billing.mockPay(user,order);
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.order_id=?",Integer.class,order));
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event WHERE order_id=? AND event_name='Subscribe'",Integer.class,order));

@@ -168,13 +168,45 @@ class ConversionDeliveryIntegrationTest {
         settings.setMockConversionsEnabled(false);
         try{worker.process(id);assertEquals("SKIPPED",jdbc.queryForObject("SELECT status FROM nova_ad_delivery WHERE id=?",String.class,id));verifyNoInteractions(sender);}finally{settings.setMockConversionsEnabled(true);}
     }
-    @Test void newVisitAndViewUseTheirOwnRetrySafeEvents(){
+    private List<String> pageAndPlayEvents(){
         Map<String,Object> l=jdbc.queryForMap("SELECT drama_id,episode FROM nova_ad_link WHERE id=?",link);
         for(int n=0;n<2;n++)traffic.viewContent(req,((Number)l.get("drama_id")).intValue(),((Number)l.get("episode")).intValue());
-        List<Long> tasks=jdbc.queryForList("SELECT d.id FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.link_id=? AND e.event_name IN ('PageView','ViewContent')",Long.class,link);
-        assertEquals(2,tasks.size());
-        for(long id:tasks){worker.process(id);worker.process(id);}
-        verify(sender,times(2)).send(anyMap(),anyMap(),anyMap());
+        return jdbc.queryForList("SELECT id FROM nova_ad_event WHERE link_id=? AND event_name IN ('PageView','ViewContent') ORDER BY event_name",String.class,link);
+    }
+    @Test void facebookKeepsDeduplicatedSiteEventsWithoutDeliveriesAndStopsValidLegacyTasks(){
+        List<String> events=pageAndPlayEvents();
+        assertEquals(2,events.size());
+        for(String event:events){
+            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery WHERE event_id=?",Integer.class,event));
+            jdbc.update("INSERT INTO nova_ad_delivery(event_id,pixel_id,next_attempt,updated_at) VALUES (?,?,?,?)",
+                event,pixel,TrafficValues.now().minusSeconds(1),TrafficValues.now());
+            long id=jdbc.queryForObject("SELECT id FROM nova_ad_delivery WHERE event_id=?",Long.class,event);
+            for(String status:Arrays.asList("READY","FAILED","RETRY")){
+                jdbc.update("UPDATE nova_ad_delivery SET status=? WHERE id=?",status,id);
+                assertThrows(org.springframework.web.server.ResponseStatusException.class,()->traffic.retry(id));
+                assertEquals(status,jdbc.queryForObject("SELECT status FROM nova_ad_delivery WHERE id=?",String.class,id));
+            }
+            worker.process(id);
+            assertEquals("SKIPPED",jdbc.queryForObject("SELECT status FROM nova_ad_delivery WHERE id=?",String.class,id));
+        }
+        verifyNoInteractions(sender);
+    }
+    @Test void tiktokAndGoogleStillSendBothVisitAndPlayback(){
+        for(String platform:Arrays.asList("tiktok","google")){
+            jdbc.update("UPDATE nova_ad_pixel SET platform=?,pixel_code=? WHERE id=?",platform,"google".equals(platform)?"G-TEST12345":"123456789",pixel);
+            jdbc.update("UPDATE nova_ad_link SET platform=? WHERE id=?",platform,link);
+            String trafficId=jdbc.queryForObject("SELECT traffic_id FROM nova_ad_link WHERE id=?",String.class,link);
+            traffic.visit(req,res,map("trafficId",trafficId,"consent",true));
+            pageAndPlayEvents();
+            List<Long> tasks=jdbc.queryForList("SELECT d.id FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.link_id=? AND e.event_name IN ('PageView','ViewContent') AND d.status='PENDING'",Long.class,link);
+            assertEquals(2,tasks.size());
+            for(long id:tasks){
+                jdbc.update("UPDATE nova_ad_delivery SET status='FAILED' WHERE id=?",id);
+                traffic.retry(id);worker.process(id);worker.process(id);
+                assertEquals("SENT",jdbc.queryForObject("SELECT status FROM nova_ad_delivery WHERE id=?",String.class,id));
+            }
+        }
+        verify(sender,times(4)).send(anyMap(),anyMap(),anyMap());
     }
     @Test void paywallIsInternalAndLegacyExtraEventsCannotBeSentOrRetried(){
         String user="paywall-"+UUID.randomUUID();traffic.paywall(req,user,"TIME",UUID.randomUUID().toString(),0,0);

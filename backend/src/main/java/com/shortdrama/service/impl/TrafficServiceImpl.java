@@ -489,11 +489,12 @@ public class TrafficServiceImpl implements TrafficService {
     }
     private String recordEvent(String visit,String name,String key,String subject,String order,int amount,String currency,String mode,String content,String id,boolean enqueue) {
         List<String> previous=jdbc.queryForList("SELECT id FROM nova_ad_event WHERE dedupe_key=?",String.class,key);if(!previous.isEmpty())return previous.get(0);
-        Map<String,Object> v=jdbc.queryForMap("SELECT * FROM nova_ad_visit WHERE id=?",visit);
+        Map<String,Object> v=jdbc.queryForMap("SELECT v.link_id,l.platform FROM nova_ad_visit v JOIN nova_ad_link l ON l.id=v.link_id WHERE v.id=?",visit);
+        String platform=Objects.toString(v.get("platform"),"");
         jdbc.update("INSERT INTO nova_ad_event(id,dedupe_key,event_name,visit_id,link_id,subject,order_id,value_minor,currency,mode,content_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE dedupe_key=dedupe_key",id,key,name,visit,v.get("link_id"),subject,order,amount,currency,mode,content,now());
         String persisted=jdbc.queryForObject("SELECT id FROM nova_ad_event WHERE dedupe_key=? FOR UPDATE",String.class,key);if(!id.equals(persisted))return persisted;
         // 广告平台与链接必须一致，指定像素优先，否则回传产品下同平台的所有启用像素。
-        if(enqueue && ConversionPayloadBuilder.isConversionEvent(name)&&!"mock".equals(mode))jdbc.update("INSERT INTO nova_ad_delivery(event_id,pixel_id,next_attempt,updated_at) SELECT ?,p.id,?,? FROM nova_ad_pixel p JOIN nova_ad_product a ON a.id=p.product_id JOIN nova_ad_link l ON l.product_id=p.product_id WHERE l.id=? AND l.enabled=TRUE AND l.deleted=FALSE AND a.enabled=TRUE AND p.enabled=TRUE AND p.platform=l.platform AND (l.pixel_id IS NULL OR l.pixel_id=p.id)",id,now(),now(),v.get("link_id"));
+        if(enqueue && ConversionPayloadBuilder.canDeliver(platform,name) && !"mock".equals(mode))jdbc.update("INSERT INTO nova_ad_delivery(event_id,pixel_id,next_attempt,updated_at) SELECT ?,p.id,?,? FROM nova_ad_pixel p JOIN nova_ad_product a ON a.id=p.product_id JOIN nova_ad_link l ON l.product_id=p.product_id WHERE l.id=? AND l.enabled=TRUE AND l.deleted=FALSE AND a.enabled=TRUE AND p.enabled=TRUE AND p.platform=l.platform AND l.platform=? AND (l.pixel_id IS NULL OR l.pixel_id=p.id)",id,now(),now(),v.get("link_id"),platform);
         return id;
     }
     @Override
@@ -508,9 +509,12 @@ public class TrafficServiceImpl implements TrafficService {
     }
     @Override
     public void retry(long id) {
-        List<Map<String,Object>> events=jdbc.queryForList("SELECT e.* FROM nova_ad_event e JOIN nova_ad_delivery d ON d.event_id=e.id WHERE d.id=?",id);
-        if(events.isEmpty()||!firstConversion.allows(events.get(0)))bad("该事件不符合回传重试条件");
-        int n=jdbc.update("UPDATE nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id SET d.status='PENDING',d.attempts=0,d.next_attempt=?,d.message='',d.updated_at=? WHERE d.id=? AND d.status IN ('FAILED','RETRY','READY') AND e.event_name IN ('PageView','ViewContent','CompleteRegistration','InitiateCheckout','Purchase')",now(),now(),id);if(n==0)bad("只有失败、等待重试或待发送的转化可以重试");
+        List<Map<String,Object>> events=jdbc.queryForList("SELECT e.*,p.platform FROM nova_ad_event e JOIN nova_ad_delivery d ON d.event_id=e.id JOIN nova_ad_pixel p ON p.id=d.pixel_id WHERE d.id=?",id);
+        if(events.isEmpty())bad("未找到回传任务");
+        Map<String,Object> event=events.get(0);
+        if(!ConversionPayloadBuilder.canDeliver((String)event.get("platform"),(String)event.get("event_name"))
+            || !firstConversion.allows(event))bad("该事件不符合回传重试条件");
+        int n=jdbc.update("UPDATE nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id SET d.status='PENDING',d.attempts=0,d.next_attempt=?,d.message='',d.updated_at=? WHERE d.id=? AND d.status IN ('FAILED','RETRY','READY') AND e.event_name=?",now(),now(),id,event.get("event_name"));if(n==0)bad("只有失败、等待重试或待发送的转化可以重试");
     }
     /** 返回脱敏的协议预览，方便管理员审核事件格式；IP、UA、点击标识和用户哈希均替换为占位符。 */
     @Override
