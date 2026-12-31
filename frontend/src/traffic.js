@@ -19,10 +19,10 @@ async function boundedFetch(path,options){
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),3000)
   try{return await fetch(path,{...options,signal:abort.signal})}finally{clearTimeout(timer)}
 }
-async function post(path,data={},retry=true){
+async function post(path,data={},retry=true,keepalive=false){
   if(!csrf){const r=await boundedFetch(API+'/api/auth/csrf',{credentials:'include'});csrf=(await r.json()).data?.token;if(!csrf)throw new Error('Tracking unavailable')}
-  const r=await boundedFetch(API+path,{method:'POST',credentials:'include',keepalive:path==='/api/traffic/checkout'||path==='/api/traffic/playback-startup',headers:{'Content-Type':'application/json','X-XSRF-TOKEN':csrf},body:JSON.stringify(data)})
-  if(r.status===403&&retry){csrf=null;return post(path,data,false)}
+  const r=await boundedFetch(API+path,{method:'POST',credentials:'include',keepalive:keepalive||path==='/api/traffic/checkout'||path==='/api/traffic/playback-startup',headers:{'Content-Type':'application/json','X-XSRF-TOKEN':csrf},body:JSON.stringify(data)})
+  if(r.status===403&&retry){csrf=null;return post(path,data,false,keepalive)}
   if(!r.ok)throw new Error('Tracking unavailable')
   return(await r.json()).data
 }
@@ -55,11 +55,22 @@ export function notePlaybackPrompt(dramaId, episode, step) {
   if (!qualityLanding || Number(dramaId) !== initialDrama || episode !== 1 ||
       startupStages.PLAYING != null || promptTimes[step] != null) return
   promptTimes[step] = Math.round(performance.now())
+  // Keep episode two in the original visit's diagnostic-only envelope.
+  // No stage here can establish a first-episode view or playback.
+  if (step.startsWith('NEXT_')) {
+    const group = ['NEXT_DIRECT', 'NEXT_WAIT'].includes(step) ? 'start'
+      : step === 'NEXT_READY' && promptTimes.NEXT_WAIT != null ? 'ready'
+      : ['NEXT_ERROR', 'NEXT_BLOCKED', 'NEXT_PAUSED'].includes(step) ? 'issue'
+      : step === 'NEXT_LEFT' ? 'left' : step === 'NEXT_TAP' ? 'tap'
+      : step === 'NEXT_PLAYING' ? 'playing' : step.startsWith('NEXT_VIEW_') ? 'view' : null
+    if (group) Promise.resolve().then(() => reportPlaybackStartup(dramaId, 1, 'PROMPT', 'next-' + group))
+    return
+  }
   // A release can precede play() within the same handler. Wait until it has
   // returned before deciding whether a separate diagnostic is needed.
   if (step === 'TOUCH' || step === 'RELEASE' || step === 'CANCELLED') {
     const reportGesture = () => {
-      if (promptTimes.TAP == null && promptTimes.SOUND == null && startupStages.PLAYING == null) {
+      if (promptTimes.TAP == null && promptTimes.SOUND == null && startupStages.PLAYING == null && promptTimes.NEXT_SELECTED == null) {
         reportPlaybackStartup(dramaId, episode, 'PROMPT', 'prompt-gesture')
       }
     }
@@ -98,18 +109,21 @@ export function reportPlaybackPageHidden() {
   reportPlaybackStartup(initialDrama, initialEpisode, 'PAGE_HIDDEN')
 }
 
-export async function trackView(dramaId, episode) {
+export async function trackView(dramaId, episode, swiped = false) {
   const key = dramaId + ':' + episode
   if (viewed.has(key)) return
   await start()
   if (!active || viewed.has(key)) return
   viewed.add(key)
   const reportStartup = startupStages.PLAYING !== undefined
+  const reportNext = swiped && episode === 2 && promptTimes.NEXT_PLAYING != null
   try {
-    const event = await post('/api/traffic/view', { dramaId, episode })
+    const event = await post('/api/traffic/view', { dramaId, episode }, true, reportNext)
+    if (reportNext) notePlaybackPrompt(dramaId, 1, event ? 'NEXT_VIEW_OK' : 'NEXT_VIEW_EMPTY')
     if (reportStartup) reportPlaybackStartup(dramaId, episode, event ? 'VIEW_RECORDED' : 'VIEW_EMPTY')
   } catch {
     viewed.delete(key)
+    if (reportNext) notePlaybackPrompt(dramaId, 1, 'NEXT_VIEW_FAILED')
     if (reportStartup) reportPlaybackStartup(dramaId, episode, 'VIEW_FAILED')
   }
 }

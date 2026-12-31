@@ -17,6 +17,36 @@ let hls = null
 let recoveryAttempts = 0
 let startedInline = false
 let nativeFallback, cancelInlineStart
+let swipeSource = ''
+// Keep WebKit's connected media element. A delayed source watcher or a
+// loadedmetadata callback would no longer run in the user's touchend.
+function playSwipe(src) {
+  const video = element.value
+  if (!props.facebookInline || !props.inlineStart || !video?.isConnected || !video.paused ||
+      document.hidden || document.prerendering || !video.canPlayType('application/vnd.apple.mpegurl') ||
+      !src || src === props.src || hls) return false
+  cancelInlineStart?.()
+  swipeSource = src
+  startedInline = true
+  video.autoplay = false
+  video.playsInline = true
+  video.setAttribute('webkit-playsinline', '')
+  video.defaultMuted = video.muted = props.muted
+  video.removeAttribute('crossorigin')
+  video.preload = 'auto'
+  const rejected = () => {
+    if (swipeSource !== src || element.value !== video || !video.paused || video.error) return
+    emit('needs-gesture')
+  }
+  try {
+    video.src = src
+    video.play()?.catch(rejected)
+  } catch {
+    if (video.getAttribute('src') !== src) { swipeSource = ''; return false }
+    rejected()
+  }
+  return true
+}
 function mediaError(error) {
   if (nativeFallback) nativeFallback()
   else emit('error', error)
@@ -122,6 +152,18 @@ watch(() => [props.src, element.value], async ([src, video], _previous, onCleanu
     clearTimeout(gestureTimer)
     stopFrameWatch()
   })
+  if (swipeSource && src === swipeSource) {
+    // playSwipe already assigned this source and started it. Reassigning
+    // src, including the same URL, discards the active play request.
+    startedInline = true
+    gestureTimer = setTimeout(() => {
+      // The viewer may return after WebKit suspended a pending play. Keep a
+      // manual action available even when the timer expires in background.
+      if (!cancelled && !hasPlayed && !video.error) emit('needs-gesture')
+    }, 3500)
+    return
+  }
+  swipeSource = ''
   const sourceUrl = new URL(src, location.href)
   const backendOrigin = new URL(import.meta.env.VITE_API_BASE || location.origin, location.href).origin
   const protectedSource = sourceUrl.origin === backendOrigin && sourceUrl.pathname.startsWith('/api/')
@@ -234,6 +276,7 @@ function playing(event) {
 onBeforeUnmount(destroy)
 // 保持现有续播与观看进度代码使用的原生播放器属性。
 defineExpose({
+  playSwipe,
   get seeking() { return element.value?.seeking ?? false },
   get paused() { return element.value?.paused ?? true },
   get ended() { return element.value?.ended ?? false },

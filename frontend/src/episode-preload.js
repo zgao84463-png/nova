@@ -1,5 +1,5 @@
 // Speculative reads never enter the player, unlock flow, or analytics.
-// On selection the normal stream request rechecks access and picks the current version.
+// Only a swipe from the blocked opener can claim a recent free-episode stream.
 const manifestPattern = /^https:\/\/cdn\.novadramasshort\.com\/nova\/imports\/[\w-]+\/\d+\/hls\/(\d+)\/[a-f0-9]{24}\/index\.m3u8$/
 
 // Vary: Origin separates native HLS without CORS from the prefetch cache entry.
@@ -33,20 +33,64 @@ export function firstVodSegment(manifest) {
   if (parts.length && parts.every(part => /^[\w-]+\.ts$/.test(part))) return parts[0]
 }
 
-export function createEpisodePreloader(base, request = fetch) {
-  let pending, attempted = ''
-  function cancel() {
+export function createEpisodePreloader(base, request = fetch, now = Date.now) {
+  let pending, attempted = '', swipe
+  function cancelWarm() {
     pending?.abort()
     pending = null
   }
+  function cancelSwipe() {
+    if (!swipe) return
+    clearTimeout(swipe.timer)
+    swipe.controller.abort()
+    swipe = null
+  }
+  function cancel() { cancelWarm(); cancelSwipe() }
   function reset() { cancel(); attempted = '' }
-  async function warm(drama, episode, signal) {
-    const options = { signal, priority: 'low', redirect: 'error' }
+  async function authorizedStream(drama, episode, options) {
     const response = await request(base + '/api/dramas/' + drama + '/episodes/' + episode + '/stream', { ...options, credentials: 'include' })
-    if (!response.ok || signal.aborted) return
+    if (!response.ok || options.signal.aborted) return null
     const payload = await response.json()
     const url = payload?.data?.url
-    if (signal.aborted || payload?.code !== 0 || Number(manifestPattern.exec(url)?.[1]) !== episode) return
+    if (options.signal.aborted || payload?.code !== 0 || typeof url !== 'string' ||
+        manifestPattern.exec(url)?.[1] !== String(episode)) return null
+    return payload.data
+  }
+  function fresh(entry) {
+    const age = now() - entry.requested
+    return !entry.controller.signal.aborted && age >= 0 && age <= 300000
+  }
+  // Request only the stream JSON. No media or player competes with episode one.
+  function prepareSwipe(drama, episode) {
+    if (swipe && swipe.drama === drama && swipe.episode === episode) return
+    cancelSwipe()
+    if (!Number.isSafeInteger(drama) || drama <= 0 || !Number.isSafeInteger(episode) || episode <= 0) return
+    const controller = new AbortController()
+    const entry = swipe = { drama, episode, requested: now(), controller }
+    entry.timer = setTimeout(() => controller.abort(), 12000)
+    entry.pending = authorizedStream(drama, episode, {
+      signal: controller.signal, priority: 'low', redirect: 'error', cache: 'no-store'
+    }).catch(() => null).then(stream => {
+      clearTimeout(entry.timer)
+      entry.stream = fresh(entry) ? stream : null
+      return entry.stream
+    })
+  }
+  function takeSwipe(drama, episode) {
+    const entry = swipe
+    if (!entry || entry.drama !== drama || entry.episode !== episode) return null
+    if (!fresh(entry)) { cancelSwipe(); return null }
+    // Transfer ownership before selection resets the old player's preloader.
+    // An unresolved request can still be used by the normal async path.
+    swipe = null
+    if (entry.stream === null) return null
+    return { stream: entry.stream ?? null, pending: entry.pending }
+  }
+  async function warm(drama, episode, signal) {
+    const options = { signal, priority: 'low', redirect: 'error' }
+    const stream = await authorizedStream(drama, episode, options)
+    if (!stream || signal.aborted) return
+    const url = stream.url
     const manifest = await readLimited(await request(url, options), 65536, true)
     const first = firstVodSegment(manifest)
     if (!first || signal.aborted) return
@@ -65,7 +109,7 @@ export function createEpisodePreloader(base, request = fetch) {
     if (attempted === key || left <= 0 || !Number.isFinite(buffered) ||
         video.currentTime < Math.min(6, video.duration / 3) ||
         (!complete && (video.currentTime < 10 || buffered < 8 || connection?.effectiveType === '3g'))) return
-    cancel()
+    cancelWarm()
     attempted = key
     const controller = pending = new AbortController()
     const timer = setTimeout(() => controller.abort(), 12000)
@@ -74,5 +118,5 @@ export function createEpisodePreloader(base, request = fetch) {
       if (pending === controller) pending = null
     })
   }
-  return { sample, cancel, reset }
+  return { sample, prepareSwipe, takeSwipe, cancel, reset }
 }

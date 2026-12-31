@@ -239,6 +239,52 @@ test('inline gestures distinguish a cancelled touch from an ignored or refused r
   }
 })
 
+test('a committed inline swipe can start the next episode once in the actual release handler', () => {
+  for (const cancelable of [true, false]) for (const handled of [true, false]) {
+    let finish
+    const { swipe, event, steps, control, press, changes, offsets } = inlineFixture({
+      settleDuration: () => 260, schedule: callback => { finish = callback; return 1 },
+      onInlineSwipe(direction, release) {
+        assert.equal(release, end)
+        steps.push(direction)
+        return handled
+      }
+    })
+    const end = event(100, 340, 95, { target: control, touches: [], cancelable })
+    press(control)
+    swipe.move(event(100, 340, 75, { target: control }))
+    assert.deepEqual(steps, ['TOUCH', 'PLAY_CONTROL'])
+    swipe.end(end)
+    swipe.end(end)
+    assert.deepEqual(steps, ['TOUCH', 'PLAY_CONTROL', 'RELEASE', 'SWIPE', 'next'])
+    assert.equal(end.prevented, handled && cancelable ? true : undefined)
+    assert.deepEqual(changes, [])
+    assert.equal(swipe.isBusy, !handled)
+    if (handled) assert.equal(finish, undefined)
+    else finish()
+    assert.equal(offsets.at(-1), 0)
+    assert.deepEqual(changes, handled ? [] : ['next'])
+  }
+})
+
+test('the inline swipe shortcut excludes taps, snapbacks, invalid touches and ordinary navigation', () => {
+  for (const mode of ['tap', 'snap', 'previous', 'unavailable', 'cancel', 'blocked', 'multi', 'busy', 'ordinary', 'video']) {
+    const { swipe, event, touch, state, poster, press, release, changes } = inlineFixture({
+      inlineTap: mode !== 'ordinary', onInlineSwipe: () => assert.fail(mode),
+      canSwipe: () => mode !== 'unavailable'
+    })
+    const target = mode === 'video' ? { closest: () => null } : poster
+    const y = mode === 'tap' ? 400 : mode === 'snap' ? 375 : mode === 'previous' ? 600 : 200
+    press(target)
+    swipe.move(event(100, y, 85, { target }))
+    if (mode === 'cancel') swipe.cancel({ type: 'touchcancel' })
+    if (mode === 'blocked') state.blocked = true
+    if (mode === 'multi') swipe.start(event(100, y, 100, { target, touches: [touch(100, y), touch(140, y, 2)] }))
+    release(target, y, 130, mode === 'busy' ? { touches: [touch(145, y, 2)] } : {})
+    assert.deepEqual(changes, ['ordinary', 'video'].includes(mode) ? ['next'] : mode === 'previous' ? ['previous'] : [], mode)
+  }
+})
+
 test('release must belong to the same play surface and cannot be a swipe, pinch or cancelled gesture', () => {
   const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target : null }
   const other = { closest: () => null }

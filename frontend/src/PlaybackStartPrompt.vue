@@ -4,7 +4,7 @@ import { useEventListener, useIntersectionObserver, useMutationObserver, useTime
 import PosterImage from './PosterImage.vue'
 import { useSiteLanguage } from './site-i18n.js'
 
-const props = defineProps({ drama: Object, play: Function, facebook: Boolean, covered: Boolean })
+const props = defineProps({ drama: Object, episode: Number, play: Function, facebook: Boolean, covered: Boolean })
 const emit = defineEmits(['step'])
 const { t } = useSiteLanguage()
 const surface = ref(null), noPoster = ref(false), waiting = ref(false), retry = ref(false)
@@ -158,7 +158,8 @@ onBeforeUnmount(() => { active = null })
         <span v-if="waiting" class="start-spinner" aria-hidden="true"></span>
         <svg v-else-if="retry" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v6h6M3.5 10a8.6 8.6 0 1 1 1.2 7" /></svg>
         <svg v-else ref="icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M4 4.3c0-1.7 1.9-2.7 3.4-1.9l13 7.7a2.2 2.2 0 0 1 0 3.8l-13 7.7A2.25 2.25 0 0 1 4 19.7Z" /></svg>
-        <span aria-live="polite">{{ t(waiting ? 'videoLoading' : retry ? 'retryPlayback' : 'playFirstEpisode') }}</span>
+        <span aria-live="polite">{{ waiting ? t('videoLoading') : retry ? t('retryPlayback') :
+          episode > 1 ? t('playEpisode', { count: episode }) : t('playFirstEpisode') }}</span>
       </span>
       <span class="start-hint" v-if="!waiting && !retry" aria-hidden="true">{{ t('playAnywhere') }}</span>
     </span>

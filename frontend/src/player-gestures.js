@@ -4,7 +4,7 @@ const controlTolerance = 22
 const tapTolerance = 12
 
 // Only the explicitly marked play surface handles taps. Episode access stays in the player.
-export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlineTap = false, onPlayStep = () => {}, onOffset = () => {},
+export function createEpisodeSwipe({ enabled, blocked, onSwipe, onInlineSwipe, onPlayTap, inlineTap = false, onPlayStep = () => {}, onOffset = () => {},
   onPhase = () => {}, canSwipe = () => true, settleDuration = () => 260,
   schedule = setTimeout, unschedule = clearTimeout }) {
   let gesture = null, timer = null, settling = null
@@ -126,6 +126,13 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlin
       return
     }
     report?.(commit ? 'SWIPE' : 'DRAG')
+    // Only a committed, single-finger upward swipe from the inline play
+    // surface can use the same touchend to start the next episode.
+    if (report && commit && direction === 'next' && onInlineSwipe?.(direction, event) === true) {
+      reset()
+      if (event.cancelable) event.preventDefault()
+      return
+    }
     settle(commit ? (dy < 0 ? -active.height : active.height) : 0, commit ? direction : null)
   }
   return { start, move, end, cancel, get isBusy() { return !!settling || !!gesture?.vertical } }

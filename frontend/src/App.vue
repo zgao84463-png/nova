@@ -121,6 +121,9 @@ const videoLoading = ref(false)
 const autoplayBlocked = ref(false)
 const startPrompt = ref(null)
 const preparedFirst = shallowRef(null)
+// A committed swipe can keep the mounted player while changing its source.
+const swipeOrigin = ref('')
+const swipeEpisode = ref(false)
 const video = ref(null)
 const openingDirect = ref(false)
 const directLanding = ref(isFirstEpisodeLanding(new URLSearchParams(location.search)))
@@ -144,7 +147,7 @@ function clearBuffering() {
   buffering.value = false
 }
 watch(videoUrl, url => {
-  if (!url) preparedFirst.value = null
+  if (!url) { preparedFirst.value = null; swipeOrigin.value = '' }
   frameVisible.value = false
   clearBuffering()
 }, { flush: 'sync' })
@@ -394,6 +397,31 @@ let activePlayback = null
 let originalStreamFallback = ''
 let sourceHasPlayed = false
 const nextLoader = createEpisodePreloader(API_BASE)
+function canSwipeFromPrompt() {
+  return facebookInline && promotionPlayback.value && directOpener.value && autoplayBlocked.value &&
+    !sourceHasPlayed && !videoLoading.value && !!videoUrl.value && video.value?.paused &&
+    !document.hidden && !document.prerendering && !playerCovered() && nextEpisode.value?.number === 2 &&
+    (pricing.value.freeEpisodes >= 2 || pricing.value.coinPrice === 0) && canWatchEpisode(2)
+}
+function prepareSwipe() {
+  if (canSwipeFromPrompt()) nextLoader.prepareSwipe(qualityDrama, 2)
+}
+if (facebookInline) {
+  // Wait for the actual episode list and price policy. No episode-two
+  // media is downloaded unless the viewer completes an upward swipe.
+  watch([autoplayBlocked, nextEpisode, pricing, checkoutUser, () => playerCovered()], prepareSwipe, { flush: 'post' })
+}
+function selectFromSwipe() {
+  if (!canSwipeFromPrompt()) return false
+  const ticket = nextLoader.takeSwipe(qualityDrama, 2)
+  void selectEpisode(2, false, null, ticket || {})
+  return true
+}
+function nextStep(step) {
+  if (swipeEpisode.value && promotionPlayback.value && selectedEpisode.value === 2) {
+    notePlaybackPrompt(qualityDrama, 1, step)
+  }
+}
 let lastSaved = -1
 let toastTimer
 let csrfToken
@@ -708,6 +736,7 @@ async function playDrama(drama, initialEpisode = null, early = null) {
   playerExitHistory.enter()
   episodeSwipe.cancel()
   const opening = ++dramaOpenSequence
+  swipeEpisode.value = false
   // 在点击手势内请求整个页面全屏，登录和购买弹窗仍处于同一全屏根节点内。
   // Preserve any transient activation for the Facebook web view's first play.
   // The mobile stage already covers the viewport without the Fullscreen API.
@@ -791,8 +820,11 @@ async function playDrama(drama, initialEpisode = null, early = null) {
     early?.prepared?.cancel()
   }
 }
-async function selectEpisode(number, resume = false, firstStream = null) {
+async function selectEpisode(number, resume = false, firstStream = null, swipe = null) {
   episodeSwipe.cancel()
+  const previousUrl = videoUrl.value
+  if (swipeEpisode.value && !sourceHasPlayed) nextStep('NEXT_LEFT')
+  swipeEpisode.value = !!swipe
   nextLoader.reset()
   sourceHasPlayed = false
   const sequence = ++requestSequence
@@ -818,11 +850,22 @@ async function selectEpisode(number, resume = false, firstStream = null) {
   }
   const user = checkoutUser.value
   const isCurrent = () => requestSequence === sequence && selectedDrama.value?.id === id && checkoutUser.value === user
+  if (swipe) nextStep('NEXT_SELECTED')
   // 与片源接口并行拉取 HLS 解码库，减少“接口返回后再等 chunk”的串行延迟。
   warmHls()
   try {
     notePlaybackStartup(id, number, 'STREAM_REQUESTED')
-    let stream = firstStream ? await firstStream : null
+    // No await or animation before the authorized native play. Changing
+    // the Vue key here would replace the exact element WebKit just allowed.
+    if (swipe?.stream && video.value?.playSwipe(swipe.stream.url)) {
+      swipeOrigin.value = previousUrl
+      attachStream(id, number, swipe.stream)
+      nextStep('NEXT_READY')
+      nextStep('NEXT_DIRECT')
+      return
+    }
+    if (swipe) nextStep('NEXT_WAIT')
+    let stream = swipe?.stream || (swipe?.pending ? await swipe.pending : firstStream ? await firstStream : null)
     if (!isCurrent()) return
     try {
       if (!stream) stream = await api(`/api/dramas/${id}/episodes/${number}/stream`, { priority: 'high' })
@@ -841,7 +884,10 @@ async function selectEpisode(number, resume = false, firstStream = null) {
         if (isCurrent()) wallet.value = account
       } catch { /* The stream request already authorized playback. */ }
     }
-    if (isCurrent()) attachStream(id, number, stream)
+    if (isCurrent()) {
+      attachStream(id, number, stream)
+      nextStep('NEXT_READY')
+    }
   } catch (e) {
     if (isCurrent() && e.status === 409) {
       try {
@@ -851,6 +897,7 @@ async function selectEpisode(number, resume = false, firstStream = null) {
       if (isCurrent() && rechargeForSkippedEpisode(number)) return
     }
     if (isCurrent()) {
+      nextStep('NEXT_ERROR')
       if (e.status === 402) openBilling()
       else {
         reportPlaybackStartup(id, number, 'STREAM_ERROR')
@@ -861,6 +908,7 @@ async function selectEpisode(number, resume = false, firstStream = null) {
   finally { if (requestSequence === sequence) videoLoading.value = false }
 }
 function onMetadata() {
+  nextStep('NEXT_METADATA')
   onPlaybackStartupStage('METADATA')
   if (video.value && resumeSeconds > 0 && resumeSeconds < video.value.duration - 2) video.value.currentTime = resumeSeconds
   resumeSeconds = 0
@@ -869,18 +917,23 @@ const quality = qualityLanding ? qualityWindow(onPlaybackStartupStage, flushQual
 function onPlaybackStartupStage(stage) {
   if (!videoUrl.value || !activePlayback || activePlayback.dramaId !== selectedDrama.value?.id || activePlayback.episode !== selectedEpisode.value) return
   if (stage === 'BLOCKED') {
-    clearBuffering()
-    autoplayBlocked.value = true
+    showStartPrompt()
   }
   notePlaybackStartup(activePlayback.dramaId, activePlayback.episode, stage)
   // 画面已经出来，播放加载完成；这时再在后台预热支付表单。
   if (stage === 'PLAYING') scheduleBillingPreload()
+}
+function showStartPrompt() {
+  clearBuffering()
+  autoplayBlocked.value = true
+  nextStep('NEXT_BLOCKED')
 }
 function playerCovered() {
   return exitRecommendationsOpen.value || showLogin.value || showBilling.value || showBatch.value ||
     !!legal.value || !!shareData.value || commentsOpen.value || mobilePicker.value?.isOpen
 }
 function onPromptStep(step) {
+  if (step === 'TAP' || step === 'SOUND') nextStep('NEXT_TAP')
   if (facebookInline && promotionPlayback.value && directOpener.value) {
     notePlaybackPrompt(selectedDrama.value.id, selectedEpisode.value, step)
   }
@@ -900,9 +953,10 @@ function onPlaybackPlaying(nativeEvent = false) {
   // A seek or tab restore may resume watch time, but cannot establish first playback.
   if (nativeEvent) {
     sourceHasPlayed = true
+    nextStep('NEXT_PLAYING')
     onPlaybackStartupStage('PLAYING')
     if (!document.hidden && activePlayback.dramaId === qualityDrama && activePlayback.episode === 1) quality?.playing()
-    void trackView(activePlayback.dramaId, activePlayback.episode)
+    void trackView(activePlayback.dramaId, activePlayback.episode, swipeEpisode.value)
   }
   if (sourceHasPlayed) watchTracker.playing(activePlayback)
 }
@@ -927,7 +981,16 @@ function onTimeUpdate() {
   const bucket = Math.floor((video.value?.currentTime || 0) / 10)
   if (bucket > 0 && bucket !== lastSaved) { lastSaved = bucket; void saveProgress() }
 }
-function closePlayer() { quality?.finish(); nextLoader.reset(); exitRecommendationsOpen.value = false; const movingBack = playerExitHistory.finish(); watchTracker.end('CLOSE'); episodeSwipe.cancel(); commentsOpen.value = false; commentedPlayer = null; shareData.value = null; sharedPlayer = null; void saveProgress(); requestSequence++; dramaOpenSequence++; selectedDrama.value = null; videoUrl.value = ''; videoLoading.value = false; showBilling.value = false; leavePlayerFullscreen(); scheduleBillingPreload(); return movingBack }
+function closePlayer() {
+  if (!sourceHasPlayed) nextStep('NEXT_LEFT')
+  swipeEpisode.value = false
+  quality?.finish(); nextLoader.reset(); exitRecommendationsOpen.value = false
+  const movingBack = playerExitHistory.finish()
+  watchTracker.end('CLOSE'); episodeSwipe.cancel(); commentsOpen.value = false; commentedPlayer = null
+  shareData.value = null; sharedPlayer = null; void saveProgress(); requestSequence++; dramaOpenSequence++
+  selectedDrama.value = null; videoUrl.value = ''; videoLoading.value = false; showBilling.value = false
+  leavePlayerFullscreen(); scheduleBillingPreload(); return movingBack
+}
 function leavePlayerToHome() { homeAfterPlayerExit = true; if (!closePlayer()) { homeAfterPlayerExit = false; navigate('首页') } }
 function requestPlayerExit() {
   if (!selectedDrama.value) return
@@ -947,6 +1010,7 @@ function onPlaybackWaiting() {
   }, 400)
 }
 function onPlaybackPause() {
+  if (!sourceHasPlayed) nextStep('NEXT_PAUSED')
   if (facebookInline && video.value?.paused) startPrompt.value?.interrupt()
   quality?.finish(); clearBuffering(); watchTracker.pause(); void saveProgress()
 }
@@ -958,6 +1022,7 @@ function retryPlayback() {
   return selectEpisode(selectedEpisode.value, true)
 }
 function onPlaybackError() {
+  nextStep('NEXT_ERROR')
   quality?.finish()
   clearBuffering()
   nextLoader.cancel()
@@ -977,14 +1042,21 @@ function onPlaybackError() {
   videoError.value = t('videoFailed')
 }
 function onWatchVisibility() {
-  if (document.visibilityState === 'hidden') { quality?.finish(); nextLoader.reset(); reportPlaybackPageHidden(); watchTracker.end('BACKGROUND') }
-  else if (video.value && !video.value.paused) onPlaybackPlaying()
+  if (document.visibilityState === 'hidden') {
+    if (!sourceHasPlayed) nextStep('NEXT_LEFT')
+    quality?.finish(); nextLoader.reset(); reportPlaybackPageHidden(); watchTracker.end('BACKGROUND')
+  } else if (video.value && !video.value.paused) onPlaybackPlaying()
+  else prepareSwipe()
 }
-function onWatchPageHide() { quality?.finish(); nextLoader.reset(); reportPlaybackPageHidden(); watchTracker.end('PAGE_LEAVE') }
+function onWatchPageHide() {
+  if (!sourceHasPlayed) nextStep('NEXT_LEFT')
+  quality?.finish(); nextLoader.reset(); reportPlaybackPageHidden(); watchTracker.end('PAGE_LEAVE')
+}
 const episodeSwipe = createEpisodeSwipe({
   enabled: () => matchMedia('(max-width: 980px)').matches && !!selectedDrama.value,
   blocked: () => videoLoading.value || playerCovered(),
   inlineTap: facebookInline,
+  onInlineSwipe: selectFromSwipe,
   onPlayStep: onPromptStep,
   onPlayTap: (target, event) => startPrompt.value?.startFromTouch(target, event),
   onOffset: value => { swipeOffset.value = value },
@@ -1303,8 +1375,8 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
           <div class="episode-track" :class="'episode-' + swipePhase" :style="{ '--episode-drag': swipeOffset + 'px' }">
           <div v-if="previousEpisode" class="episode-preview episode-preview-previous" aria-hidden="true"><img :src="imageUrl(selectedDrama.image)" alt="" /><div><strong>{{ displayTitle(selectedDrama) }}</strong><span>EP.{{ previousEpisode.number }}</span></div></div>
           <div class="player-screen">
-          <HlsPlayer v-if="videoUrl" ref="video" :key="videoUrl" :src="videoUrl" :poster="directOpener ? undefined : imageUrl(selectedDrama.image)" :muted="playbackMuted" autoplay
-            :prepared-video="preparedFirst" :promotion-playback="promotionPlayback" :facebook-inline="facebookInline" :inline-start="inlineStart && promotionPlayback && directOpener" @needs-gesture="autoplayBlocked = true"
+          <HlsPlayer v-if="videoUrl" ref="video" :key="swipeOrigin || videoUrl" :src="videoUrl" :poster="directOpener || swipeEpisode ? undefined : imageUrl(selectedDrama.image)" :muted="playbackMuted" autoplay
+            :prepared-video="preparedFirst" :promotion-playback="promotionPlayback" :facebook-inline="facebookInline" :inline-start="inlineStart && promotionPlayback && (directOpener || swipeEpisode)" @needs-gesture="showStartPrompt"
             @first-frame="frameVisible = true" @mutedchange="playbackMuted = $event" @loadedmetadata="onMetadata" @startup="onPlaybackStartupStage"
             @timeupdate="onTimeUpdate" @playing="onPlaybackPlaying(true)" @pause="onPlaybackPause" @waiting="onPlaybackWaiting" @seeking="quality?.finish(); watchTracker.waiting()" @seeked="onPlaybackSeeked" @error="onPlaybackError" @ended="onEpisodeEnded" />
           <template v-else-if="!startingPlayback"><img v-if="selectedDrama.image" :src="imageUrl(selectedDrama.image)" :alt="displayTitle(selectedDrama)" /><div class="player-gradient"></div></template>
@@ -1317,7 +1389,8 @@ onUnmounted(() => { billingPreloadDisposed = true; paymentRecovery.dispose(); do
             <div v-if="episodeLocked && episodes.length" class="billing-locked-prompt"><template v-if="currentUser || guestCheckoutEnabled"><p v-if="videoError" role="alert">{{ videoError }}</p><button v-if="videoError" class="primary-button" :disabled="unlockBusy || videoLoading" @click="unlockEpisode">{{ unlockBusy || videoLoading ? bt('processing') : 'Try again' }}</button><button v-else class="primary-button" :disabled="paymentReturn.busy" @click="openBilling()">{{ paymentReturn.orderId ? 'Check payment status' : bt('recharge') }}</button></template><template v-else><span aria-hidden="true">✦</span><h3>Sign in to continue</h3><p>Create an account or sign in to unlock this episode and keep your purchases across devices.</p><button class="primary-button" @click="requireMember()">Sign in / Create account</button></template></div>
             <template v-else><p role="alert">{{ videoError }}</p><button class="ghost-button" @click="retryPlayback">{{ t('retryPlayback') }}</button></template>
           </div>
-          <PlaybackStartPrompt v-else-if="autoplayBlocked && videoUrl && promotionPlayback && directOpener" ref="startPrompt"
+          <PlaybackStartPrompt v-else-if="autoplayBlocked && videoUrl && promotionPlayback && (directOpener || swipeEpisode)" ref="startPrompt"
+            :episode="selectedEpisode"
             :facebook="facebookInline" :covered="!!playerCovered()" @step="onPromptStep"
             :key="videoUrl" :drama="selectedDrama" :play="playAfterAutoplayBlocked" />
           <div v-else-if="autoplayBlocked && videoUrl" class="player-prompt autoplay-prompt">

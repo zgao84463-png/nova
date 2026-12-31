@@ -491,6 +491,12 @@ const extraMessages = {
     "第1話を再生",
     "1화 재생"
   ],
+  "playEpisode": [
+    "播放第 {count} 集",
+    "Play Episode {count}",
+    "第{count}話を再生",
+    "{count}화 재생"
+  ],
   "playAnywhere": [
     "轻触画面任意位置播放",
     "Tap anywhere on the video",

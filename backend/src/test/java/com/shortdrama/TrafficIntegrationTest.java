@@ -357,6 +357,47 @@ class TrafficIntegrationTest {
             "AND playing_ms IS NULL AND frame_ms IS NULL AND blocked=FALSE AND failed=FALSE",Integer.class,id));
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event WHERE visit_id=? AND event_name='ViewContent'",Integer.class,id));
     }
+    @Test void nextEpisodePromptCannotTurnABlockedLandingIntoAPlayOrAView() throws Exception {
+        Map<String,Object> link=link(product());
+        req.removeHeader("User-Agent");
+        req.addHeader("User-Agent","iPhone [FBAN/FBIOS;FBAV/500.0;]");
+        String id=(String)traffic.visit(req,res,map("trafficId",link.get("traffic_id"),"quality",true,
+            "landingDrama",link.get("drama_id"))).get("visitId");
+        MockHttpSession owner=(MockHttpSession)req.getSession();
+        String url="/api/traffic/playback-startup";
+        Map<String,Object> report=map("visitId",id,"dramaId",link.get("drama_id"),"episode",1,
+            "outcome","AUTOPLAY_BLOCKED","elapsedMs",810,"stages",map("BLOCKED",810));
+        mvc.perform(post(url).with(csrf()).session(owner).contentType("application/json")
+            .content(json.writeValueAsString(report))).andExpect(status().isOk());
+        String qualityRow="SELECT * FROM nova_playback_quality WHERE visit_id=?";
+        Map<String,Object> blocked=jdbc.queryForMap(qualityRow,id);
+        assertNull(blocked.get("playing_ms"));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_playback_quality WHERE visit_id=? AND blocked=TRUE",Integer.class,id));
+
+        report.put("outcome","PROMPT");
+        report.put("elapsedMs",5000);
+        for(Map<String,Object> next:Arrays.asList(
+            map("NEXT_WAIT",1520,"NEXT_ERROR",3100,"NEXT_LEFT",4500),
+            map("NEXT_DIRECT",1520,"NEXT_READY",1790,"NEXT_METADATA",1920,"NEXT_BLOCKED",1930,
+                "NEXT_TAP",2200,"NEXT_PLAYING",2300,"NEXT_VIEW_OK",2500,"NEXT_PAUSED",5000),
+            map("NEXT_READY",1900,"NEXT_PLAYING",2500,"NEXT_VIEW_EMPTY",2700),
+            map("NEXT_READY",1900,"NEXT_PLAYING",2500,"NEXT_VIEW_FAILED",3000))) {
+            Map<String,Object> times=map("MOUNT",820,"SWIPE",1250,"NEXT_SELECTED",1510);
+            times.putAll(next);
+            report.put("prompt",times);
+            mvc.perform(post(url).with(csrf()).session(owner).contentType("application/json")
+                .content(json.writeValueAsString(report))).andExpect(status().isOk());
+            verify(logs).record(eq("INFO"),eq("PLAYBACK"),eq("PlaybackStartup"),argThat(message ->
+                message.contains("visit="+id) && message.contains("episode=1 outcome=PROMPT")
+                    && times.entrySet().stream().allMatch(entry -> message.contains(entry.toString()))),
+                isNull(),eq(0),eq(5000L));
+        }
+        report.put("prompt",map("NEXT_PLAYING",5001));
+        mvc.perform(post(url).with(csrf()).session(owner).contentType("application/json")
+            .content(json.writeValueAsString(report))).andExpect(status().isBadRequest());
+        assertEquals(blocked,jdbc.queryForMap(qualityRow,id));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event WHERE visit_id=? AND event_name='ViewContent'",Integer.class,id));
+    }
     @Test void startupReportsRequireTheVisitsOwnerAndDoNotCreatePlayEvents() throws Exception {
         Map<String, Object> link = link(product());
         req.removeHeader("User-Agent");

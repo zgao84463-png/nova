@@ -554,12 +554,180 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
   } finally { await context.close() }
 }
 
+// Exercise the source switch on the same call stack as touchend. No native
+// media URL is assigned: even WebKit's out-of-process loader stays offline.
+async function verifyNextSwipe(browser, mode) {
+  const paid = mode === 'paid', wait = mode === 'waiting', retry = mode === 'rejected'
+  const streamPath = '/api/dramas/886/episodes/2/stream'
+  const second = 'https://cdn.novadramasshort.com/nova/imports/test/886/hls/2/' + 'c'.repeat(24) + '/index.m3u8'
+  const detail = { ...drama, episodes: 2, episodeList: [...drama.episodeList, { number: 2, title: 'Episode 2' }],
+    pricing: { ...drama.pricing, freeEpisodes: paid ? 1 : 2 } }
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0;]' })
+  let grant
+  const pending = new Promise(resolve => { grant = resolve })
+  try {
+    await context.addInitScript(({ first, second, retry }) => {
+      const state = window.swipeFixture = { attempts: [], assigned: 0, releasing: false }
+      const read = Response.prototype.json
+      Response.prototype.json = async function () {
+        const body = await read.call(this)
+        if (body?.data?.url === second) state.authorized = true
+        return body
+      }
+      const media = HTMLMediaElement.prototype, attr = media.getAttribute
+      media.canPlayType = () => 'maybe'
+      media.getAttribute = function (key) {
+        return key === 'src' && this.fixtureURL ? this.fixtureURL : attr.call(this, key)
+      }
+      let original
+      Object.defineProperty(media, 'src', {
+        configurable: true,
+        get() { return this.fixtureURL || '' },
+        set(value) {
+          this.fixtureURL = value
+          if (value === second) state.assigned++
+        }
+      })
+      media.play = function () {
+        if (this.src === first) original = this
+        state.attempts.push({ src: this.src, synchronous: state.releasing, same: this === original,
+          connected: this.isConnected, muted: this.muted })
+        if (this.src === first || (retry && state.attempts.length === 2)) {
+          return Promise.reject(new DOMException('Fixture policy', 'NotAllowedError'))
+        }
+        // Resolving play() alone must never count as playing.
+        return Promise.resolve()
+      }
+    }, { first: standardFirst, second, retry })
+    const page = await context.newPage(), errors = [], requests = [], diagnostics = [], views = [], watches = []
+    page.setDefaultTimeout(8000)
+    page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/*', async route => {
+      const request = route.request(), url = new URL(request.url()), path = url.pathname
+      if (url.origin !== new URL(origin).origin) {
+        if (/\.(m3u8|ts|mp4)$/.test(path)) errors.push('Unexpected media fetch ' + path)
+        return route.abort()
+      }
+      if (!path.startsWith('/api/')) return route.continue()
+      requests.push(path)
+      if (path === streamPath && wait) await pending
+      if (path === '/api/traffic/playback-startup') diagnostics.push(request.postDataJSON())
+      if (path === '/api/traffic/view') views.push(request.postDataJSON())
+      if (path === '/api/me/playback') watches.push(request.postDataJSON())
+      if (path === '/api/client-errors') errors.push(request.postDataJSON().message)
+      const data = {
+        '/api/auth/me': { authenticated: false, firstStream: { dramaId: 886, url: standardFirst } },
+        '/api/auth/csrf': { token: 'fixture' },
+        '/api/home': { hero: { items: [detail] }, sections: [] },
+        '/api/dramas/genres': [],
+        '/api/dramas/886': detail,
+        '/api/dramas/886/engagement': { liked: false, likeCount: 0, favoriteCount: 0 },
+        '/api/dramas/886/comments': { items: [], total: 0 },
+        '/api/dramas/886/episodes/1/stream': { url: standardFirst },
+        [streamPath]: { url: second },
+        '/api/traffic/visit': { attributed: true, visitId },
+        '/api/traffic/view': 'episode-two-view'
+      }
+      await route.fulfill({ status: 200, json: { code: 0, data: data[path] } })
+    })
+    const until = async (condition, message) => {
+      const deadline = Date.now() + 6000
+      while (!condition() && Date.now() < deadline) await page.waitForTimeout(25)
+      assert.ok(condition(), mode + ': ' + message + ' ' + errors.join(', '))
+    }
+    const snapshot = key => diagnostics.find(row => row.outcome === 'PROMPT' && row.prompt?.[key] != null)
+    const streams = () => requests.filter(path => path === streamPath).length
+    const attempts = () => page.evaluate(() => window.swipeFixture.attempts)
+    await page.goto(origin + '/?traffic_id=fixture&drama=886&episode=1', { waitUntil: 'domcontentloaded' })
+    const surface = page.locator('.start-surface')
+    await surface.waitFor({ state: 'visible' })
+    await page.locator('.watch-episode-navigation button:last-child:enabled').waitFor({ state: 'attached' })
+    await until(() => snapshot('VISIBLE') && (paid || streams()), 'missing blocked prompt or authorization')
+    if (!paid && !wait) await page.waitForFunction(() => window.swipeFixture.authorized)
+    assert.equal(streams(), paid ? 0 : 1)
+    assert.equal(await page.evaluate(() => window.swipeFixture.assigned), 0, 'only JSON may be prefetched')
+    assert.deepEqual((await attempts()).map(a => a.src), [standardFirst])
+    await surface.evaluate(el => {
+      // The same sequence runs under Chromium and WebKit without CDP.
+      for (const [type, y] of [['touchstart', 560], ['touchmove', 330], ['touchend', 275]]) {
+        const touch = { identifier: 5, clientX: 95, clientY: y }
+        const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+          touches: type === 'touchend' ? [] : [touch], changedTouches: [touch]
+        })
+        window.swipeFixture.releasing = type === 'touchend'
+        try { el.dispatchEvent(event) } finally { window.swipeFixture.releasing = false }
+      }
+    })
+    if (paid) {
+      await page.locator('.billing-locked-prompt').waitFor({ state: 'attached' })
+      assert.equal(streams(), 0)
+      assert.equal((await attempts()).length, 1)
+      assert.equal(await page.evaluate(() => window.swipeFixture.assigned), 0)
+      assert.ok(!snapshot('NEXT_SELECTED'))
+    } else {
+      await until(() => snapshot(wait ? 'NEXT_WAIT' : 'NEXT_DIRECT'), 'missing swipe decision')
+      if (wait) {
+        assert.equal((await attempts()).length, 1)
+        assert.equal(streams(), 1)
+        grant()
+      }
+      await page.waitForFunction(() => window.swipeFixture.attempts.length >= 2)
+      const attempt = (await attempts())[1]
+      assert.equal(attempt.src, second)
+      assert.equal(attempt.synchronous, !wait)
+      assert.ok(attempt.connected && attempt.muted)
+      if (!wait) assert.ok(attempt.same, 'the connected first video must be reused')
+      if (retry) {
+        await page.getByRole('button', { name: 'Play Episode 2', exact: true }).waitFor()
+        assert.equal((await attempts()).length, 2)
+        await surface.tap({ position: { x: 36, y: 225 } })
+        await until(() => snapshot('NEXT_TAP'), 'missing episode two tap')
+      }
+      const video = page.locator('.player-screen video')
+      await video.dispatchEvent('loadedmetadata')
+      assert.equal((await attempts()).length, retry ? 3 : 2, 'metadata cannot trigger a duplicate play')
+      assert.equal(await page.evaluate(() => window.swipeFixture.assigned), 1)
+    }
+    assert.deepEqual(views, [])
+    assert.deepEqual(watches, [])
+    assert.ok(!snapshot('NEXT_PLAYING'))
+    if (!paid) {
+      await page.locator('.player-screen video').evaluate(video => {
+        Object.defineProperty(video, 'paused', { configurable: true, value: false })
+        video.dispatchEvent(new Event('playing'))
+      })
+      await until(() => snapshot('NEXT_VIEW_OK') && watches.length, 'missing episode two view or watch')
+      const { prompt } = snapshot('NEXT_VIEW_OK')
+      assert.ok(prompt.SWIPE <= prompt.NEXT_SELECTED && prompt.NEXT_SELECTED <= prompt.NEXT_READY)
+      assert.ok(prompt.NEXT_READY <= prompt.NEXT_PLAYING && prompt.NEXT_PLAYING <= prompt.NEXT_VIEW_OK)
+      assert.equal(prompt.NEXT_WAIT != null, wait)
+      assert.equal(prompt.NEXT_DIRECT != null, !wait)
+      if (retry) assert.ok(prompt.NEXT_BLOCKED <= prompt.NEXT_TAP && prompt.NEXT_TAP <= prompt.NEXT_PLAYING)
+      assert.equal(streams(), 1)
+      assert.deepEqual(views, [{ dramaId: 886, episode: 2 }])
+      assert.deepEqual(watches.map(w => [w.dramaId, w.episode, w.event]), [[886, 2, 'START']])
+      await surface.waitFor({ state: 'hidden' })
+    }
+    assert.ok(diagnostics.every(d => d.visitId === visitId && d.episode === 1 &&
+      d.stages.MANUAL_PLAY == null && d.stages.PLAYING == null && d.outcome !== 'VIEW_RECORDED'))
+    assert.ok(!requests.some(path => path.endsWith('/unlock')))
+    assert.deepEqual(errors, [])
+  } finally {
+    grant()
+    await context.close()
+  }
+}
+
 async function main() {
   const engine = process.env.PLAYWRIGHT_BROWSER === 'webkit' ? webkit : chromium
   const exe = process.env.PLAYWRIGHT_EXECUTABLE_PATH
   const browser = await engine.launch(exe ? { executablePath: exe, headless: true }
     : engine === chromium ? { channel: 'chrome', headless: true } : {})
   try {
+    for (const mode of ['direct', 'rejected', 'waiting', 'paid']) await verifyNextSwipe(browser, mode)
+    console.log('Verified episode two swipe, rejection recovery, pending authorization and paid access isolation.')
+    if (process.env.PLAYBACK_SWIPE_ONLY === '1') return
     for (const options of [{rejectedAttempts:0,action:'focusOnly',hidden:true},
       {rejectedAttempts:0,action:'lateLayout'}, {rejectedAttempts:0,action:'viewport'},
       {rejectedAttempts:0,action:'prepared'}, {rejectedAttempts:1,action:'prepared'},
