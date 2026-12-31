@@ -25,8 +25,20 @@ public final class SubmittedCardPayment {
             " AND EXISTS (SELECT 1 FROM nova_stripe_checkout checkout WHERE checkout.order_id=o.id" +
             " AND checkout.environment=f.environment)";
 
-    public static final String CONDITION =
-            "o.mode IN ('stripe','stripe_test') AND "+activePurchase("o")+" AND o.price_minor>0" +
+    /** The payment success tile on the Orders page requires evidence of submission. */
+    public static final String CONDITION = activeOrders(false);
+
+    /** Other checkout reports also include verified session expiry, once per order. */
+    public static final String CHECKOUT_ORDER = activeOrders(true);
+
+    private static String activeOrders(boolean includeExpired) {
+        // Local EXPIRED status alone can be an unsubmitted order timeout.
+        // Match the provider's session event in the same environment, even
+        // when the order was cancelled or had other attempts before expiry.
+        String expiry = includeExpired
+            ? " OR (f.source='STRIPE' AND (f.stage='SESSION_EXPIRED' OR f.event_type='checkout.session.expired' OR f.code='checkout_expired'))"
+            : "";
+        return "o.mode IN ('stripe','stripe_test') AND "+activePurchase("o")+" AND o.price_minor>0" +
             " AND (o.status='PAID' OR EXISTS (" +
             "SELECT 1 FROM nova_payment_failure f WHERE f.order_id=o.id" +
             " AND f.environment=CASE WHEN o.mode='stripe_test' THEN 'test' ELSE 'live' END" +
@@ -35,10 +47,11 @@ public final class SubmittedCardPayment {
             " AND f.payment_intent_id REGEXP '^pi_[A-Za-z0-9]+$') OR" +
             " (f.event_type='invoice.payment_failed' AND (f.error_type='card_error' OR f.decline_code<>'')) OR" +
             " (f.event_type='invoice.payment_action_required' AND f.payment_intent_id REGEXP '^pi_[A-Za-z0-9]+$')))" +
-            " OR (" + BROWSER_CONFIRMATION + "))))";
+            " OR (" + BROWSER_CONFIRMATION + ")" + expiry + ")))";
+    }
 
-    /** Counts settled orders and unpaid orders with evidence of a payment submission. Uses the order alias o. */
-    public static final String STATISTICAL_ORDER = "(o.status='PAID' OR (" + CONDITION + "))";
+    /** The order funnel also retains paid orders from other payment methods. */
+    public static final String STATISTICAL_ORDER = "(o.status='PAID' OR (" + CHECKOUT_ORDER + "))";
 
     /** The original checkout order supplies scope for failures before a renewal order exists. */
     public static final String RENEWAL_FACTS =

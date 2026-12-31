@@ -173,6 +173,61 @@ class TrafficAnalyticsIntegrationTest {
         assertEquals(2,n(link,"orders"));
         assertEquals(1,n(link,"checkoutUsers"));
     }
+    private void checkoutExpired(String orderId,String environment){
+        LocalDateTime at=date.atTime(18,0);
+        jdbc.update("INSERT INTO nova_payment_failure(dedupe_key,order_id,environment,source,stage,event_type,code,currency,reason,advice,happened_at,created_at) "+
+            "VALUES (?,?,?,'STRIPE','SESSION_EXPIRED','checkout.session.expired','checkout_expired','USD','fixture','fixture',?,?)",
+            uuid(),orderId,environment,at,at);
+    }
+    @Test void checkoutExpiryAppearsOnceInTrafficOrdersAndLinkCountsWithoutAddingRevenue(){
+        Map<String,Object> before=summary(analytics.report(filter));
+        String paid=order("stripe","USD","PAID",date.atTime(8,0),date.atTime(8,1));
+        String declined=order("stripe","USD","EXPIRED",date.atTime(9,0),null);
+        jdbc.update("INSERT INTO nova_payment_failure(dedupe_key,order_id,environment,source,stage,event_type,payment_intent_id,reason,advice,happened_at,created_at) "+
+            "VALUES (?,?,'live','STRIPE','INITIAL','payment_intent.payment_failed','pi_declined','fixture','fixture',?,?)",
+            uuid(),declined,date.atTime(16,1),date.atTime(16,1));
+        checkoutExpired(declined,"live");
+        subject="analytics-"+uuid();
+        String expired=order("stripe","USD","EXPIRED",date.atTime(10,0),null);
+        checkoutExpired(expired,"live");
+        checkoutExpired(expired,"live");
+        subject="analytics-"+uuid();
+        checkoutExpired(order("stripe","USD","EXPIRED",date.atTime(11,0),null),"test");
+        order("stripe","USD","PENDING",date.atTime(12,0),null);
+        order("stripe","USD","EXPIRED",date.atTime(13,0),null);
+
+        filter.put("linkId",String.valueOf(l1));
+        Map<String,Object> link=traffic.links(date.toString(),date.toString(),"facebook",operator+"甲").get(0);
+        Map<String,Object> report=summary(analytics.report(filter));
+        assertEquals(n(before,"firstChargeAttempts")+3,n(report,"firstChargeAttempts"));
+        assertEquals(n(before,"firstChargePaid")+1,n(report,"firstChargePaid"));
+        filter.put("initialPaymentsOnly","true");
+        Map<String,Object> scoped=summary(analytics.report(filter));
+        for(Map<String,Object> row:Arrays.asList(link,report,scoped)){
+            assertEquals(3,n(row,"orders"));
+            assertEquals(2,n(row,"checkoutUsers"));
+            assertEquals(1,n(row,"paidOrders"));
+            assertEquals(1,n(row,"paidUsers"));
+            assertEquals(500,n(row,"revenueMinor"));
+        }
+        assertEquals(3,n(scoped,"firstChargeAttempts"));
+        assertEquals(1,n(scoped,"firstChargePaid"));
+        filter.put("type","orders");
+        assertEquals(3,n(analytics.details(filter),"total"));
+        filter.put("status","EXPIRED");
+        Map<String,Object> expiredPage=analytics.details(filter);
+        assertEquals(2,n(expiredPage,"total"));
+        assertTrue(items(expiredPage).stream().anyMatch(r->declined.equals(r.get("id"))));
+        Map<String,Object> row=items(expiredPage).stream().filter(r->expired.equals(r.get("id"))).findFirst().orElseThrow(AssertionError::new);
+        assertEquals("checkout_expired",row.get("failure_code"));
+        assertEquals(true,row.get("failure_expired"));
+        assertEquals(2,n(row,"failure_records"));
+        filter.remove("status");
+        filter.put("dateField","paid");
+        Map<String,Object> receipts=analytics.details(filter);
+        assertEquals(1,n(receipts,"total"));
+        assertEquals(paid,items(receipts).get(0).get("id"));
+    }
     @Test void multipleReportsStayOnOneOrderWithExpiryLastAndNoRawBrowserText(){
         String failed=order("stripe","USD","CANCELLED",date.atTime(9,0),null);
         String paid=order("stripe","USD","PAID",date.atTime(10,0),date.atTime(10,1));
@@ -581,6 +636,22 @@ class TrafficAnalyticsIntegrationTest {
         assertEquals(1,n(summary(analytics.report(filter)),"paidOrders"));
         assertEquals(v1,jdbc.queryForObject("SELECT visit_id FROM nova_ad_order WHERE order_id=?",String.class,real));
         assertThrows(ResponseStatusException.class,()->manual.assign(subject,op,1,2,"不能重复",site));
+
+        // A later unlinked order inherits the manual owner; the real click above keeps its own link.
+        String expired=charge("stripe","USD","EXPIRED","INITIAL",null,date.atTime(10,30),null);
+        checkoutExpired(expired,"live");
+        filter.put("initialPaymentsOnly","true");
+        Map<String,Object> manualTotals=summary(analytics.report(filter));
+        assertEquals(2,n(manualTotals,"orders"));
+        assertEquals(1,n(manualTotals,"checkoutUsers"));
+        assertEquals(2,n(manualTotals,"firstChargeAttempts"));
+        assertEquals(1,n(manualTotals,"firstChargePaid"));
+        assertEquals(1,n(manualTotals,"paidOrders"));
+        assertEquals(500,n(manualTotals,"revenueMinor"));
+        filter.put("status","EXPIRED");
+        Map<String,Object> manualExpired=analytics.details(filter);
+        assertEquals(1,n(manualExpired,"total"));
+        assertEquals(expired,items(manualExpired).get(0).get("id"));
     }
     @Test void rememberOnlyServerValidatedVisitsAndPreserveFirstTouch(){
         jdbc.update("INSERT INTO nova_ad_visitor(id,first_visit,last_visit,consent,updated_at) VALUES (?,?,?,TRUE,UTC_TIMESTAMP(3))",visitor,v1,v2);

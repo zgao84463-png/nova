@@ -50,7 +50,7 @@ const cards = computed(() => {
     [Wallet, '本站收款额', money(t.grossMinor, currency.value), '按付款时间 · 未扣除退款及手续费', metricTone('income',t.grossMinor)],
     [CreditCard, '已付订单', t.paid + ' 笔', '含自动续费 ' + t.renewals + ' 笔', metricTone('orders',t.paid)],
     [RotateCcw, '自动续费额', money(t.renewalMinor, currency.value), '已计入本站收款额', metricTone('income',t.renewalMinor)],
-    [Activity, '主动支付成功率', rate(t.converted, t.submitted), '已付 ' + t.converted + ' / 已提交 ' + t.submitted + ' 笔', metricTone('rate',t.submitted ? t.converted : null)]
+    [Activity, '主动支付成功率', rate(t.converted, t.submitted), '已付 ' + t.converted + ' / 主动订单 ' + t.submitted + ' 笔', metricTone('rate',t.submitted ? t.converted : null)]
   ]
 })
 const accountErrors = computed(() => account.value?.errors.join('，'))
@@ -272,7 +272,7 @@ onBeforeUnmount(() => {
         <div class="sm-grid">
           <article class="sm-panel">
             <StripeTrend :rows="report.rows" :currency="currency" :night="night"/>
-            <p class="sm-foot">主动支付按创建日统计有提交凭据的订单，同一单重试只算一笔。自动续费单独统计。</p>
+            <p class="sm-foot">主动订单按创建日统计，含已提交支付和仅会话过期的订单。同一单重试只算一笔，自动续费单独统计。</p>
           </article>
           <article class="sm-panel">
             <h3><Activity :size="17"/>本站订阅与回调</h3>

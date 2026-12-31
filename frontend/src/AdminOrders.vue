@@ -144,7 +144,7 @@ onUnmounted(()=>request?.abort())
           <div class="orders-metrics-group metric-tiles">
             <article :data-metric="metricTone('orders', summary.paidOrders)"><span>成功订单数</span><strong>{{ report?num(summary.paidOrders):'—' }}</strong><small>按支付时间</small></article>
             <article :data-metric="metricTone('income', summary.revenueMinor)"><span>充值总金额</span><strong>{{ report?money(summary.revenueMinor):'—' }}</strong><small>{{ num(summary.paidUsers) }} 位付费用户</small></article>
-            <article :data-metric="metricTone('rate', summary.cardSubmittedOrders ? summary.cardSubmittedPaidOrders : null)"><span>支付成功率 <abbr title="按下单日期统计，支付成功笔数除以已提交支付的主动购买笔数。仅点击购买、未提交支付就过期的订单和自动续订均不计入。已提交支付后失败再过期的订单仍计入，同一订单多次重试只算一笔。">ⓘ</abbr></span><strong>{{ rate }}</strong><small>{{ num(summary.cardSubmittedPaidOrders) }} / {{ num(summary.cardSubmittedOrders) }} 笔 · 已排除仅会话过期的订单和自动续订</small></article>
+            <article :data-metric="metricTone('rate', summary.cardSubmittedOrders ? summary.cardSubmittedPaidOrders : null)"><span>支付成功率 <abbr title="按下单日期统计，支付成功笔数除以已提交支付的主动购买笔数。仅此卡片排除未提交支付就会话过期的订单，其他订单统计和明细保留这些记录。自动续订不计入。已提交支付后失败再过期的订单仍计入，同一订单多次重试只算一笔。">ⓘ</abbr></span><strong>{{ rate }}</strong><small>{{ num(summary.cardSubmittedPaidOrders) }} / {{ num(summary.cardSubmittedOrders) }} 笔 · 已排除仅会话过期的订单和自动续订</small></article>
             <article :data-metric="metricTone('income',report?.comparison?.[1]?.revenueMinor)"><span>昨日充值总金额</span><strong>{{ report?money(report.comparison?.[1]?.revenueMinor):'—' }}</strong><small>昨日支付，同一业务筛选</small></article>
           </div>
           <div class="orders-metrics-group detailed">

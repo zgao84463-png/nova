@@ -405,6 +405,35 @@ class StripeMonitorIntegrationTest {
             .andExpect(jsonPath("$.data.failures[0].renewalAt").value("2024-02-29T07:00:00Z"))
             .andExpect(jsonPath("$.data.failures[9].initialEvents").value(1));
     }
+    private void checkoutExpired(String order,String environment) {
+        jdbc.update("INSERT INTO nova_payment_failure(dedupe_key,order_id,environment,source,stage,event_type,code,currency,reason,advice,happened_at,created_at) "+
+            "VALUES (?,?,?,'STRIPE','SESSION_EXPIRED','checkout.session.expired','checkout_expired','USD','fixture','fixture',?,?)",
+            id(),order,environment,start.plusHours(1),start.plusHours(1));
+    }
+    @Test void checkoutExpiryCountsOnceInSubmissionsButNeverAsPaymentOrRenewal() throws Exception {
+        order("stripe_test","USD","INITIAL",start,start);
+        order("stripe_test","USD","RENEWAL",start,start);
+        String expired=order("stripe_test","USD","INITIAL",start,null);
+        String declined=order("stripe_test","USD","INITIAL",start,null);
+        String otherEnvironment=order("stripe_test","USD","INITIAL",start,null);
+        String noEvidence=order("stripe_test","USD","INITIAL",start,null);
+        String renewal=order("stripe_test","USD","RENEWAL",start,null);
+        jdbc.update("UPDATE nova_payment_order SET status='EXPIRED' WHERE id IN (?,?,?,?,?)",
+            expired,declined,otherEnvironment,noEvidence,renewal);
+        checkoutExpired(expired,"test");
+        checkoutExpired(expired,"test");
+        failure(declined,"test","insufficient_funds");
+        checkoutExpired(declined,"test");
+        checkoutExpired(otherEnvironment,"live");
+        checkoutExpired(renewal,"test");
+        mvc.perform(get(URL+"site?from=2024-02-29&to=2024-02-29&currency=USD").session(admin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.submissions[0].submitted").value(3))
+            .andExpect(jsonPath("$.data.submissions[0].converted").value(1))
+            .andExpect(jsonPath("$.data.payments[0].paid").value(2))
+            .andExpect(jsonPath("$.data.payments[0].renewals").value(1))
+            .andExpect(jsonPath("$.data.payments[0].grossMinor").value(246));
+    }
     @Test void paymentAndSubmissionDatesDoNotMixAndFailureRetriesCountOncePerOrder() throws Exception {
         String paid = order("stripe_test","USD","INITIAL",start,start);
         failure(paid,"test","insufficient_funds");

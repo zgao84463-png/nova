@@ -340,8 +340,8 @@ onBeforeUnmount(()=>{
           <span>首单充值成功率</span>
           <strong :data-metric="metricTone('rate',summary.firstChargeAttempts ? summary.firstChargePaid : null)">{{ report ? ratio(summary.firstChargePaid,summary.firstChargeAttempts) : '—' }}</strong>
           <div class="meter" aria-hidden="true"><i :style="{width:meter(summary.firstChargePaid,summary.firstChargeAttempts)}" /></div>
-          <small v-if="summary.firstChargeAttempts">支付成功 {{ num(summary.firstChargePaid) }} / 已提交银行卡 {{ num(summary.firstChargeAttempts) }} 笔</small>
-          <small v-else>{{ report ? '暂无银行卡提交记录' : '—' }}</small>
+          <small v-if="summary.firstChargeAttempts">支付成功 {{ num(summary.firstChargePaid) }} / 主动订单 {{ num(summary.firstChargeAttempts) }} 笔（含会话过期）</small>
+          <small v-else>{{ report ? '暂无主动支付订单' : '—' }}</small>
         </article>
         <template v-if="!initialPaymentsOnly">
           <article>
@@ -424,7 +424,7 @@ onBeforeUnmount(()=>{
               :title="p.day+' · '+trendValue(p.value)"></div>
           </div>
           <div class="trend-axis"><span>{{ applied.from }}</span><span>{{ applied.to }}</span></div>
-          <p class="admin-hint">缺失日期补零。提交订单按创建日，成交与收入按到账日。</p>
+          <p class="admin-hint">缺失日期补零。提交订单按创建日统计，含会话过期订单。成交与收入按到账日统计。</p>
         </template>
       </section>
     </div>

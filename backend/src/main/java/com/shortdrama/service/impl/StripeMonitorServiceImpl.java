@@ -61,7 +61,7 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
         out.put("currencies", jdbc.queryForList("SELECT DISTINCT UPPER(currency) FROM nova_payment_order WHERE mode=? " +
             "UNION SELECT DISTINCT UPPER(currency) FROM nova_billing_product ORDER BY 1", String.class, config.mode()));
 
-        // Use the same evidence and invoice rules as the order report. An order can be paid on a later day.
+        // Active checkouts include expired sessions. Receipts still use the actual payment date.
         String renewal = SubmittedCardPayment.autoRenewal("o");
         String paidDay = AdminTime.sqlDay("o.paid_at"), createdDay = AdminTime.sqlDay("o.created_at");
         String filter = " FROM nova_payment_order o WHERE o.mode=? AND o.currency=? AND ";
@@ -72,7 +72,7 @@ public class StripeMonitorServiceImpl implements StripeMonitorService {
             "o.paid_at>=? AND o.paid_at<? AND " + SubmittedCardPayment.SETTLED + " GROUP BY day ORDER BY day", args));
         out.put("submissions", jdbc.queryForList("SELECT DATE_FORMAT(" + createdDay + ",'%Y-%m-%d') AS day, " +
             "COUNT(*) AS submitted, SUM(o.status='PAID') AS converted" + filter +
-            "o.created_at>=? AND o.created_at<? AND " + SubmittedCardPayment.CONDITION + " GROUP BY day ORDER BY day", args));
+            "o.created_at>=? AND o.created_at<? AND " + SubmittedCardPayment.CHECKOUT_ORDER + " GROUP BY day ORDER BY day", args));
 
         // Never return the logged request, error text, customer, payment method or raw webhook payload.
         List<Map<String,Object>> reasons = jdbc.queryForList(

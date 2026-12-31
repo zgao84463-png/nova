@@ -96,7 +96,7 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         Query initial=new Query(
             "SELECT COUNT(*) AS firstChargeAttempts,COUNT(CASE WHEN "+PAID_IN_WINDOW+
             " THEN 1 END) AS firstChargePaid FROM nova_payment_order o "+
-            "WHERE o.mode='stripe' AND o.currency=? AND ("+SubmittedCardPayment.CONDITION+") "+
+            "WHERE o.mode='stripe' AND o.currency=? AND ("+SubmittedCardPayment.CHECKOUT_ORDER+") "+
             "AND ((o.created_at>=? AND o.created_at<?) OR ("+PAID_IN_WINDOW+"))");
         Collections.addAll(initial.args,start,end,f.currency,start,end,start,end);
         if(scoped){

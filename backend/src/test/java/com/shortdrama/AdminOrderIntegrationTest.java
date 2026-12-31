@@ -214,6 +214,10 @@ class AdminOrderIntegrationTest {
         failure(abandoned,"STRIPE","SESSION_EXPIRED","checkout.session.expired","");
         jdbc.update("UPDATE nova_payment_failure SET code='checkout_expired' WHERE order_id=?",abandoned);
         Map<String,Object> empty=summary();
+        assertEquals(1,n(empty,"totalOrders"));
+        assertEquals(1,n(empty,"firstDayOrders"));
+        assertEquals(0,n(empty,"paidUsers"));
+        assertEquals(0,n(empty,"revenueMinor"));
         assertEquals(0,n(empty,"cardSubmittedOrders"));
         assertEquals(0,n(empty,"cardSubmittedPaidOrders"));
         assertEquals(1,rows().size());
@@ -225,6 +229,10 @@ class AdminOrderIntegrationTest {
         failure(recovered,"STRIPE","INITIAL","charge.failed","pi_retry");
         failure(recovered,"STRIPE","INITIAL","payment_intent.payment_failed","pi_retry");
         Map<String,Object> mixed=summary();
+        assertEquals(3,n(mixed,"totalOrders"));
+        assertEquals(3,n(mixed,"firstDayOrders"));
+        assertEquals(1,n(mixed,"paidUsers"));
+        assertEquals(1,n(mixed,"paidOrders"));
         assertEquals(2,n(mixed,"cardSubmittedOrders"));
         assertEquals(1,n(mixed,"cardSubmittedPaidOrders"));
         assertEquals(499,n(mixed,"revenueMinor"));
@@ -254,8 +262,8 @@ class AdminOrderIntegrationTest {
             id(),browserDeclined,day.atTime(12,31),day.atTime(12,31));
         order("COINS","mock","USD","PAID",499,day.atTime(13,0),day.atTime(13,1));
         Map<String,Object> metrics=summary();
-        assertEquals(6,n(metrics,"totalOrders"));
-        assertEquals(6,n(metrics,"firstDayOrders"));
+        assertEquals(7,n(metrics,"totalOrders"));
+        assertEquals(7,n(metrics,"firstDayOrders"));
         assertEquals(2,n(metrics,"paidOrders"));
         assertEquals(4,n(metrics,"cardSubmittedOrders"));
         assertEquals(1,n(metrics,"cardSubmittedPaidOrders"));
