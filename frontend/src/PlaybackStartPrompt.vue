@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useEventListener, useIntersectionObserver, useTimeoutFn } from '@vueuse/core'
+import { useEventListener, useIntersectionObserver, useMutationObserver, useTimeoutFn } from '@vueuse/core'
 import PosterImage from './PosterImage.vue'
 import { useSiteLanguage } from './site-i18n.js'
 
@@ -16,20 +16,52 @@ function step(name) {
 if (props.facebook) {
   // Mount is not proof that the action is on screen. Check the actual play
   // icon after layout, including the WebView viewport and topmost hit target.
-  let visible = false, frame
-  const recheck = useTimeoutFn(() => check(true), 450, { immediate: false })
-  function check(final = false) {
-    if (props.covered || document.hidden || document.prerendering || !surface.value) return
-    const viewport = window.visualViewport
-    if (viewport) {
-      // In a partial-height WebView, the layout viewport can extend behind
-      // browser chrome. Move the label and icon together, never the tap surface.
-      const bounds = surface.value.getBoundingClientRect()
-      const top = Math.max(viewport.offsetTop - bounds.top, 0)
-      const bottom = Math.min(viewport.offsetTop + viewport.height - bounds.top, bounds.height)
-      const clipped = viewport.scale === 1 && bottom - top > 0 && bottom - top < bounds.height - 40
-      action.value.style.top = clipped ? Math.round((top + bottom) / 2) + 'px' : ''
+  let visible = false, frame, suspended = false, paused = false, retryIndex = 0
+  // Keep the first 450ms diagnostic comparable with older builds. A transient
+  // overlay need not cause an intersection change when it disappears.
+  const delays = [450, 200, 250, 400, 700, 1000, 1500, 2000]
+  const recheck = useTimeoutFn(() => { retryIndex++; check() }, () => delays[retryIndex], { immediate: false })
+  const obstruction = ref(null)
+  useMutationObserver(() => obstruction.value?.parentElement, scheduleCheck, { childList: true })
+  useMutationObserver(obstruction, scheduleCheck, { attributeFilter: ['hidden', 'style', 'class'] })
+  function positionAction(viewport) {
+    if (!viewport || !action.value) return
+    const bounds = surface.value.getBoundingClientRect()
+    const top = Math.max(viewport.offsetTop, bounds.top)
+    const bottom = Math.min(viewport.offsetTop + viewport.height, bounds.bottom)
+    const clipped = viewport.scale === 1 && bottom > top && bottom - top < bounds.height - 40
+    let position = '', compact = false
+    if (clipped) {
+      const nav = surface.value.closest('.player-stage')?.querySelector('.watch-navigation')
+      const availableTop = Math.max(top, nav?.getBoundingClientRect().bottom ?? top)
+      // A partial-height WebView can still match tall portrait media queries.
+      // Keep the icon and label below the actual navigation bar.
+      if (bottom > availableTop) {
+        position = Math.round((availableTop + bottom) / 2 - bounds.top) + 'px'
+        compact = bottom - availableTop < 250
+        step('REPOSITIONED')
+      }
     }
+    action.value.style.top = position
+    action.value.classList.toggle('compact', compact)
+  }
+  function pause(reason) {
+    if (!visible) step(reason)
+    paused = true
+    recheck.stop()
+    obstruction.value = null
+    retryIndex = 0
+    cancelAnimationFrame(frame)
+    frame = null
+  }
+  function check() {
+    if (!surface.value) return
+    if (suspended || document.hidden || document.prerendering) return pause('BACKGROUND')
+    if (props.covered) return pause('COVERED')
+    if (paused && !visible) step('RESUMED')
+    paused = false
+    const viewport = window.visualViewport
+    positionAction(viewport)
     if (visible || !icon.value) return
     const rect = icon.value.getBoundingClientRect()
     const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
@@ -37,22 +69,39 @@ if (props.facebook) {
       x < viewport.offsetLeft + viewport.width && y < viewport.offsetTop + viewport.height)
     const shown = icon.value.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ??
       (getComputedStyle(icon.value).visibility === 'visible' && getComputedStyle(surface.value).opacity !== '0')
-    if (inside && shown && rect.width > 0 && rect.height > 0 &&
-        surface.value.contains(document.elementFromPoint(x, y))) {
+    const painted = shown && rect.width > 0 && rect.height > 0
+    const hit = inside && painted ? document.elementFromPoint(x, y) : null
+    if (surface.value.contains(hit)) {
       visible = true
       recheck.stop()
+      obstruction.value = null
       step('VISIBLE')
-    } else if (final) step('OBSCURED')
-    else if (!recheck.isPending.value) recheck.start()
+      return
+    }
+    obstruction.value = hit
+    step(!painted ? 'UNPAINTED' : !inside ? 'OUTSIDE' : 'OCCLUDED')
+    if (retryIndex > 0) step('OBSCURED')
+    if (retryIndex < delays.length && !recheck.isPending.value) recheck.start()
   }
   function scheduleCheck() {
     if (frame != null) return
     frame = requestAnimationFrame(() => { frame = null; check() })
   }
-  onMounted(() => { step('MOUNT'); scheduleCheck() })
+  onMounted(() => {
+    step('MOUNT')
+    // WebKit can defer the first animation frame. Place the button before
+    // the first paint, but still verify the actual hit target after layout.
+    if (!props.covered && !document.hidden && !document.prerendering) positionAction(window.visualViewport)
+    scheduleCheck()
+  })
   useIntersectionObserver(icon, scheduleCheck, { threshold: [0, 0.5, 1] })
-  useEventListener([window, window.visualViewport], ['pageshow', 'focus', 'resize', 'scroll'], scheduleCheck, { passive: true })
-  useEventListener(document, 'visibilitychange', scheduleCheck)
+  useEventListener([window, window.visualViewport], ['focus', 'resize', 'scroll'], scheduleCheck, { passive: true })
+  useEventListener(window, 'pagehide', () => { suspended = true; pause('BACKGROUND') }, { capture: true })
+  useEventListener(window, 'pageshow', () => { suspended = false; scheduleCheck() })
+  useEventListener(document, ['visibilitychange', 'prerenderingchange'], () => {
+    if (document.hidden || document.prerendering) pause('BACKGROUND')
+    else scheduleCheck()
+  }, { capture: true })
   watch([() => props.covered, retry], scheduleCheck, { flush: 'post' })
   onBeforeUnmount(() => cancelAnimationFrame(frame))
 }
@@ -100,7 +149,7 @@ onBeforeUnmount(() => { active = null })
 
 <template>
   <button ref="surface" type="button" class="start-surface" data-episode-swipe :class="{ retry, 'facebook-start': facebook }"
-    :aria-busy="waiting" :aria-disabled="waiting" @touchstart.passive="step('TOUCH')" @click="click">
+    :aria-busy="waiting" :aria-disabled="waiting" @click="click">
     <PosterImage v-if="!retry && drama.image && !noPoster" class="start-poster" alt=""
       :src="drama.image" :variants="drama.posterSizes" sizes="(max-width: 980px) 100vw, 540px"
       decoding="async" fetchpriority="high" draggable="false" @error="noPoster = true" />
@@ -325,5 +374,10 @@ onBeforeUnmount(() => { active = null })
   .facebook-start:not(.retry) .start-main { flex-direction: row; gap: 14px; font-size: 18px }
   .facebook-start:not(.retry) .start-main:not(.waiting)::after { display: none }
 }
+.facebook-start:not(.retry) .start-action.compact { --disc: 56px; width: min(270px, 100% - 100px) }
+.facebook-start:not(.retry) .compact .start-main { flex-direction: row; gap: 12px; font-size: 17px }
+.facebook-start:not(.retry) .compact .start-main [aria-live] { padding: 8px 12px; font-size: 16px }
+.facebook-start:not(.retry) .compact .start-hint,
+.facebook-start:not(.retry) .compact .start-main:not(.waiting)::after { display: none }
 @media (prefers-reduced-motion: reduce) { .start-spinner { animation: none } }
 </style>

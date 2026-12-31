@@ -55,6 +55,20 @@ export function notePlaybackPrompt(dramaId, episode, step) {
   if (!qualityLanding || Number(dramaId) !== initialDrama || episode !== 1 ||
       startupStages.PLAYING != null || promptTimes[step] != null) return
   promptTimes[step] = Math.round(performance.now())
+  // A release can precede play() within the same handler. Wait until it has
+  // returned before deciding whether a separate diagnostic is needed.
+  if (step === 'TOUCH' || step === 'RELEASE' || step === 'CANCELLED') {
+    const reportGesture = () => {
+      if (promptTimes.TAP == null && promptTimes.SOUND == null && startupStages.PLAYING == null) {
+        reportPlaybackStartup(dramaId, episode, 'PROMPT', 'prompt-gesture')
+      }
+    }
+    // Some embedded views deliver neither touchend nor pagehide. Keep this
+    // bounded to the first gesture, even if the viewer touches repeatedly.
+    if (step === 'TOUCH') setTimeout(reportGesture, 900)
+    else Promise.resolve().then(reportGesture)
+    return
+  }
   // A WebView can close without pagehide. Send at most one snapshot for each
   // milestone and always let the gesture reach video.play() before networking.
   const group = step === 'VISIBLE' ? 'visible' : ['TAP', 'SOUND'].includes(step) ? 'action'

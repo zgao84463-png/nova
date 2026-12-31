@@ -151,6 +151,94 @@ test('extra travel only counts for a short press beginning and ending on the inl
   }
 })
 
+function inlineFixture(options = {}) {
+  const steps = []
+  const poster = { closest: selector => selector === 'button[data-episode-swipe]' ? poster : null }
+  const control = { closest: selector => selector === '[data-inline-play]' ? control : poster.closest(selector),
+    contains: node => node === control, ownerDocument: { elementFromPoint: () => control } }
+  const context = fixture({ inlineTap: true, onPlayStep: step => steps.push(step),
+    onPlayTap: () => { steps.push('play'); return true }, ...options })
+  const press = (target, time = 0) => context.swipe.start(context.event(100, 400, time, { target }))
+  const release = (target, y = 400, time = 150, extra = {}) =>
+    context.swipe.end(context.event(100, y, time, { target, touches: [], cancelable: false, ...extra }))
+  return { ...context, steps, poster, control, press, release }
+}
+
+test('the inline poster accepts exactly 12px with or without touchmove, never a larger excursion', () => {
+  for (const dy of [-13, -12, 12, 13]) for (const moved of [true, false]) {
+    const { swipe, event, steps, poster, press, release, changes } = inlineFixture()
+    press(poster)
+    if (moved) swipe.move(event(100, 400 + dy, 90, { target: poster }))
+    assert.deepEqual(steps, ['TOUCH', 'POSTER'])
+    release(poster, 400 + dy)
+    assert.deepEqual(steps, ['TOUCH', 'POSTER', 'RELEASE', Math.abs(dy) === 12 ? 'play' : moved ? 'DRAG' : 'MOVED'])
+    assert.deepEqual(changes, [])
+  }
+  const { swipe, event, steps, poster, press, release } = inlineFixture()
+  press(poster)
+  swipe.move(event(110, 410, 80, { target: poster }))
+  release(poster)
+  assert.deepEqual(steps, ['TOUCH', 'POSTER', 'RELEASE', 'MOVED'])
+})
+
+test('only a fresh inline play press can interrupt a snapback, never a committed episode switch', () => {
+  for (const mode of ['play', 'other', 'blocked', 'switch', 'cancel', 'ordinary']) {
+    let finish, cleared
+    const { swipe, event, steps, state, poster, control, press, release, changes, offsets } = inlineFixture({
+      inlineTap: mode !== 'ordinary', canSwipe: direction => direction === 'next',
+      settleDuration: () => 260, schedule: callback => { finish = callback; return 42 },
+      unschedule: timer => { cleared = timer }
+    })
+    const commit = mode === 'switch' || mode === 'cancel'
+    const y = commit ? 200 : 470
+    press(poster)
+    swipe.move(event(100, y, 70, { target: poster }))
+    release(poster, y, 90)
+    assert.equal(swipe.isBusy, true)
+    assert.deepEqual(steps, mode === 'ordinary' ? [] : ['TOUCH', 'POSTER', 'RELEASE', commit ? 'SWIPE' : 'DRAG'])
+    steps.length = 0
+    state.blocked = mode === 'blocked'
+    const target = mode === 'other' ? { closest: () => null } : control
+    press(target, 140)
+    if (mode === 'cancel') swipe.cancel({ type: 'touchcancel' })
+    else release(target, 404, 210)
+    if (mode === 'play') {
+      assert.deepEqual(steps, ['TOUCH', 'PLAY_CONTROL', 'RELEASE', 'play'])
+      assert.equal(cleared, 42)
+      assert.equal(offsets.at(-1), 0)
+    } else {
+      assert.equal(cleared, undefined)
+      assert.equal(swipe.isBusy, true)
+      if (mode === 'ordinary' || mode === 'other') assert.deepEqual(steps, [])
+      else assert.deepEqual(steps, ['TOUCH', 'PLAY_CONTROL', commit ? 'BUSY' : 'INACTIVE', ...(mode === 'cancel' ? [] : ['RELEASE'])])
+      finish()
+    }
+    assert.equal(swipe.isBusy, false)
+    assert.deepEqual(changes, commit ? ['next'] : [])
+  }
+})
+
+test('inline gestures distinguish a cancelled touch from an ignored or refused release', () => {
+  for (const [mode, expected] of [
+    ['cancel', ['CANCELLED']], ['program', []], ['multi', ['MULTI', 'RELEASE']],
+    ['multiEnd', ['RELEASE', 'MULTI']], ['hold', ['RELEASE', 'HOLD']], ['horizontal', ['MOVED', 'RELEASE']],
+    ['overlay', ['RELEASE', 'INACTIVE']], ['mismatch', ['RELEASE', 'INACTIVE']], ['refused', ['RELEASE', 'INACTIVE']]
+  ]) {
+    const { swipe, state, event, touch, steps, control, press, release, changes } = inlineFixture(
+      mode === 'refused' ? { onPlayTap: () => false } : {})
+    press(control)
+    if (mode === 'cancel') swipe.cancel({ type: 'touchcancel' })
+    if (mode === 'program') swipe.cancel()
+    if (mode === 'multi') swipe.start(event(100, 400, 15, { target: control, touches: [touch(100, 400), touch(150, 410, 2)] }))
+    if (mode === 'horizontal') swipe.move(event(130, 400, 90, { target: control }))
+    if (mode === 'overlay') state.blocked = true
+    release(mode === 'mismatch' ? { closest: () => null } : control, mode === 'multiEnd' ? 200 : 400,
+      mode === 'hold' ? 500 : 150, mode === 'multiEnd' ? { touches: [touch(150, 410, 2)] } : {})
+    assert.deepEqual(steps, ['TOUCH', 'PLAY_CONTROL', ...expected], mode)
+    assert.deepEqual(changes, [], mode)
+  }
+})
+
 test('release must belong to the same play surface and cannot be a swipe, pinch or cancelled gesture', () => {
   const target = { closest: selector => selector === 'button[data-episode-swipe]' ? target : null }
   const other = { closest: () => null }

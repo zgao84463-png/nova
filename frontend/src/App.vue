@@ -985,6 +985,7 @@ const episodeSwipe = createEpisodeSwipe({
   enabled: () => matchMedia('(max-width: 980px)').matches && !!selectedDrama.value,
   blocked: () => videoLoading.value || playerCovered(),
   inlineTap: facebookInline,
+  onPlayStep: onPromptStep,
   onPlayTap: (target, event) => startPrompt.value?.startFromTouch(target, event),
   onOffset: value => { swipeOffset.value = value },
   onPhase: value => { swipePhase.value = value },

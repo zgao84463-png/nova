@@ -29,9 +29,16 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
       }
       window.playAttempts = []
       if (action === 'shortViewport') {
-        Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 360 })
+        Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 170 })
+        const mounted = new MutationObserver(() => {
+          const action = document.querySelector('.facebook-start .start-action')
+          if (!action) return
+          window.placedOnMount = action.classList.contains('compact') && !!action.style.top
+          mounted.disconnect()
+        })
+        mounted.observe(document, { childList: true, subtree: true })
       }
-      if (action === 'obscured') document.addEventListener('DOMContentLoaded', () => {
+      if (['obscured', 'hiddenCover'].includes(action)) document.addEventListener('DOMContentLoaded', () => {
         const cover = document.createElement('div')
         cover.className = 'fixture-cover'
         cover.style.cssText = 'position:fixed;inset:0;z-index:5000;background:black'
@@ -341,14 +348,20 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         assert.deepEqual(await page.evaluate(() => window.playAttempts), [true], 'a policy rejection requires user action')
       }
       if (inline && facebook) {
-        if (action === 'obscured') {
+        if (['obscured', 'hiddenCover'].includes(action)) {
           await page.waitForTimeout(720)
-          assert.ok(diagnostics.some(x => x.prompt?.OBSCURED != null))
+          assert.ok(diagnostics.some(x => x.prompt?.OBSCURED >= x.prompt?.OCCLUDED))
           assert.ok(!diagnostics.some(x => x.prompt?.VISIBLE != null))
-          await page.evaluate(() => {
+          await page.evaluate(background => {
+            if (background) window.dispatchEvent(new Event('pagehide'))
             document.querySelector('.fixture-cover').remove()
-            window.dispatchEvent(new Event('focus'))
-          })
+          }, action === 'hiddenCover')
+          // No focus, resize or scrolling when a cover silently disappears.
+          if (action === 'hiddenCover') {
+            await page.waitForTimeout(500)
+            assert.ok(!diagnostics.some(x => x.prompt?.VISIBLE != null))
+            await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+          }
         }
         const deadline = Date.now() + 3000
         while (!diagnostics.some(x => x.prompt?.VISIBLE != null) && Date.now() < deadline) await page.waitForTimeout(25)
@@ -356,10 +369,29 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         assert.ok(visible && visible.prompt.VISIBLE >= visible.prompt.MOUNT, action)
         assert.ok(!('MANUAL_PLAY' in visible.stages))
         assert.ok(!('PLAYING' in visible.stages))
+        if (action === 'hiddenCover') {
+          assert.ok(visible.prompt.BACKGROUND <= visible.prompt.RESUMED && visible.prompt.RESUMED <= visible.prompt.VISIBLE)
+        }
         if (action === 'shortViewport') {
+          assert.ok(await page.evaluate(() => window.placedOnMount), 'place controls before the first animation frame')
+          assert.ok(visible.prompt.REPOSITIONED <= visible.prompt.VISIBLE)
           const button = tap.locator('.start-main')
           const clipped = await button.boundingBox()
-          assert.ok(clipped.y > 64 && clipped.y + clipped.height <= 360)
+          assert.ok(clipped.y > 64 && clipped.y + clipped.height <= 170)
+          for (const height of [360, 260, 190, 160]) {
+            const accessible = await page.evaluate(async height => {
+              Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: height })
+              window.visualViewport.dispatchEvent(new Event('resize'))
+              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+              const bottom = document.querySelector('.player-stage .watch-navigation').getBoundingClientRect().bottom
+              return [...document.querySelectorAll('.start-main svg, .start-main [aria-live]')].every(node => {
+                const b = node.getBoundingClientRect()
+                return b.top > bottom && b.bottom <= height && b.height >= 32 &&
+                  node.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))
+              })
+            }, height)
+            assert.ok(accessible, 'navigation covers clipped play control at ' + height)
+          }
           await page.evaluate(() => {
             delete window.visualViewport.height
             window.visualViewport.dispatchEvent(new Event('resize'))
@@ -368,7 +400,36 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
           assert.equal(diagnostics.filter(x => x.outcome === 'PROMPT').length, 1)
         }
       }
-      if (action === 'drift') {
+      if (['bounce', 'cancelTouch', 'lostEnd'].includes(action)) {
+        await tap.evaluate((el, mode) => {
+          const dispatch = (target, type, y) => {
+            const touch = { clientX: 125, clientY: y, identifier: 1 }
+            target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: false }), {
+              touches: type === 'touchstart' || type === 'touchmove' ? [touch] : [], changedTouches: [touch]
+            }))
+          }
+          dispatch(el, 'touchstart', 230)
+          if (mode === 'bounce') {
+            dispatch(el, 'touchmove', 300)
+            dispatch(el, 'touchend', 300)
+            const icon = el.querySelector('svg')
+            dispatch(icon, 'touchstart', 470)
+            dispatch(icon, 'touchend', 474)
+          } else if (mode === 'cancelTouch') dispatch(el, 'touchcancel', 230)
+        }, action)
+        if (action !== 'bounce') {
+          await page.waitForTimeout(1120)
+          assert.deepEqual(await page.evaluate(() => window.playAttempts), [true])
+          const missed = diagnostics.filter(x => x.outcome === 'PROMPT' && x.prompt?.TOUCH != null)
+          assert.equal(missed.length, 1)
+          assert.equal(missed[0].prompt.TAP, undefined)
+          assert.equal(missed[0].prompt.RELEASE, undefined)
+          assert.equal(missed[0].prompt.CANCELLED != null, action === 'cancelTouch')
+          assert.equal(missed[0].stages.MANUAL_PLAY, undefined)
+          assert.equal(requests.includes('/api/traffic/view'), false)
+          await tap.tap({ position: { x: 36, y: 225 } })
+        }
+      } else if (action === 'drift') {
         const box = await tap.locator('.start-main svg').boundingBox()
         const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2)
         assert.ok(await page.evaluate(([x, y]) => [y, y + 18].every(v =>
@@ -459,8 +520,10 @@ async function verify(browser, { rejectedAttempts, viewStatus, outcome, earlyEve
         const key = action === 'sound' ? 'SOUND' : 'TAP'
         assert.ok(prompt.VISIBLE <= prompt[key] && prompt[key] <= snapshot.stages.MANUAL_PLAY)
         assert.ok(!('SOUND' in prompt && 'TAP' in prompt))
-        if (!['keyboard','sound'].includes(action)) assert.ok(prompt.TOUCH <= prompt.TAP)
+        if (!['keyboard','sound'].includes(action)) assert.ok(prompt.TOUCH <= prompt.RELEASE && prompt.RELEASE <= prompt.TAP)
         else assert.equal(prompt.TOUCH, undefined)
+        if (action === 'bounce') assert.ok(prompt.POSTER <= prompt.DRAG && prompt.DRAG <= prompt.PLAY_CONTROL)
+        if (['passiveTap', 'drift'].includes(action)) assert.ok(prompt.PLAY_CONTROL <= prompt.RELEASE)
         if (action === 'manualPause') assert.ok(prompt.INTERRUPTED <= prompt.RETRY)
         if (action === 'stalled') assert.ok(prompt.TIMEOUT <= prompt.RETRY)
         if (rejectedAttempts === 2) assert.ok(prompt.REJECTED <= prompt.RETRY)
@@ -511,6 +574,8 @@ async function main() {
       {rejectedAttempts:2}, {rejectedAttempts:0,pending:true}, {rejectedAttempts:1,action:'sound'},
       {rejectedAttempts:1,action:'passiveTap'}, {rejectedAttempts:2,action:'passiveRetry'}, {rejectedAttempts:1,action:'drift'},
       {rejectedAttempts:1,action:'manualPause'}, {rejectedAttempts:1,action:'obscured'}, {rejectedAttempts:1,action:'shortViewport'},
+      {rejectedAttempts:1,action:'hiddenCover'}, {rejectedAttempts:1,action:'bounce'},
+      {rejectedAttempts:1,action:'lostEnd'}, {rejectedAttempts:1,action:'cancelTouch'},
       {rejectedAttempts:1,action:'touchOnly'}, {rejectedAttempts:1,action:'keyboard'}, {rejectedAttempts:1,action:'stalled'}]) {
       await verify(browser, { ...options, inline: true, viewStatus: 200, outcome: 'VIEW_RECORDED' })
     }

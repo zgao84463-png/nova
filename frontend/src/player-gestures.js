@@ -4,14 +4,29 @@ const controlTolerance = 22
 const tapTolerance = 12
 
 // Only the explicitly marked play surface handles taps. Episode access stays in the player.
-export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlineTap = false, onOffset = () => {},
+export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlineTap = false, onPlayStep = () => {}, onOffset = () => {},
   onPhase = () => {}, canSwipe = () => true, settleDuration = () => 260,
   schedule = setTimeout, unschedule = clearTimeout }) {
-  let gesture = null, timer = null, settling = false
-  function reset() { gesture = null; settling = false; onPhase('idle'); onOffset(0) }
-  function cancel() { if (timer !== null) unschedule(timer); timer = null; reset() }
+  let gesture = null, timer = null, settling = null
+  // Keep listening for the release even if a move already ruled out a tap.
+  let trackRelease = false
+  function reset() {
+    if (timer !== null) unschedule(timer)
+    timer = null; gesture = null; settling = null; onPhase('idle'); onOffset(0)
+  }
+  function cancel(event) {
+    const systemCancel = event?.type === 'touchcancel'
+    if (systemCancel && trackRelease && gesture) onPlayStep('CANCELLED')
+    trackRelease = false
+    // A second finger cannot cancel a previously committed episode change.
+    if (!systemCancel || !settling) reset()
+  }
+  function reject(reason) {
+    if (trackRelease) onPlayStep(reason)
+    if (!settling) reset()
+  }
   function settle(offset, direction = null) {
-    gesture = null; settling = true; onPhase('settling'); onOffset(offset)
+    gesture = null; settling = direction || 'return'; onPhase('settling'); onOffset(offset)
     const finish = () => {
       timer = null
       try { if (direction && enabled() && !blocked() && canSwipe(direction)) onSwipe(direction) }
@@ -22,13 +37,22 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlin
     else finish()
   }
   function start(event) {
-    if (settling) return
-    cancel()
-    if (blocked() || event.touches.length !== 1) return
     // The full-frame play surface accepts taps but still belongs to the episode viewport.
-    if (event.target.closest?.('button:not([data-episode-swipe]),a,input,select,textarea,[role="slider"],[contenteditable="true"]')) return
     const playTarget = onPlayTap && event.target.closest?.('button[data-episode-swipe]')
     const control = inlineTap && playTarget && event.target.closest?.('[data-inline-play]')
+    const single = event.touches.length === 1
+    if (single || !trackRelease) {
+      trackRelease = !!(inlineTap && playTarget)
+      if (trackRelease) {
+        onPlayStep('TOUCH')
+        onPlayStep(control ? 'PLAY_CONTROL' : 'POSTER')
+      }
+    }
+    if (!single) return reject('MULTI')
+    // A fresh inline press may interrupt a bounce, never a committed switch.
+    if (settling && (!trackRelease || settling !== 'return')) return reject('BUSY')
+    if (blocked() || event.target.closest?.('button:not([data-episode-swipe]),a,input,select,textarea,[role="slider"],[contenteditable="true"]')) return reject('INACTIVE')
+    reset()
     // On a wide iPad use the same play gesture without enabling phone navigation.
     const tapOnly = !enabled()
     if (tapOnly && !(inlineTap && playTarget)) return
@@ -40,21 +64,23 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlin
   }
   function move(event) {
     if (!gesture) return
-    if (event.touches.length !== 1 || blocked() || (!gesture.tapOnly && !enabled())) { cancel(); return }
+    if (event.touches.length !== 1) return reject('MULTI')
+    if (blocked() || (!gesture.tapOnly && !enabled())) return reject('INACTIVE')
     const touch = [...event.touches].find(t => t.identifier === gesture.id)
-    if (!touch) { cancel(); return }
+    if (!touch) return reject('INACTIVE')
     const dx = touch.clientX - gesture.x, dy = touch.clientY - gesture.y
-    if (gesture.control) {
-      if (Math.hypot(dx, dy) <= controlTolerance) return
+    if (trackRelease && gesture.playTarget) {
+      // Use the same inclusive radius as end(), including a 12px vertical tap.
+      if (Math.hypot(dx, dy) <= (gesture.control ? controlTolerance : tapTolerance)) return
       // Once a drag leaves the tolerance, coming back cannot turn it into play.
       gesture.control = gesture.playTarget = null
     }
     if (gesture.tapOnly) {
-      if (Math.hypot(dx, dy) > tapTolerance) cancel()
+      if (Math.hypot(dx, dy) > tapTolerance) reject('MOVED')
       return
     }
     if (!gesture.vertical) {
-      if (Math.abs(dx) > tapTolerance && Math.abs(dx) >= Math.abs(dy)) { cancel(); return }
+      if (Math.abs(dx) > tapTolerance && Math.abs(dx) >= Math.abs(dy)) return reject('MOVED')
       if (Math.abs(dy) < tapTolerance || Math.abs(dy) < Math.abs(dx) * 1.5) return
       gesture.vertical = true; onPhase('dragging')
     }
@@ -68,9 +94,15 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlin
     onOffset(available ? Math.max(-gesture.height, Math.min(gesture.height, dy)) : dy * 0.18)
   }
   function end(event) {
+    const report = trackRelease ? onPlayStep : null
+    trackRelease = false
+    report?.('RELEASE')
     const active = gesture
-    const touch = active && [...event.changedTouches].find(t => t.identifier === active.id)
-    if (!touch || (!active.tapOnly && !enabled()) || blocked()) { if (active) cancel(); return }
+    if (!active) return
+    const touch = [...event.changedTouches].find(t => t.identifier === active.id)
+    if (!touch || (!active.tapOnly && !enabled()) || blocked()) { reset(); return report?.('INACTIVE') }
+    const single = !event.touches.length && event.changedTouches.length === 1
+    if (report && !single) { reset(); return report('MULTI') }
     const dx = touch.clientX - active.x, dy = touch.clientY - active.y
     const direction = dy < 0 ? 'next' : 'previous'
     const threshold = Math.max(72, Math.min(180, active.height * 0.18))
@@ -78,19 +110,23 @@ export function createEpisodeSwipe({ enabled, blocked, onSwipe, onPlayTap, inlin
     const flick = Math.abs(dy) >= 44 && Math.abs(velocity) >= 0.5 && Math.sign(velocity) === Math.sign(dy)
     const commit = !active.tapOnly && (Math.abs(dy) >= threshold || flick) && Math.abs(dy) >= Math.abs(dx) * 1.5 && canSwipe(direction)
     if (!active.vertical && !commit) {
-      cancel()
+      reset()
+      if (!active.playTarget) return report?.('MOVED')
+      if (active.playTarget !== event.target.closest?.('button[data-episode-swipe]')) return report?.('INACTIVE')
+      if (!single || (!event.cancelable && !inlineTap)) return
       // A non-cancelable touchend may still be the only gesture WebKit delivers.
       // Only prevent a synthesized click if the browser allows it.
       const distance = Math.hypot(dx, dy)
       const within = distance <= tapTolerance || (active.control && distance <= controlTolerance &&
         active.control.contains(active.control.ownerDocument.elementFromPoint(touch.clientX, touch.clientY)))
-      if (active.playTarget && active.playTarget === event.target.closest?.('button[data-episode-swipe]') &&
-          (event.cancelable || inlineTap) && !event.touches.length && event.changedTouches.length === 1 &&
-          event.timeStamp - active.started < 500 && within &&
-          onPlayTap(active.playTarget, event) && event.cancelable) event.preventDefault()
+      if (!within) return report?.('MOVED')
+      if (event.timeStamp - active.started >= 500) return report?.('HOLD')
+      if (!onPlayTap(active.playTarget, event)) return report?.('INACTIVE')
+      if (event.cancelable) event.preventDefault()
       return
     }
+    report?.(commit ? 'SWIPE' : 'DRAG')
     settle(commit ? (dy < 0 ? -active.height : active.height) : 0, commit ? direction : null)
   }
-  return { start, move, end, cancel, get isBusy() { return settling || !!gesture?.vertical } }
+  return { start, move, end, cancel, get isBusy() { return !!settling || !!gesture?.vertical } }
 }

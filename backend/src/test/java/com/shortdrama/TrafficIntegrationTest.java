@@ -327,6 +327,36 @@ class TrafficIntegrationTest {
                 .andExpect(status().isBadRequest());
         }
     }
+    @Test void promptGestureAndVisibilityTimingsRemainDiagnosticOnly() throws Exception {
+        Map<String,Object> link=link(product());
+        req.removeHeader("User-Agent");
+        req.addHeader("User-Agent","iPhone [FBAN/FBIOS;FBAV/500.0;]");
+        String id=(String)traffic.visit(req,res,map("trafficId",link.get("traffic_id"),"quality",true,
+            "landingDrama",link.get("drama_id"))).get("visitId");
+        MockHttpSession owner=(MockHttpSession)req.getSession();
+        String url="/api/traffic/playback-startup";
+        Map<String,Object> times=map("MOUNT",820,"UNPAINTED",825,"OUTSIDE",850,"REPOSITIONED",860,
+            "OCCLUDED",880,"COVERED",890,"BACKGROUND",910,"RESUMED",1700,"VISIBLE",1720,
+            "TOUCH",1800,"POSTER",1800,"MULTI",1810,"CANCELLED",1820,"PLAY_CONTROL",2100,
+            "HOLD",2700,"MOVED",3000,"DRAG",3100,"SWIPE",3200,"BUSY",3300,"INACTIVE",3800,"RELEASE",4000);
+        Map<String,Object> report=map("visitId",id,"dramaId",link.get("drama_id"),"episode",1,
+            "outcome","PROMPT","elapsedMs",4000,"stages",map("BLOCKED",810),"prompt",times);
+        mvc.perform(post(url).with(csrf()).session(owner).contentType("application/json")
+            .content(json.writeValueAsString(report))).andExpect(status().isOk());
+        verify(logs).record(eq("INFO"),eq("PLAYBACK"),eq("PlaybackStartup"),argThat(message ->
+            message.contains("visit="+id) && message.contains("outcome=PROMPT")
+                && times.entrySet().stream().allMatch(entry -> message.contains(entry.toString()))),
+            isNull(),eq(0),eq(4000L));
+        for(Map<String,Object> invalid:Arrays.asList(map("RELEASE",4001),map("CANCELLED",-1),
+                map("OCCLUDED",null),map("TOUCH_X",120))) {
+            report.put("prompt",invalid);
+            mvc.perform(post(url).with(csrf()).session(owner).contentType("application/json")
+                .content(json.writeValueAsString(report))).andExpect(status().isBadRequest());
+        }
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_playback_quality WHERE visit_id=? "+
+            "AND playing_ms IS NULL AND frame_ms IS NULL AND blocked=FALSE AND failed=FALSE",Integer.class,id));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event WHERE visit_id=? AND event_name='ViewContent'",Integer.class,id));
+    }
     @Test void startupReportsRequireTheVisitsOwnerAndDoNotCreatePlayEvents() throws Exception {
         Map<String, Object> link = link(product());
         req.removeHeader("User-Agent");
