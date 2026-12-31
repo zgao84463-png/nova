@@ -90,6 +90,11 @@ class MarketingRollupIntegrationTest {
         for (int[] days:new int[][]{{-3,-1},{-2,0},{-1,1},{0,0},{-365,0}}) {
             for (String currency:Arrays.asList("USD","EUR")) {
                 Map<String,String> q=query(days[0],days[1],currency);
+                // Tomorrow is outside the reporting calendar on the last day of a month.
+                if(today.plusDays(days[1]).isAfter(today.withDayOfMonth(today.lengthOfMonth()))) {
+                    assertThrows(org.springframework.web.server.ResponseStatusException.class,()->reports.roiSummary(q,null));
+                    q.put("to",today.toString());
+                }
                 compare(q,null);
                 q.remove("operatorId");
                 compare(q,null);

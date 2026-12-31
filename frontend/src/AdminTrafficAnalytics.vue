@@ -71,8 +71,20 @@ const orderId=ref(''), orderStatus=ref(''), orderBusy=ref(false)
 const orderRows=ref({items:[],total:0,page:1,size:20})
 let orderVersion=0
 
+const groupDimension=computed(()=>groupPage.query?.dimension ?? dimension.value)
+const showDramaRoi=computed(()=>['link','drama'].includes(groupDimension.value) && (!props.restricted || can('marketing.view')))
+const dramaScope=computed(()=>props.restricted?'本人':props.fixedFilters.operatorId?'该投手':'全站')
+const newDramaLabel=row=>['当日新剧','昨日新剧','前日新剧'][row.newDramaDays] || ''
+const roiNumber=new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2,useGrouping:false})
+const roiValue=v=>v==null?'—':roiNumber.format(v)
+function dramaRoiHint(row) {
+  const state={TODAY:'今日消耗待录入',MISSING:'未录入剧集消耗',ZERO:'剧集消耗为零',PARTIAL:'仅计已核对部分'}[row.dramaRoiState]
+  const basis=row.dramaSpendMinor==null?'':`主动回收 ${money(row.dramaRevenueMinor)} ÷ 剧集消耗 ${money(row.dramaSpendMinor)}`
+  return [dramaScope.value+'同剧全部链接',basis,state].filter(Boolean).join(' · ')
+}
 const columns=computed(()=>[
   {key:'label',label:'名称 / ID',pinned:true,group:'维度'},
+  ...(showDramaRoi.value?[{key:'dramaRoi',label:'剧集 ROI',group:'维度',numeric:true,metric:'rate',after:'label',export:!props.restricted||can('marketing.export')}]:[]),
   ...[['visits','访问（次）'],['visitors','去重访客（人）'],['views','播放（次）'],['registrations','正式注册（人）'],['paywalls','套餐弹窗（次）']].map(([key,label])=>({key,label,group:'访问与行为',numeric:true,metric:metricCategory(key),format:num})),
   ...[['orders','提交订单（笔）'],['paidOrders','成交（笔）'],['paidUsers','付费用户（人）']].map(([key,label])=>({key,label,group:'订单转化',numeric:true,metric:metricCategory(key),format:num})),
   {key:'revenueMinor',metric:'income',label:'业务成交',numeric:true,group:'金额（USD）',format:v=>money(v)},
@@ -248,8 +260,16 @@ const groupLabel = row => groupPage.query?.dimension === 'drama' ? displayDramaT
 function exportPage(rows,name){
   if (!may('export') || !rows.length || (rows === groups.value.items && groupBlocked.value) ||
       (rows === details.value.items && detailBlocked.value)) return
-  const keys=rows===groups.value.items?['dimensionId',...groupColumns.value]:Object.keys(rows[0])
-  const values=rows.map(r=>keys.map(k=>adminExportValue(k,rows===groups.value.items&&k==='label'?groupLabel(r):r[k])))
+  const grouped=rows===groups.value.items
+  const keys=grouped?['dimensionId',...groupColumns.value]:Object.keys(rows[0])
+  if(grouped && groupDimension.value==='link' && keys.includes('label'))
+    keys.splice(keys.indexOf('label')+1,0,'linkCreatedDay','newDrama')
+  const values=rows.map(r=>keys.map(k=>{
+    if(grouped && k==='label')return groupLabel(r)
+    if(grouped && k==='newDrama')return newDramaLabel(r)||(r.linkCreatedDay?'老剧':'')
+    if(grouped && k==='dramaRoi')return roiValue(r.dramaRoi)
+    return adminExportValue(k,r[k])
+  }))
   downloadCsv([keys,...values], '投流-'+name+'-'+applied.value.from+'-'+applied.value.to+'.csv')
 }
 onMounted(async()=>{
@@ -436,9 +456,22 @@ onBeforeUnmount(()=>{
         <template v-if="groupPage.query">以下为上次结果（{{ dimensions.find(d=>d[0]===groupPage.query.dimension)?.[1] }}，第 {{ groups.page }} 页），暂不可下钻或导出。</template>
         <button v-if="groupPage.canRetry" class="admin-secondary" type="button" @click="groupPage.retry">重试分组</button>
       </p>
+      <p v-if="showDramaRoi || groupDimension==='link'" class="admin-hint drama-roi-note">
+        <template v-if="showDramaRoi">剧集 ROI 按{{ dramaScope }}同剧全部链接汇总，用已核对的主动回收除以剧集消耗。<template v-if="applied.to>=businessDay">今日消耗待录入，暂不计入。</template></template>
+        <template v-if="groupDimension==='link'">报表结束日及前两天创建的投流链接标为新剧（UTC−7）。</template>
+      </p>
       <AdminReportTable :columns="columns" :rows="groups.items" :empty="groupError ? '分组暂不可用' : undefined" :preference-key="'nova-traffic-columns-'+scope" :row-key="r=>r.dimensionId" :busy="groupBusy" @columns="groupColumns=$event">
         <template #cell-failed="{row}"><span class="metric-tag" :data-metric="metricTone('danger',row.failed)">{{ num(row.failed) }}</span></template>
-        <template #cell-label="{row:r}"><strong>{{ groupLabel(r) }}</strong><small>{{ r.dimensionId }}</small></template>
+        <template #cell-label="{row:r}">
+          <div :class="{'drama-label':groupDimension==='link'||groupDimension==='drama'}">
+            <strong>{{ groupLabel(r) }}</strong><span v-if="newDramaLabel(r)" class="new-drama">{{ newDramaLabel(r) }}</span>
+          </div>
+          <small class="group-id">{{ r.dimensionId }}<template v-if="r.linkCreatedDay"> · {{ r.linkCreatedDay }} 创建</template></small>
+        </template>
+        <template #cell-dramaRoi="{row}">
+          <span class="drama-roi" :title="dramaRoiHint(row)" :aria-label="roiValue(row.dramaRoi)+'，'+dramaRoiHint(row)">{{ roiValue(row.dramaRoi) }}</span>
+          <small v-if="row.dramaRoiState==='PARTIAL'" class="group-id">部分已核对</small>
+        </template>
         <template #cell-actions="{row}"><button class="admin-secondary" :disabled="busy||groupBlocked" :aria-haspopup="may('details')?'dialog':undefined" @click="drill(row)">{{ may('details')?'查看明细':'按此筛选' }}</button></template>
       </AdminReportTable>
       <AdminPagination :page="groups.page" :size="groups.size" :total="groups.total" :busy="busy||groupBlocked" @update:page="loadGroups($event)" @update:size="loadGroups(1,$event)" />
@@ -475,10 +508,15 @@ onBeforeUnmount(()=>{
     <AdminOrderDialog v-if="may('details')" ref="orderDetailsDialog" v-model:status="orderStatus" v-model:order-id="orderId"
       :details="orderRows" :paid="paidDetail" :busy="orderBusy" :error="orderError" :allow-export="may('export')" :diagnostics-api="restricted ? undefined : api"
       @load="loadOrders" @close="closeOrderDetails" @export="may('export') && exportPage(orderRows.items,paidDetail?'成交订单明细':'提交订单明细')" />
-    <details v-if="!detailScope" class="report-note"><summary>归因、成交与导出说明</summary><p class="admin-hint">币种仅筛选订单，访问行为保留。正式注册按建号时的有效点击归属。提交订单按下单日，成交、付费用户和金额按到账日统计（UTC−7）。投手与账户按链接当前配置汇总；广告 ID / 名称来自进入网站时保存的参数。此报表的访问与成交漏斗仅包含投流归因数据，不包含自然流量；未提供广告花费，暂不计算 ROAS / ROI。CSV 明细和分组仅导出当前页；分组按当前可见列导出。回传接收是技术投递状态，不代表真实收入。</p></details>
+    <details v-if="!detailScope" class="report-note"><summary>归因、成交与导出说明</summary><p class="admin-hint">币种仅筛选订单，访问行为保留。正式注册按建号时的有效点击归属。提交订单按下单日，成交、付费用户和金额按到账日统计（UTC−7）。投手与账户按链接当前配置汇总；广告 ID / 名称来自进入网站时保存的参数。此报表的访问与成交漏斗仅包含投流归因数据，不包含自然流量。剧集 ROI 仅计同币种、同投手、同剧、同日已录入消耗的真实主动回款，不含自动续订。今日待录、未录或合计零消耗显示「—」。同剧多条链接共用一个比值，不可相加。CSV 明细和分组仅导出当前页；分组按当前可见列导出。回传接收是技术投递状态，不代表真实收入。</p></details>
   </div>
 </template>
 <style scoped>
+.drama-label{max-width:min(50vw,280px);white-space:normal;overflow-wrap:anywhere}
+.new-drama{display:inline-block;margin-left:6px;padding:1px 6px;border:1px solid var(--green-6,#a9dfbe);border-radius:5px;background:var(--green-3,#e6f7ec);color:var(--green-11,#16653d);font-size:12px;font-weight:600;line-height:1.5;white-space:nowrap;vertical-align:middle}
+.group-id{display:block;margin-top:4px;font-size:12px;color:var(--slate-11);font-variant-numeric:tabular-nums}
+.drama-roi{font-weight:600;font-variant-numeric:tabular-nums}
+.drama-roi-note{font-size:13px;line-height:1.6;margin:4px 0;color:var(--slate-11)}
 .traffic-analytics{
   --ink:var(--ui-ink);--muted:var(--ui-muted);--line:var(--ui-line);
   --paper:var(--ui-paper);--wash:var(--ui-wash);--track:var(--ui-track);

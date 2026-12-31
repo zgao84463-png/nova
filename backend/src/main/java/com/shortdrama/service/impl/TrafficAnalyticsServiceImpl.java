@@ -20,7 +20,12 @@ import org.springframework.web.server.ResponseStatusException;
 public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
     private final JdbcTemplate jdbc;
     private final BillingProperties billing;
-    public TrafficAnalyticsServiceImpl(JdbcTemplate jdbc, BillingProperties billing) { this.jdbc=jdbc;this.billing=billing; }
+    private final MarketingAnalyticsService marketing;
+    private final OperatorPermissionService permissions;
+    public TrafficAnalyticsServiceImpl(JdbcTemplate jdbc, BillingProperties billing, MarketingAnalyticsService marketing,
+                                       OperatorPermissionService permissions) {
+        this.jdbc=jdbc;this.billing=billing;this.marketing=marketing;this.permissions=permissions;
+    }
     private static void bad(String msg) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST,msg); }
     /** 所有 SQL 值参数化；仅允许预定义维度、排序和明细类型进入 SQL 结构。 */
     
@@ -422,7 +427,9 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         }
         String sort=f.get("sort");if(sort.isEmpty())sort="visits";
         if(!Arrays.asList("visits","visitors","views","registrations","paywalls","orders","paidOrders","paidUsers","revenueMinor","realRevenueMinor","firstChargePaid").contains(sort))bad("排序字段无效");
-        Query q=facts(f);String grouped="SELECT "+key+" AS dimensionId,MAX("+label+") AS label,"+metrics(f)+q.sql+" GROUP BY "+key;
+        boolean link=dimension.isEmpty()||"link".equals(dimension);
+        String extra=link?"MAX(l.drama_id) dramaId,CAST("+AdminTime.sqlDay("MAX(l.created_at)")+" AS CHAR) linkCreatedDay,":"";
+        Query q=facts(f);String grouped="SELECT "+key+" AS dimensionId,MAX("+label+") AS label,"+extra+metrics(f)+q.sql+" GROUP BY "+key;
         // Count dimensions in the same grouped pass. Only an out-of-range page needs a second lookup.
         List<Object> params=new ArrayList<>(q.args);
         params.add(f.size);params.add((f.page-1)*f.size);
@@ -439,6 +446,7 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         }
         @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)result.get("items");
         if(!items.isEmpty()) {
+            if(link||"drama".equals(dimension))addDramaMetrics(items,f,link);
             Query deliveries=detailBase(f,"deliveries");
             deliveries.sql+=" AND "+key+" IN ("+String.join(",",Collections.nCopies(items.size(),"?"))+")";
             for(Map<String,Object> item:items)deliveries.args.add(item.get("dimensionId"));
@@ -447,6 +455,24 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
             for(Map<String,Object> item:items){Map<String,Object> count=counts.get(item.get("dimensionId").toString());item.put("sent",count==null?0:count.get("sent"));item.put("failed",count==null?0:count.get("failed"));}
         }
         return result;
+    }
+    private void addDramaMetrics(List<Map<String,Object>> items,Filter f,boolean link) {
+        Long owner=f.get("operatorId").isEmpty()?null:Long.valueOf(f.get("operatorId"));
+        Set<Integer> ids=new HashSet<>();
+        for(Map<String,Object> item:items) {
+            if(link) {
+                Object created=item.get("linkCreatedDay");
+                if(created!=null) {
+                    long age=ChronoUnit.DAYS.between(LocalDate.parse(created.toString()),f.to);
+                    if(age>=0&&age<3)item.put("newDramaDays",age);
+                }
+            } else item.put("dramaId",Integer.valueOf(item.get("dimensionId").toString()));
+            if(item.get("dramaId")!=null)ids.add(((Number)item.get("dramaId")).intValue());
+        }
+        if(owner!=null && activeOnly(f) && !permissions.granted(owner).contains("marketing.view"))return;
+        Map<Integer,Map<String,Object>> metrics=marketing.dramaRoi(ids,f.from,f.to,f.currency,owner);
+        for(Map<String,Object> item:items)if(item.get("dramaId")!=null)
+            item.putAll(metrics.get(((Number)item.get("dramaId")).intValue()));
     }
     private Map<String,Object> page(String sql,List<Object> args,long total,Filter f) {
         int last=(int)Math.max(1,(total+f.size-1)/f.size),current=Math.min(f.page,last);List<Object> params=new ArrayList<>(args);params.add(f.size);params.add((current-1)*f.size);

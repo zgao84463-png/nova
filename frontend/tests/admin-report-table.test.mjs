@@ -37,3 +37,14 @@ test('report sorting computes derived values once per row and leaves missing val
   assert.equal(sortReportRows(rows,{sortable:false},true),rows)
   assert.equal(rows[0].name,'A10')
 })
+
+test('new drama ROI sits next to the saved label and keeps later choices',()=>{
+  const fields=[{key:'label'},{key:'dramaRoi',after:'label'},{key:'visits'}]
+  const old=[{key:'label',pinned:true},{key:'visits',visible:false}]
+  const prefs=restoreColumns(fields,old)
+  assert.deepEqual(prefs.map(p=>p.key),['label','dramaRoi','visits'])
+  assert.ok(prefs[0].pinned && prefs[1].visible && !prefs[2].visible)
+  const custom=[...old,{key:'dramaRoi',visible:false}]
+  assert.deepEqual(restoreColumns(fields,custom).map(p=>p.key),['label','visits','dramaRoi'])
+  assert.equal(restoreColumns(fields,custom)[2].visible,false)
+})

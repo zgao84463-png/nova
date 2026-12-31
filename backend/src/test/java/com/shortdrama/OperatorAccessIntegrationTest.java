@@ -53,6 +53,22 @@ class OperatorAccessIntegrationTest {
         la=link(marker+"own");lb=link(marker+"foreign");unassigned=link(marker+"unassigned");operators.assign(la,a);operators.assign(lb,b);facts(la);facts(lb);facts(unassigned);
         owner=new MockHttpSession();access.login(username,password,owner);
     }
+    @Test void dramaRoiUsesSessionOwnerAndRequiresMarketingAccess() throws Exception {
+        LocalDate ended=day.minusDays(3);
+        jdbc.update("UPDATE nova_ad_link SET drama_id=? WHERE id IN (?,?)",libraryDrama,la,lb);
+        jdbc.update("UPDATE nova_payment_order o JOIN nova_ad_order a ON a.order_id=o.id JOIN nova_ad_visit v ON v.id=a.visit_id SET o.paid_at=? WHERE v.link_id IN (?,?)",ended.atTime(9,0),la,lb);
+        for(long id:new long[]{a,b})jdbc.update("INSERT INTO nova_marketing_spend(operator_id,spend_day,dimension,resource_id,drama_id,currency,amount_minor,updated_at) VALUES (?,?,'DRAMA',?,?,'USD',?,UTC_TIMESTAMP(3))",id,ended,String.valueOf(libraryDrama),libraryDrama,id==a?2000:500);
+        String url="/api/admin/operator/analytics/groups?dimension=link&operatorId="+b+"&initialPaymentsOnly=false&from="+ended+"&to="+ended;
+        mvc.perform(get(url).session(owner)).andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.items[0].dramaRoi").value(0.25))
+            .andExpect(jsonPath("$.data.items[0].dramaSpendMinor").value(2000))
+            .andExpect(jsonPath("$.data.items[0].dramaRevenueMinor").value(500));
+        jdbc.update("UPDATE nova_operator_permission SET permissions=JSON_ARRAY('my-traffic.view','my-traffic.groups') WHERE operator_id=?",a);
+        mvc.perform(get(url).session(owner)).andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.items[0].dramaRoi").doesNotExist())
+            .andExpect(jsonPath("$.data.items[0].dramaSpendMinor").doesNotExist())
+            .andExpect(jsonPath("$.data.items[0].dramaRevenueMinor").doesNotExist());
+    }
     @Test void loginDoesNotGrantAdminAndRotatesSession() throws Exception {
         assertFalse(access.isAdmin(owner));assertEquals(a,operators.requireOperator(owner));
         mvc.perform(get("/api/admin/me").session(owner)).andExpect(jsonPath("$.data.role").value("OPERATOR")).andExpect(jsonPath("$.data.admin").value(false));

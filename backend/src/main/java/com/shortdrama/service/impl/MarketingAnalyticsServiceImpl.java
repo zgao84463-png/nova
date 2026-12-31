@@ -394,6 +394,47 @@ public class MarketingAnalyticsServiceImpl implements MarketingAnalyticsService 
         }
     }
 
+    /** 先按投手、剧、到账日匹配，再汇总到剧。整页只查一次，不随链接行数重复计算。 */
+    @Override @Transactional(readOnly=true)
+    public Map<Integer,Map<String,Object>> dramaRoi(Set<Integer> dramaIds, LocalDate from, LocalDate to, String currency, Long scope) {
+        Map<Integer,Map<String,Object>> result=new HashMap<>();
+        if(dramaIds.isEmpty())return result;
+        LocalDate today=AdminTime.today();
+        LocalDate end=to.isBefore(today)?to.plusDays(1):today;
+        String ids=" IN ("+String.join(",",Collections.nCopies(dramaIds.size(),"?"))+")";
+        Map<Integer,RoiBasis> totals=new HashMap<>();
+        if(from.isBefore(end)) {
+            List<Object> args=new ArrayList<>(Arrays.asList(currency,from,end));
+            args.addAll(dramaIds);
+            if(scope!=null)args.add(scope);
+            Collections.addAll(args,currency,AdminTime.utcStart(from),AdminTime.utcStart(end));
+            args.addAll(dramaIds);
+            if(scope!=null)args.add(scope);
+            String sql="SELECT drama_id,operator_id,day,SUM(cost) spendMinor,SUM(receipts) firstRevenueMinor FROM ("+
+                "SELECT drama_id,operator_id,spend_day AS day,amount_minor cost,0 receipts FROM nova_marketing_spend"+
+                " WHERE dimension='DRAMA' AND currency=? AND spend_day>=? AND spend_day<? AND drama_id"+ids+
+                (scope==null?"":" AND operator_id=?")+
+                " UNION ALL SELECT l.drama_id,"+ORDER_OWNER+","+AdminTime.sqlDay("o.paid_at")+",NULL,o.price_minor"+
+                " FROM nova_payment_order o"+ORDER_LINKS+" WHERE "+REAL_TO_DATE+" AND "+SubmittedCardPayment.activePurchase("o")+
+                " AND o.currency=? AND o.paid_at>=? AND o.paid_at<? AND l.drama_id"+ids+
+                (scope==null?"":" AND l.operator_id=?")+
+                ") batches GROUP BY drama_id,operator_id,day";
+            for(Map<String,Object> batch:jdbc.queryForList(sql,args.toArray())) {
+                batch.put("spendRecorded",batch.get("spendMinor")!=null);
+                totals.computeIfAbsent(((Number)batch.get("drama_id")).intValue(),k->new RoiBasis()).add(batch);
+            }
+        }
+        for(Integer id:dramaIds) {
+            RoiBasis basis=totals.get(id);
+            if(basis==null)basis=new RoiBasis();
+            String state=!from.isBefore(today)?"TODAY":basis.checked==0?"MISSING":basis.spend==0?"ZERO":
+                basis.missing>0?"PARTIAL":"CHECKED";
+            result.put(id,map("dramaRoi",ratio(basis.revenue,basis.spend),"dramaRoiState",state,
+                "dramaSpendMinor",basis.checked==0?null:basis.spend,"dramaRevenueMinor",basis.checked==0?null:basis.revenue));
+        }
+        return result;
+    }
+
     private void decorate(Map<String,Object> r,Map<String,Object> rules,boolean admin,boolean dramaView){
         if(dramaView){
             r.put("firstRoi",null);

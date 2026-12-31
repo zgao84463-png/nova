@@ -8,7 +8,13 @@ export function restoreColumns(columns, saved) {
     restored.push({ key:item.key, visible:item.visible!==false, pinned:!!item.pinned })
     remaining.delete(item.key)
   }
-  restored.push(...remaining.values())
+  // Place a newly introduced metric next to its anchor only on first use.
+  for (const item of remaining.values()) {
+    const after = columns.find(c=>c.key===item.key)?.after
+    const index = after ? restored.findIndex(c=>c.key===after) : -1
+    if (index<0) restored.push(item)
+    else restored.splice(index+1,0,item)
+  }
   if (restored.length && !restored.some(c=>c.visible)) restored[0].visible=true
   return restored
 }

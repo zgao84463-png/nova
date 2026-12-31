@@ -48,6 +48,87 @@ class TrafficAnalyticsIntegrationTest {
     String visit(long link){String id=uuid();jdbc.update("INSERT INTO nova_ad_visit(id,visitor_id,link_id,params,source_url,ip,ua,created_at) VALUES (?,?,?,?,'https://example.test/','','',?)",id,visitor,link,"{\"campaign_id\":\"c1\",\"campaign_name\":\"Campaign one\",\"adset_id\":\"s1\",\"ad_id\":\"a1\"}",date.atTime(11,0));return id;}
     // Fixture inputs describe the reporting calendar; DATETIME storage remains UTC.
     String order(String mode,String currency,String status,LocalDateTime created,LocalDateTime paid){created=created.plusHours(7);if(paid!=null)paid=paid.plusHours(7);String id=uuid();jdbc.update("INSERT INTO nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,currency,coins,duration_hours,mode,status,created_at,expires_at,paid_at) VALUES (?,?,?,'analytics-test','套餐','COINS',500,?,500,0,?,?,?,?,?)",id,subject,uuid(),currency,mode,status,created,created.plusHours(1),paid);jdbc.update("INSERT INTO nova_ad_order(order_id,visit_id,created_at) VALUES (?,?,?)",id,v1,created);return id;}
+    private void spend(long owner,int drama,LocalDate day,long amount) {
+        jdbc.update("INSERT INTO nova_marketing_spend(operator_id,spend_day,dimension,resource_id,drama_id,currency,amount_minor,updated_at)"+
+            " VALUES (?,?,'DRAMA',?,?,'USD',?,UTC_TIMESTAMP(3))",owner,day,String.valueOf(drama),drama,amount);
+    }
+    @Test void linkAgeUsesEachCreationInstantAndInclusiveReportEndInUtcMinusSeven() {
+        LocalDateTime start=date.atTime(7,0);
+        jdbc.update("UPDATE nova_ad_link SET created_at=? WHERE id=?",start.minusDays(2),l1);
+        jdbc.update("UPDATE nova_ad_link SET created_at=? WHERE id=?",start.minusDays(2).minusSeconds(1),l2);
+        filter.put("from",date.minusDays(10).toString());
+        for(Map<String,Object> row:items(analytics.groups(filter))) {
+            if(row.get("dimensionId").equals(String.valueOf(l1))) {
+                assertEquals(2,n(row,"newDramaDays"));assertEquals(date.minusDays(2).toString(),row.get("linkCreatedDay"));
+            } else assertFalse(row.containsKey("newDramaDays"));
+        }
+        filter.put("linkId",String.valueOf(l1));
+        for(int age:new int[]{0,1,2,3,-1}) {
+            jdbc.update("UPDATE nova_ad_link SET created_at=? WHERE id=?",start.minusDays(age),l1);
+            assertEquals(age>=0&&age<=2?Long.valueOf(age):null,items(analytics.groups(filter)).get(0).get("newDramaDays"));
+        }
+        filter.put("to",date.plusDays(1).toString());
+        assertEquals(0,n(items(analytics.groups(filter)).get(0),"newDramaDays"));
+        filter.put("dimension","account");
+        Map<String,Object> other=items(analytics.groups(filter)).get(0);
+        assertFalse(other.containsKey("newDramaDays"));assertFalse(other.containsKey("dramaRoi"));
+    }
+    @Test void dramaRoiMatchesSpendOncePerOwnerDayAcrossAllLinksBeforePagination() {
+        int drama=1974501;
+        long a=901001,b=901002;
+        jdbc.update("UPDATE nova_ad_link SET drama_id=?,operator_id=IF(id=?, ?, ?) WHERE id IN (?,?)",drama,l1,a,b,l1,l2);
+        LocalDateTime t=date.atTime(12,0);
+        order("stripe","USD","PAID",t.minusDays(1),t);
+        String other=order("stripe","USD","PAID",t,t);
+        jdbc.update("UPDATE nova_ad_order SET visit_id=? WHERE order_id=?",v2,other);
+        String renewal=order("stripe","USD","PAID",t,t);
+        jdbc.update("UPDATE nova_payment_order SET charge_type='RENEWAL' WHERE id=?",renewal);
+        order("stripe_test","USD","PAID",t,t);order("mock","USD","PAID",t,t);order("stripe","EUR","PAID",t,t);
+        order("stripe","USD","PAID",t,t.plusDays(1));
+        spend(a,drama+1,date,100000);spend(a,drama,date.minusDays(1),100000);
+        filter.put("dimension","link");filter.put("size","1");filter.put("linkId",String.valueOf(l1));
+        assertEquals("MISSING",items(analytics.groups(filter)).get(0).get("dramaRoiState"));
+        spend(a,drama,date,2000);
+        Map<String,Object> partial=items(analytics.groups(filter)).get(0);
+        assertEquals("PARTIAL",partial.get("dramaRoiState"));
+        assertEquals(500,n(partial,"dramaRevenueMinor"));assertEquals(2000,n(partial,"dramaSpendMinor"));
+        spend(b,drama,date,500);
+        Map<String,Object> all=items(analytics.groups(filter)).get(0);
+        assertEquals(1000,n(all,"dramaRevenueMinor"));assertEquals(2500,n(all,"dramaSpendMinor"));
+        assertEquals("0.4000",all.get("dramaRoi").toString());assertEquals("CHECKED",all.get("dramaRoiState"));
+        filter.remove("linkId");filter.put("page","999");
+        assertEquals(all.get("dramaRoi"),items(analytics.groups(filter)).get(0).get("dramaRoi"));
+        filter.put("dimension","drama");
+        Map<String,Object> combined=items(analytics.groups(filter)).get(0);
+        assertEquals(all.get("dramaRoi"),combined.get("dramaRoi"));assertFalse(combined.containsKey("newDramaDays"));
+        filter.put("operatorId",String.valueOf(a));
+        assertEquals("0.2500",items(analytics.groups(filter)).get(0).get("dramaRoi").toString());
+        filter.put("currency","EUR");
+        assertNull(items(analytics.groups(filter)).get(0).get("dramaRoi"));
+    }
+    @Test void todaysDramaRoiWaitsForClosedDayAndNeverBorrowsAccountSpend() {
+        LocalDate today=com.shortdrama.utils.AdminTime.today();
+        filter.put("from",today.toString());filter.put("to",today.toString());
+        filter.put("linkId",String.valueOf(l1));
+        jdbc.update("UPDATE nova_ad_visit SET created_at=? WHERE id=?",today.atTime(7,0),v1);
+        jdbc.update("UPDATE nova_ad_link SET operator_id=901004,drama_id=1974503 WHERE id=?",l1);
+        spend(901004,1974503,today,1500);
+        Map<String,Object> pending=items(analytics.groups(filter)).get(0);
+        assertEquals("TODAY",pending.get("dramaRoiState"));assertNull(pending.get("dramaRoi"));
+        filter.put("from",date.toString());filter.put("to",date.toString());
+        jdbc.update("INSERT INTO nova_marketing_spend(operator_id,spend_day,dimension,resource_id,currency,amount_minor,updated_at) VALUES (901004,?,'ACCOUNT','account','USD',8000,UTC_TIMESTAMP(3))",date);
+        assertEquals("MISSING",items(analytics.groups(filter)).get(0).get("dramaRoiState"));
+    }
+    @Test void zeroCostDoesNotDivideAndPositiveCostWithoutReceiptsShowsZero() {
+        jdbc.update("UPDATE nova_ad_link SET operator_id=901003,drama_id=1974502 WHERE id=?",l1);
+        filter.put("linkId",String.valueOf(l1));
+        spend(901003,1974502,date,0);
+        Map<String,Object> zero=items(analytics.groups(filter)).get(0);
+        assertEquals("ZERO",zero.get("dramaRoiState"));assertNull(zero.get("dramaRoi"));
+        spend(901003,1974502,date.plusDays(1),600);
+        filter.put("to",date.plusDays(1).toString());
+        assertEquals("0.0000",items(analytics.groups(filter)).get(0).get("dramaRoi").toString());
+    }
     private String attributedAccount(String kind, LocalDateTime utc, String first, String last) {
         String id=("EMAIL".equals(kind) ? "guest:" : "user:")+uuid();
         jdbc.update("INSERT INTO nova_user(subject,display_name,account_kind,created_at) VALUES (?,'fixture',?,FROM_UNIXTIME(?))",
