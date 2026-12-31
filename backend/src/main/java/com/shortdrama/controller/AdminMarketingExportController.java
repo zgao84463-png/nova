@@ -23,6 +23,10 @@ public class AdminMarketingExportController {
     }
     private Long owner(HttpSession session) {
         if (access.isAdmin(session)) return null;
+        if (session.getAttribute(StaffAccessService.ID)!=null) {
+            access.requireAny(session,"marketing.export");
+            return null;
+        }
         long id=operators.requireOperator(session);
         permissions.require(id,"marketing.export");
         return id;

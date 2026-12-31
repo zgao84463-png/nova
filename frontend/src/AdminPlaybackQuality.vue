@@ -1,4 +1,6 @@
 <script setup>
+import { useOperatorPermission } from './operator-permissions.js'
+const can = useOperatorPermission()
 import StudioMetricLegend from './StudioMetricLegend.vue'
 import { qualityReference, metricTone, metricCategory } from './admin-metrics.js'
 import PlaybackFunnel from './PlaybackFunnel.vue'
@@ -138,7 +140,7 @@ onUnmounted(()=>{
                   <template v-if="kind==='groups' && group==='link'">
                     <strong>{{row.linkName || '无可用链接'}}</strong>
                     <small>{{row.operatorName || '未分配'}} · {{row.trafficSuffix ? '…'+row.trafficSuffix : '无投流 ID'}}</small>
-                    <button v-if="row.linkName && !row.linkDeleted" type="button" class="quality-drill" :disabled="busy" @click="locateLink(row)">定位链接 #{{row.label}}</button>
+                    <button v-if="can('traffic.links.manage') && row.linkName && !row.linkDeleted" type="button" class="quality-drill" :disabled="busy" @click="locateLink(row)">定位链接 #{{row.label}}</button>
                     <small v-else-if="row.linkDeleted">链接已删除</small>
                   </template>
                   <button v-if="kind==='groups'" class="quality-drill" :disabled="busy" :aria-label="row.label+' · 查看转化'" @click="openConversion(row)">{{ group==='link' ? '查看转化' : row.label }} ↗</button><template v-else>{{ row.label }}</template></th><td :data-metric="metricTone('volume',row.visits)">{{ row.visits }}</td><td :data-metric="metricTone('volume',row.frames)">{{ row.frames }}</td>

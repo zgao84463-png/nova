@@ -29,6 +29,10 @@ public class MediaController {
         org.springframework.web.context.request.ServletRequestAttributes a=(org.springframework.web.context.request.ServletRequestAttributes)org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
         javax.servlet.http.HttpSession s=a==null?null:a.getRequest().getSession(false);
         if(s!=null&&(access.isAdmin(s)||operators.current(s)!=null))return;
+        if(s!=null && s.getAttribute(com.shortdrama.service.StaffAccessService.ID)!=null) {
+            try { access.requireAny(s,"library.preview"); return; }
+            catch(ResponseStatusException denied) { /* A viewer can still use their own entitlement. */ }
+        }
         billing.requireWatch(identity.subject(),job.getDramaId(),job.getEpisodeNumber());
     }
     /** 同源 HLS 读取，只允许访问该已完成任务目录内的清单与分片。 */

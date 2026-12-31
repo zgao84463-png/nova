@@ -21,7 +21,7 @@ public class SiteWorkspaceFilter extends OncePerRequestFilter {
         if((selected==null||selected.isEmpty())&&"GET".equals(request.getMethod())&&path.equals("/api/admin/storage/preview"))selected=request.getParameter("workspace_site");
         if(selected!=null&&!selected.isEmpty()&&path.startsWith("/api/admin/")) {
             HttpSession session=request.getSession(false);
-            boolean authenticated=session!=null&&(Boolean.TRUE.equals(session.getAttribute("NOVA_ADMIN_AUTH"))||session.getAttribute("NOVA_OPERATOR_ID")!=null);
+            boolean authenticated=session!=null&&(Boolean.TRUE.equals(session.getAttribute("NOVA_ADMIN_AUTH"))||session.getAttribute("NOVA_OPERATOR_ID")!=null||session.getAttribute(com.shortdrama.service.StaffAccessService.ID)!=null);
             if(!authenticated&&!selected.equals(site)&&!path.equals("/api/admin/login")){response.sendError(403,"Sign in to select a website");return;}
             site=selected;
         }

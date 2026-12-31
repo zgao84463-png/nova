@@ -18,10 +18,10 @@ public class AdminOrderController {
         this.access=access;this.orders=orders;this.metrics=metrics;
     }
     @GetMapping("/checkout-timings") public R timings(HttpSession session,@RequestParam(defaultValue="false") boolean test){
-        access.requireAdmin(session);
+        access.requireAny(session,"orders.view");
         return R.data(metrics.report(test));
     }
-    @GetMapping public R list(HttpSession session,@RequestParam Map<String,String> filters){access.requireAdmin(session);return R.data(orders.orders(filters));}
-    @GetMapping("/report") public R report(HttpSession session,@RequestParam Map<String,String> filters){access.requireAdmin(session);return R.data(orders.report(filters));}
-    @GetMapping("/options") public R options(HttpSession session){access.requireAdmin(session);return R.data(orders.options());}
+    @GetMapping public R list(HttpSession session,@RequestParam Map<String,String> filters){access.requireAny(session,"orders.view");return R.data(orders.orders(filters));}
+    @GetMapping("/report") public R report(HttpSession session,@RequestParam Map<String,String> filters){access.requireAny(session,"orders.view");return R.data(orders.report(filters));}
+    @GetMapping("/options") public R options(HttpSession session){access.requireAny(session,"orders.view");return R.data(orders.options());}
 }

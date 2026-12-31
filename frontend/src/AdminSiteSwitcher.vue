@@ -36,14 +36,14 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
 <template>
   <div ref="root" class="site-picker" @focusout="focusout">
     <div class="site-picker-label">当前网站<span class="site-picker-dot" /></div>
-    <button ref="trigger" class="site-picker-trigger" type="button" :disabled="disabled" aria-label="切换管理网站" aria-haspopup="listbox" :aria-expanded="open" @click="expand" @keydown.down.prevent="!open && expand()">
+    <button ref="trigger" class="site-picker-trigger" type="button" :disabled="disabled" aria-label="切换管理网站" aria-haspopup="listbox" :aria-expanded="open" @mousedown.prevent @click="expand" @keydown.down.prevent="!open && expand()">
       <span class="site-picker-avatar" aria-hidden="true">{{ initials(current) }}</span>
       <span class="site-picker-copy"><strong>{{ current.name }}</strong><small :title="current.key">{{ current.key }}</small></span>
       <svg class="site-picker-chevron" :class="{ expanded: open }" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
     </button>
     <div v-if="open" class="site-picker-menu" role="listbox" aria-label="选择管理网站" @keydown="keyboard">
       <div class="site-picker-menu-label">切换网站</div>
-      <button v-for="site in sites" :key="site.key" class="site-picker-option" type="button" role="option" :aria-selected="site.key === modelValue" :disabled="disabled" @click="choose(site)">
+      <button v-for="site in sites" :key="site.key" class="site-picker-option" type="button" role="option" :aria-selected="site.key === modelValue" :disabled="disabled" @mousedown.prevent @click="choose(site)">
         <span class="site-picker-avatar" aria-hidden="true">{{ initials(site) }}</span>
         <span class="site-picker-copy"><strong>{{ site.name }}</strong><small :title="site.key">{{ site.key }}</small></span>
         <svg v-if="site.key === modelValue" class="site-picker-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>

@@ -1,4 +1,5 @@
 <script setup>
+import { allowedPanels } from './staff-access.js'
 import { matchesCatalog, matchesEpisode, normalizeSearch, searchWords } from './catalog-search.js'
 import { metricTone } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
@@ -56,6 +57,8 @@ const AdminWatchAnalytics = panel(() => import('./AdminWatchAnalytics.vue'))
 const loadMarketing = () => import('./MarketingAnalytics.vue')
 const MarketingAnalytics = panel(loadMarketing)
 const AdminTraffic = panel(() => import('./AdminTraffic.vue'))
+const AdminAccess = panel(() => import('./AdminAccess.vue'))
+const AdminTrafficAnalytics = panel(() => import('./AdminTrafficAnalytics.vue'))
 const AdminOperators = panel(() => import('./AdminOperators.vue'))
 const OperatorDashboard = panel(() => import('./OperatorDashboard.vue'))
 const OperatorTraffic = panel(() => import('./OperatorTraffic.vue'))
@@ -94,7 +97,8 @@ provide('adminPreferenceScope', preferenceScope)
 const isOperator = computed(()=>role.value==='OPERATOR')
 provide('catalogChineseFirst', isOperator)
 const permissions = ref([])
-const can = key => !isOperator.value || permissions.value.includes(key) && permissions.value.includes(key.split('.')[0]+'.view')
+const isStaff = computed(()=>role.value==='STAFF')
+const can = key => role.value==='ADMIN' || permissions.value.includes(key) && permissions.value.includes(key.split('.')[0]+'.view')
 provide('operatorPermission', can)
 provideTrafficDraft(selectedSite, can, selectPanel, user)
 const sourceOrder = ref(null)
@@ -108,7 +112,7 @@ const tags = ref({ genres: [], tags: [] })
 const taxonomyItems = ref([])
 const taxonomyNames = ref({ GENRE: '', TAG: '' })
 const queryPanel = new URLSearchParams(location.search).get('panel')
-const extraPanels = ['taxonomy', 'upload', 'users']
+const extraPanels = ['taxonomy', 'upload', 'users', ...(isDemoAdmin()?[]:['access'])]
 const routedPanels = ['marketing','watch','comments','orders','logs','home','traffic','storage','billing','operators']
 function initialPanel() {
   if (extraPanels.includes(queryPanel) || queryPanel==='manager-analysis') return queryPanel
@@ -117,7 +121,7 @@ function initialPanel() {
   return routedPanels.find(name=>location.pathname.startsWith(adminBase+'/'+name)) || 'library'
 }
 const activePanel = ref(initialPanel())
-const needsCatalog = computed(()=>!isOperator.value && !['orders','stripe-monitor','quality','logs','bot-traffic','disputes','marketing','users','traffic','watch','comments','operators'].includes(activePanel.value))
+const needsCatalog = computed(()=>!isOperator.value && !!activePanel.value && !['access','orders','stripe-monitor','quality','logs','bot-traffic','disputes','marketing','users','traffic','watch','comments','operators'].includes(activePanel.value))
 const waitingForCatalog = computed(()=>needsCatalog.value && !catalogReady.value)
 const libraryPreview = ref(null)
 const selectedDrama = ref(null)
@@ -200,6 +204,7 @@ const adminUsername = ref('')
 const adminPassword = ref('')
 const loginBusy = ref(false)
 const adminPanels = [
+  ...(isDemoAdmin()?[]:[{id:'access',name:'权限管理',icon:'shield',subtitle:'员工账号、角色和站点权限',eyebrow:'ACCESS CONTROL'}]),
   ...(isDemoAdmin()?[]:[{id:'quality',name:'播放质量监控',icon:'play',subtitle:'推广首集开播、首帧与卡顿表现',eyebrow:'PLAYBACK QUALITY'}]),
   {id:'marketing',name:'消耗与 ROI',icon:'target',subtitle:'录入投放消耗，分析首充 ROI、长期回款与批次表现。',eyebrow:'SPEND & RETURN ON INVESTMENT'},
   {id:'operators',name:'投手管理',icon:'users',subtitle:'管理投手子账户、分配推广链接，并查询每位投手的数据。',eyebrow:'MEDIA BUYERS & PERFORMANCE'},
@@ -228,7 +233,7 @@ const panels = computed(()=>isOperator.value?[
   {id:'traffic',name:'投流与归因',icon:'target',subtitle:'管理自己的投流链接、产品与像素，查看共享配置。',eyebrow:'CAMPAIGNS & ATTRIBUTION'},
   {id:'library',name:'片库管理',icon:'film',subtitle:'查看短剧资料与分集信息。',eyebrow:'CONTENT LIBRARY'},
   {id:'manager-analysis',name:'管理者数据分析',icon:'users',subtitle:'集中查看管理员已分配的数据与功能。',eyebrow:'MANAGER ANALYTICS'}
-].filter(p=>can(p.id+'.view')):adminPanels)
+].filter(p=>can(p.id+'.view')):isStaff.value ? allowedPanels(adminPanels,permissions.value) : adminPanels)
 const theme = ref(restoreStudioTheme())
 function selectTheme(value) {
   theme.value = value
@@ -237,13 +242,13 @@ function selectTheme(value) {
 const compact = ref(false)
 try { compact.value=localStorage.getItem('studio.compact')==='1' } catch {}
 watch(compact, v => { try { localStorage.setItem('studio.compact',v?'1':'0') } catch {} })
-const icons = {home:LayoutGrid, library:Film, taxonomy:Tags, upload:CloudUpload, storage:FolderOpen, users:Users, operators:Users, orders:ReceiptText, 'stripe-monitor':Activity, billing:CreditCard, disputes:ShieldCheck, traffic:Megaphone, marketing:ChartNoAxesCombined, comments:MessageSquareText, watch:MonitorPlay, quality:MonitorPlay, logs:ScrollText, 'bot-traffic':ShieldCheck, 'manager-analysis':ChartNoAxesCombined, 'my-traffic':ChartNoAxesCombined}
+const icons = {access:ShieldCheck,home:LayoutGrid, library:Film, taxonomy:Tags, upload:CloudUpload, storage:FolderOpen, users:Users, operators:Users, orders:ReceiptText, 'stripe-monitor':Activity, billing:CreditCard, disputes:ShieldCheck, traffic:Megaphone, marketing:ChartNoAxesCombined, comments:MessageSquareText, watch:MonitorPlay, quality:MonitorPlay, logs:ScrollText, 'bot-traffic':ShieldCheck, 'manager-analysis':ChartNoAxesCombined, 'my-traffic':ChartNoAxesCombined}
 const groups = computed(() => {
   const sections = [
     ['内容管理', ['library','home','taxonomy','upload','storage','comments']],
     ['投放与分析', ['my-traffic','marketing','traffic','watch','quality','manager-analysis','operators']],
     ['交易与用户', ['orders','stripe-monitor','billing','disputes','users']],
-    ['系统', ['logs','bot-traffic']]
+    ['系统', ['access','logs','bot-traffic']]
   ]
   const remaining = new Map(panels.value.map(panel => [panel.id, panel]))
   const list = sections.map(([label, ids]) => ({ label, items: ids.map(id => {
@@ -369,7 +374,7 @@ async function ensureDramaOptions() {
   if (!owner || catalogReady.value || !needsDramaOptions.value) return
   optionsError.value = ''
   if (!optionsRequest) {
-    optionsRequest = Promise.all([api('/api/admin/dramas?compact=true'), loadTitles()])
+    optionsRequest = Promise.all([api(isStaff.value ? '/api/admin/drama-options' : '/api/admin/dramas?compact=true'), loadTitles()])
   }
   const request = optionsRequest
   try {
@@ -395,7 +400,7 @@ async function loadCatalog(hydrate = false, initial = false) {
   try {
     const [catalog, options, dictionary, stats, translations, initialJobs] = await Promise.all([
       api('/api/admin/dramas?compact=true'), api('/api/admin/tags'), api('/api/admin/taxonomy'), api('/api/admin/overview'),
-      initial ? loadTitles() : api('/api/admin/catalog-titles'), initial ? api('/api/admin/jobs') : null
+      initial ? loadTitles() : api('/api/admin/catalog-titles'), initial && !isStaff.value ? api('/api/admin/jobs') : []
     ])
     if (!current()) return
     if (!initial && activePanel.value === 'library' && currentDrama.value?.episodes) {
@@ -468,7 +473,7 @@ watch([user,needsCatalog], ([current]) => {
 let permissionCheck
 const permissionRevision = ref(0)
 async function refreshPermissions(denied = false) {
-  if (!user.value || !isOperator.value || booting.value) return
+  if (!user.value || (!isOperator.value && !isStaff.value) || booting.value) return
   if (permissionCheck?.user === user.value) {
     permissionCheck.denied ||= denied
     return
@@ -476,6 +481,16 @@ async function refreshPermissions(denied = false) {
   const check = { user: user.value, denied }
   permissionCheck = check
   try {
+    if (isStaff.value) {
+      const access = await api('/api/admin/me')
+      if (check.user !== user.value) return
+      if (access.role !== 'STAFF' || JSON.stringify(access.staff) !== check.user.snapshot) {
+        user.value = null
+        await load()
+        if (user.value) message.value = '管理员已调整权限，工作台已更新。'
+      }
+      return
+    }
     const [access, config] = await Promise.all([api('/api/admin/me'), api('/api/admin/operator/permissions')])
     if (check.user !== user.value) return
     if (access.role !== 'OPERATOR' || access.operator?.id !== check.user.operatorId) {
@@ -500,6 +515,7 @@ async function refreshPermissions(denied = false) {
   } catch {
     if (check.user !== user.value) return
     if (check.denied) {
+      if (isStaff.value) user.value.snapshot = ''
       permissions.value = []
       activePanel.value = ''
       trafficReview.last = trafficReview.watch = null
@@ -520,11 +536,11 @@ async function load() {
   try {
     const access = await api('/api/admin/me')
     role.value=access.role||(access.admin?'ADMIN':'')
-    preferenceScope.value=(isDemoAdmin()?'demo-':'')+(role.value==='OPERATOR'?'operator-'+access.operator.id:'admin')
-    allowed.value = !!access.admin||role.value==='OPERATOR'
+    preferenceScope.value=(isDemoAdmin()?'demo-':'')+(isStaff.value?'staff-'+access.staff.id:role.value==='OPERATOR'?'operator-'+access.operator.id:'admin')
+    allowed.value = !!access.admin||role.value==='OPERATOR'||isStaff.value
     if (!allowed.value) { user.value = null; return }
     const linked = activePanel.value === 'orders' && new URLSearchParams(location.search).get('source') === 'marketing'
-    const source = linked && access.admin ? await receiveOrder(location.hash.slice(1)) : null
+    const source = linked && (access.admin || isStaff.value) ? await receiveOrder(location.hash.slice(1)) : null
     if (linked && (!source?.site || !/^[a-z0-9.-]+$/i.test(source.site) || isOperator.value)) {
       bootFailure.value = sourceExpired
       return
@@ -554,6 +570,17 @@ async function load() {
       sessionStorage.setItem('nova-marketing-state-' + preferenceScope.value, JSON.stringify(context.state))
       sourceOrder.value = context.order
       history.replaceState({}, '', adminBase + '/orders')
+    }
+    if (isStaff.value) {
+      const staff = access.staff
+      const site = siteWorkspacesEnabled.value ? selectedSite.value : Object.keys(staff.permissions)[0]
+      permissions.value = staff.permissions[site] || []
+      const destination = panels.value.find(p => p.id===activePanel.value) ||
+        panels.value.find(p => p.id==='library') || panels.value[0]
+      if (!destination) activePanel.value=''
+      user.value = {name:staff.name, roles:staff.roles[site]?.join(' · ') || '员工', snapshot:JSON.stringify(staff)}
+      if (destination) selectPanel(destination.id)
+      return
     }
     if(isOperator.value){const [p,t]=await Promise.all([api('/api/admin/operator/permissions'),api('/api/admin/catalog-titles')]);permissions.value=p.granted;setCatalogTitles(t)}
     // Defer panel mounting until the selected site and operator permissions are known.
@@ -774,7 +801,7 @@ watch([dramaQuery,dramaGenre,dramaTag,dramaStatus,dramaEpisodes,dramaSort],()=>d
 watch(editingDramaId,()=>{episodePager.page.value=1;episodeQuery.value='';episodeSource.value='';episodeSample.value=''})
 let pollingDisposed = false
 function watchJobsHere() {
-  return !pollingDisposed && !document.hidden && user.value && catalogReady.value &&
+  return !isStaff.value && !pollingDisposed && !document.hidden && user.value && catalogReady.value &&
     (activeJobs.value.length > 0 || ['library', 'upload', 'storage'].includes(activePanel.value))
 }
 function scheduleJobCheck() {
@@ -825,7 +852,7 @@ onUnmounted(() => {
           </button>
         </section>
       </nav>
-      <div class="sidebar-bottom"><div class="sidebar-account"><span class="account-avatar">{{ (user.name || 'A').slice(0,1) }}</span><div><b>{{ user.name }}</b><small>{{ isOperator?'投手子账户':'内容运营' }}</small></div><button aria-label="退出登录" title="退出登录" @click="logout"><LogOut :size="17" /></button></div></div>
+      <div class="sidebar-bottom"><div class="sidebar-account"><span class="account-avatar">{{ (user.name || 'A').slice(0,1) }}</span><div><b>{{ user.name }}</b><small>{{ isOperator?'投手子账户':isStaff?user.roles:'超级管理员' }}</small></div><button aria-label="退出登录" title="退出登录" @click="logout"><LogOut :size="17" /></button></div></div>
     </aside>
     <main class="admin-workspace" :data-view="user ? activePanel : 'login'">
 <header v-if="user || bootFailure || !booting || loginBusy" class="admin-header">
@@ -850,7 +877,7 @@ onUnmounted(() => {
       <div v-if="!isOperator && activePanel === 'library' && catalogReady" class="admin-stats metric-tiles">
         <div :data-metric="metricTone('volume', overview.dramaCount)"><span class="stat-icon"><AdminIcon name="film" :size="22" /></span><div><span>短剧作品</span><strong>{{ overview.dramaCount }}<small>部</small></strong></div></div>
         <div :data-metric="metricTone('income', overview.episodeCount)"><span class="stat-icon"><AdminIcon name="play" :size="22" /></span><div><span>已发布剧集</span><strong>{{ overview.episodeCount }}<small>集</small></strong></div></div>
-        <div :data-metric="metricTone('warning', activeJobs.length)"><span class="stat-icon"><AdminIcon name="clock" :size="22" /></span><div><span>进行中任务</span><strong>{{ activeJobs.length }}<small>个</small></strong></div></div>
+        <div v-if="!isStaff" :data-metric="metricTone('warning', activeJobs.length)"><span class="stat-icon"><AdminIcon name="clock" :size="22" /></span><div><span>进行中任务</span><strong>{{ activeJobs.length }}<small>个</small></strong></div></div>
       </div>
 <div class="studio-context" v-if="activePanel==='library' && isOperator">只读片库</div>
       <p v-if="message" class="admin-success global-message" role="status"><AdminIcon name="check" :size="18" />{{ message }}<button aria-label="关闭提示" @click="message=''">×</button></p><p v-if="error && !editor" class="admin-error global-message" role="alert"><AdminIcon name="alert" :size="18" />{{ error }}<button aria-label="关闭提示" @click="error=''">×</button></p>
@@ -858,20 +885,23 @@ onUnmounted(() => {
         {{ optionsError }} <button type="button" class="admin-secondary" @click="ensureDramaOptions">重新加载剧目</button>
       </div>
       <AdminPanelStatus v-if="waitingForCatalog" :error="catalogError" retryable message="正在加载片库…" @retry="ensureCatalog" />
+      <p v-else-if="isStaff && !panels.some(p=>p.id===activePanel)" class="admin-alert">暂无可用菜单，请联系管理员核对站点与角色授权。</p>
+      <AdminAccess v-else-if="activePanel==='access' && role==='ADMIN' && !isDemoAdmin()" :api="api" @operators="selectPanel('operators')" />
+      <AdminTrafficAnalytics v-else-if="isStaff && activePanel==='traffic'" :api="api" :dramas="dramas" :products="[]" staff />
       <OperatorManagerAnalytics :key="'OperatorManagerAnalytics-' + permissionRevision" v-else-if="isOperator&&activePanel==='manager-analysis'&&can('manager-analysis.view')" :api="api" /><MarketingAnalytics :key="'MarketingAnalytics-' + permissionRevision" v-else-if="activePanel==='marketing'" :api="api" :operator="isOperator" /><OperatorWatchAnalytics :key="'OperatorWatchAnalytics-' + permissionRevision" v-else-if="isOperator&&activePanel==='watch'" :api="api" /><OperatorLibrary :key="'OperatorLibrary-' + permissionRevision" v-else-if="isOperator&&activePanel==='library'" :api="api" /><OperatorTraffic :key="'OperatorTraffic-' + permissionRevision" v-else-if="isOperator&&activePanel==='traffic'" :api="api" /><OperatorDashboard :key="'OperatorDashboard-' + permissionRevision" v-else-if="isOperator&&activePanel==='my-traffic'&&can('my-traffic.view')" :api="api" /><p v-else-if="isOperator" class="admin-alert">暂无可用数据模块，请联系管理员分配权限。</p><AdminOperators :site="workspace.name" v-else-if="activePanel==='operators'" :api="api" :dramas="dramas" /><section v-else-if="activePanel==='library'" class="library-layout">
-        <aside class="admin-card drama-list"><div class="section-head"><h2 class="studio-panel-title"><Film :size="18" aria-hidden="true" />短剧目录</h2><button class="admin-secondary compact-button" aria-haspopup="dialog" :disabled="busy" @click="editDrama(true)"><AdminIcon name="plus" :size="16" />新建</button></div><div class="catalog-search"><AdminIcon name="search" :size="17" /><input v-model="dramaQuery" aria-label="搜索短剧" placeholder="搜索短剧、类型、标签" /></div><div class="admin-filter-grid compact-filters"><label>类型<SearchableSelect v-model="dramaGenre" :options="[{value:'',label:'全部类型'},...taxonomyItems.filter(t=>t.kind==='GENRE').map(t=>({value:t.id,label:t.name}))]" /></label><label>标签<SearchableSelect v-model="dramaTag" :options="[{value:'',label:'全部标签'},...taxonomyItems.filter(t=>t.kind==='TAG').map(t=>({value:t.id,label:t.name}))]" /></label><label>剧集状态<SearchableSelect v-model="dramaStatus" :options="[{value:'',label:'全部状态'},...dramaStatuses.map(v=>({value:v,label:v}))]" /></label><label>片源<select v-model="dramaEpisodes"><option value="">全部片源</option><option value="yes">已有分集</option><option value="no">暂无分集</option></select></label><label>排序<select v-model="dramaSort"><option value="default">默认顺序</option><option value="new">最新添加</option><option value="views">播放量从高到低</option><option value="title">名称顺序</option></select></label><button class="admin-secondary" @click="resetDramas">重置</button></div><button v-for="drama in dramaPager.items.value" :key="drama.id" class="drama-item" :class="{selected:drama.id===editingDramaId}" @click="catalogPane?.reveal();chooseDrama(drama)"><span class="drama-thumbnail"><AdminIcon name="film" :size="19" /><img v-if="drama.image" :src="imageUrl(drama.image)" alt="" loading="lazy" referrerpolicy="no-referrer" @error="posterFailed" /></span><span class="drama-list-copy"><span>{{ drama.title }}<template v-if="drama.chineseTitle && drama.chineseTitle !== drama.title">（{{ drama.chineseTitle }}）</template></span><small>{{ drama.genre || '未分类' }} · {{ numbersFor(drama).length }} 集</small></span><span class="selection-dot" aria-hidden="true"></span></button><p v-if="!filteredDramas.length" class="admin-hint">没有匹配的短剧</p><AdminPagination v-model:page="dramaPager.page.value" v-model:size="dramaPager.size.value" :total="filteredDramas.length" /></aside>
+        <aside class="admin-card drama-list"><div class="section-head"><h2 class="studio-panel-title"><Film :size="18" aria-hidden="true" />短剧目录</h2><button class="admin-secondary compact-button" aria-haspopup="dialog" :disabled="busy" v-if="can('library.create')" @click="editDrama(true)"><AdminIcon name="plus" :size="16" />新建</button></div><div class="catalog-search"><AdminIcon name="search" :size="17" /><input v-model="dramaQuery" aria-label="搜索短剧" placeholder="搜索短剧、类型、标签" /></div><div class="admin-filter-grid compact-filters"><label>类型<SearchableSelect v-model="dramaGenre" :options="[{value:'',label:'全部类型'},...taxonomyItems.filter(t=>t.kind==='GENRE').map(t=>({value:t.id,label:t.name}))]" /></label><label>标签<SearchableSelect v-model="dramaTag" :options="[{value:'',label:'全部标签'},...taxonomyItems.filter(t=>t.kind==='TAG').map(t=>({value:t.id,label:t.name}))]" /></label><label>剧集状态<SearchableSelect v-model="dramaStatus" :options="[{value:'',label:'全部状态'},...dramaStatuses.map(v=>({value:v,label:v}))]" /></label><label>片源<select v-model="dramaEpisodes"><option value="">全部片源</option><option value="yes">已有分集</option><option value="no">暂无分集</option></select></label><label>排序<select v-model="dramaSort"><option value="default">默认顺序</option><option value="new">最新添加</option><option value="views">播放量从高到低</option><option value="title">名称顺序</option></select></label><button class="admin-secondary" @click="resetDramas">重置</button></div><button v-for="drama in dramaPager.items.value" :key="drama.id" class="drama-item" :class="{selected:drama.id===editingDramaId}" @click="catalogPane?.reveal();chooseDrama(drama)"><span class="drama-thumbnail"><AdminIcon name="film" :size="19" /><img v-if="drama.image" :src="imageUrl(drama.image)" alt="" loading="lazy" referrerpolicy="no-referrer" @error="posterFailed" /></span><span class="drama-list-copy"><span>{{ drama.title }}<template v-if="drama.chineseTitle && drama.chineseTitle !== drama.title">（{{ drama.chineseTitle }}）</template></span><small>{{ drama.genre || '未分类' }} · {{ numbersFor(drama).length }} 集</small></span><span class="selection-dot" aria-hidden="true"></span></button><p v-if="!filteredDramas.length" class="admin-hint">没有匹配的短剧</p><AdminPagination v-model:page="dramaPager.page.value" v-model:size="dramaPager.size.value" :total="filteredDramas.length" /></aside>
         <StudioInspector ref="catalogPane" :title="currentDrama?.title || '短剧详情'">
         <div class="library-main">
           <section v-if="currentDrama" class="admin-card drama-summary">
             <div class="section-head">
               <h2 class="studio-panel-title"><Clapperboard :size="18" aria-hidden="true" />短剧资料</h2>
               <div class="catalog-actions">
-                <button type="button" class="admin-secondary" :disabled="busy" aria-haspopup="dialog" @click="editDrama()"><AdminIcon name="edit" :size="15" />编辑短剧</button>
-                <button type="button" class="admin-secondary" :disabled="busy" @click="uploadForDrama">为本剧上传</button>
-                <button v-if="!overview.sharedCatalog || currentDrama.published !== false" type="button" class="danger-link" :disabled="busy || publicationUnknown===currentDrama.id" @click="removeDrama(currentDrama)"><AdminIcon name="trash" :size="15" />{{ overview.sharedCatalog ? '本站下架' : '删除短剧' }}</button>
+                <button type="button" class="admin-secondary" :disabled="busy" aria-haspopup="dialog" v-if="can('library.edit')" @click="editDrama()"><AdminIcon name="edit" :size="15" />编辑短剧</button>
+                <button type="button" class="admin-secondary" :disabled="busy" v-if="!isStaff" @click="uploadForDrama">为本剧上传</button>
+                <button v-if="!isStaff && (!overview.sharedCatalog || currentDrama.published !== false)" type="button" class="danger-link" :disabled="busy || publicationUnknown===currentDrama.id" @click="removeDrama(currentDrama)"><AdminIcon name="trash" :size="15" />{{ overview.sharedCatalog ? '本站下架' : '删除短剧' }}</button>
               </div>
             </div>
-            <div v-if="overview.sharedCatalog" class="publication-scope"><span>两站共用剧目资料、视频和互动数量。播放量与上架状态按本站统计。</span><button v-if="publicationUnknown===currentDrama.id" class="admin-secondary" :disabled="busy" @click="action(async()=>{await loadCatalog(false);publicationUnknown=null},'已刷新上架状态')">状态待确认，重新读取</button><label v-else-if="editingDramaId">本站上架 <input type="checkbox" :checked="currentDrama?.published !== false" :disabled="busy" @change="changePublication($event.target.checked, $event.target)" /></label></div>
+            <div v-if="overview.sharedCatalog" class="publication-scope"><span>两站共用剧目资料、视频和互动数量。播放量与上架状态按本站统计。</span><button v-if="publicationUnknown===currentDrama.id" class="admin-secondary" :disabled="busy" @click="action(async()=>{await loadCatalog(false);publicationUnknown=null},'已刷新上架状态')">状态待确认，重新读取</button><label v-else-if="editingDramaId && can('library.publish')">本站上架 <input type="checkbox" :checked="currentDrama?.published !== false" :disabled="busy" @change="changePublication($event.target.checked, $event.target)" /></label><span v-else>{{currentDrama.published===false?'本站已下架':'本站已上架'}}</span></div>
             <div class="drama-preview"><span class="preview-poster"><AdminIcon name="film" :size="28" /><img v-if="currentDrama.image" :key="currentDrama.image" :src="imageUrl(currentDrama.image)" alt="短剧海报预览" referrerpolicy="no-referrer" @error="posterFailed" /></span><div><span class="preview-label">作品资料</span><h3>{{ currentDrama.title || '你的下一部好故事' }}</h3><p>{{ currentDrama.en || '暂无英文标题' }}</p><span class="preview-badge">{{ currentDrama.genre || '未分类' }}</span><span class="preview-episodes">{{ numbersFor(currentDrama).length }} 集</span></div></div>
             <dl class="catalog-facts">
               <div v-for="[name,value] in [['短剧编号',currentDrama.id],['展示角标',currentDrama.status],['评分',currentDrama.rating],['播放量',currentDrama.views],['点赞展示基数',currentDrama.likeBase],['收藏展示基数',currentDrama.favoriteBase]]" :key="name">
@@ -882,7 +912,7 @@ onUnmounted(() => {
             <p class="catalog-description">{{ currentDrama.description || '暂无简介' }}</p>
           </section>
           <section v-else-if="dramas.length" class="admin-card"><p class="admin-hint" role="status">{{filteredDramas.length ? '请从当前筛选结果重新选择短剧。' : '没有匹配的短剧，请调整筛选条件。'}}</p></section>
-          <section v-else class="admin-card"><p class="admin-hint">暂无短剧资料</p><button class="admin-primary" @click="editDrama(true)">新增短剧</button></section>
+          <section v-else class="admin-card"><p class="admin-hint">暂无短剧资料</p><button class="admin-primary" v-if="can('library.create')" @click="editDrama(true)">新增短剧</button></section>
           <StudioDialog v-if="editor?.kind==='drama'" :title="editor.draft.id ? '编辑短剧' : '新增短剧'"
             size="wide" stable :locked="busy || imageBusy" :error="error" @close="dismissEditor">
             <form class="admin-card drama-edit-card" @submit.prevent="saveDrama">
@@ -893,7 +923,7 @@ onUnmounted(() => {
             <p v-if="episodeLoadError" class="admin-error">{{ episodeLoadError }} <button type="button" class="admin-secondary" @click="loadSelectedEpisodes">重试</button></p>
             <p v-else class="admin-hint">正在加载分集…</p>
           </section>
-          <section v-else-if="editingDramaId && currentDrama" class="admin-card"><div class="section-head"><div><h2 class="studio-panel-title"><ListVideo :size="18" aria-hidden="true" />剧集管理 <span class="count-pill">{{ currentDrama.episodes.length }}</span></h2></div><button class="admin-secondary" aria-haspopup="dialog" :disabled="busy" @click="openEpisode()"><AdminIcon name="plus" :size="16" /> 新增剧集</button></div><div class="admin-filter-grid"><label>集数 / 标题<input v-model="episodeQuery" placeholder="搜索分集" /></label><label>片源<select v-model="episodeSource"><option value="">全部片源</option><option value="yes">已配置</option><option value="no">未配置</option></select></label><label>试看标记<select v-model="episodeSample"><option value="">全部分集</option><option value="yes">试看</option><option value="no">非试看</option></select></label><button class="admin-secondary" @click="episodeQuery='';episodeSource='';episodeSample=''">重置</button></div><p v-if="currentDrama.episodes.length&&!filteredEpisodes.length" class="admin-hint">没有符合条件的分集</p><p v-if="!currentDrama.episodes?.length" class="admin-hint">暂无剧集，上传视频或新增剧集即可开始。</p><div v-for="ep in episodePager.items.value" :key="ep.number" class="episode-row"><div class="episode-info"><span class="episode-index">{{ String(ep.number).padStart(2, '0') }}</span><div><b>第 {{ ep.number }} 集</b><span>{{ ep.title }}</span></div></div><div><button @click="libraryPreview?.open(currentDrama, ep.number)">后台观看</button><button :disabled="busy" aria-haspopup="dialog" @click="openEpisode(ep)"><AdminIcon name="edit" :size="15" />编辑</button><button class="danger-link" :disabled="busy" @click="removeEpisode(ep)"><AdminIcon name="trash" :size="15" />删除</button></div></div><AdminPagination v-model:page="episodePager.page.value" v-model:size="episodePager.size.value" :total="filteredEpisodes.length" />
+          <section v-else-if="editingDramaId && currentDrama" class="admin-card"><div class="section-head"><div><h2 class="studio-panel-title"><ListVideo :size="18" aria-hidden="true" />剧集管理 <span class="count-pill">{{ currentDrama.episodes.length }}</span></h2></div><button class="admin-secondary" aria-haspopup="dialog" :disabled="busy" v-if="!isStaff" @click="openEpisode()"><AdminIcon name="plus" :size="16" /> 新增剧集</button></div><div class="admin-filter-grid"><label>集数 / 标题<input v-model="episodeQuery" placeholder="搜索分集" /></label><label v-if="!isStaff">片源<select v-model="episodeSource"><option value="">全部片源</option><option value="yes">已配置</option><option value="no">未配置</option></select></label><label>试看标记<select v-model="episodeSample"><option value="">全部分集</option><option value="yes">试看</option><option value="no">非试看</option></select></label><button class="admin-secondary" @click="episodeQuery='';episodeSource='';episodeSample=''">重置</button></div><p v-if="currentDrama.episodes.length&&!filteredEpisodes.length" class="admin-hint">没有符合条件的分集</p><p v-if="!currentDrama.episodes?.length" class="admin-hint">{{ isStaff?'暂无剧集。':'暂无剧集，上传视频或新增剧集即可开始。' }}</p><div v-for="ep in episodePager.items.value" :key="ep.number" class="episode-row"><div class="episode-info"><span class="episode-index">{{ String(ep.number).padStart(2, '0') }}</span><div><b>第 {{ ep.number }} 集</b><span>{{ ep.title }}</span></div></div><div><button v-if="can('library.preview')" @click="libraryPreview?.open(currentDrama, ep.number)">后台观看</button><button :disabled="busy" aria-haspopup="dialog" v-if="!isStaff" @click="openEpisode(ep)"><AdminIcon name="edit" :size="15" />编辑</button><button class="danger-link" :disabled="busy" v-if="!isStaff" @click="removeEpisode(ep)"><AdminIcon name="trash" :size="15" />删除</button></div></div><AdminPagination v-model:page="episodePager.page.value" v-model:size="episodePager.size.value" :total="filteredEpisodes.length" />
             <StudioDialog v-if="editor?.kind==='episode'" :title="editingEpisodeNumber===null ? '新增剧集' : '编辑剧集'"
               :subtitle="currentDrama.title+' (#'+currentDrama.id+')'" :locked="busy" :error="error" @close="dismissEditor">
               <form class="studio-form episode-draft" @submit.prevent="saveEpisode">
@@ -912,7 +942,7 @@ onUnmounted(() => {
         </StudioInspector>
       </section>
       <section v-else-if="activePanel==='taxonomy'" class="taxonomy-grid"><div class="admin-filter-grid" style="grid-column:1/-1;margin:0"><label>类型 / 标签名称<input v-model="taxonomyQuery" placeholder="搜索类型或标签" /></label><label>关联状态<select v-model="taxonomyUsage"><option value="">全部关联状态</option><option value="yes">已关联短剧</option><option value="no">未关联短剧</option></select></label><button class="admin-secondary" @click="taxonomyQuery='';taxonomyUsage=''">重置</button></div>
-        <section v-for="kind in [{id:'GENRE',name:'类型 / 题材'},{id:'TAG',name:'标签'}]" :key="kind.id" class="admin-card"><div class="section-head"><div><h2 class="studio-panel-title"><component :is="kind.id==='GENRE' ? FolderOpen : Tags" :size="18" aria-hidden="true" />{{ kind.name }}</h2></div><span class="studio-count">{{ taxonomyPager(kind.id).total.value }} 项</span></div><form class="taxonomy-add" @submit.prevent="addTaxonomy(kind.id)"><input v-model="taxonomyNames[kind.id]" maxlength="40" placeholder="输入新名称" required /><button class="admin-secondary" :disabled="busy"><AdminIcon name="plus" :size="16" /> 添加</button></form><p class="admin-hint">重命名会同步更新短剧；删除会移除短剧中的对应类型或标签。</p><div v-for="item in taxonomyPager(kind.id).items.value" :key="item.id" class="taxonomy-row"><strong class="taxonomy-name">{{ item.name }}</strong><span class="usage-badge">{{ item.usageCount }} 部短剧</span><button class="admin-secondary" :disabled="busy" aria-haspopup="dialog" @click="openEditor('taxonomy',item)">编辑</button><button class="danger-link" :disabled="busy" @click="removeTaxonomy(item)"><AdminIcon name="trash" :size="15" />删除</button></div><p v-if="!taxonomyPager(kind.id).total.value" class="admin-hint">暂无内容</p><AdminPagination v-model:page="taxonomyPager(kind.id).page.value" v-model:size="taxonomyPager(kind.id).size.value" :total="taxonomyPager(kind.id).total.value" /></section>
+        <section v-for="kind in [{id:'GENRE',name:'类型 / 题材'},{id:'TAG',name:'标签'}]" :key="kind.id" class="admin-card"><div class="section-head"><div><h2 class="studio-panel-title"><component :is="kind.id==='GENRE' ? FolderOpen : Tags" :size="18" aria-hidden="true" />{{ kind.name }}</h2></div><span class="studio-count">{{ taxonomyPager(kind.id).total.value }} 项</span></div><form v-if="can('taxonomy.manage')" class="taxonomy-add" @submit.prevent="addTaxonomy(kind.id)"><input v-model="taxonomyNames[kind.id]" maxlength="40" placeholder="输入新名称" required /><button class="admin-secondary" :disabled="busy"><AdminIcon name="plus" :size="16" /> 添加</button></form><p class="admin-hint">{{ isStaff?'类型与标签用于整理短剧资料。':'重命名会同步更新短剧；删除会移除短剧中的对应类型或标签。' }}</p><div v-for="item in taxonomyPager(kind.id).items.value" :key="item.id" class="taxonomy-row"><strong class="taxonomy-name">{{ item.name }}</strong><span class="usage-badge">{{ item.usageCount }} 部短剧</span><button class="admin-secondary" :disabled="busy" aria-haspopup="dialog" v-if="can('taxonomy.manage')" @click="openEditor('taxonomy',item)">编辑</button><button class="danger-link" :disabled="busy" v-if="!isStaff" @click="removeTaxonomy(item)"><AdminIcon name="trash" :size="15" />删除</button></div><p v-if="!taxonomyPager(kind.id).total.value" class="admin-hint">暂无内容</p><AdminPagination v-model:page="taxonomyPager(kind.id).page.value" v-model:size="taxonomyPager(kind.id).size.value" :total="taxonomyPager(kind.id).total.value" /></section>
       </section>
       <SeriesStorage v-else-if="activePanel === 'storage'" :api="api" :dramas="dramas" :tags="tags" @refresh="refreshStorage" />
       <MediaWorkspace v-else-if="activePanel === 'upload'" :api="api" mode="upload" :initial-drama-id="uploadDramaId" :site="selectedSite" :dramas="dramas" :jobs="jobs" @refresh="refreshJobs" />
@@ -931,7 +961,7 @@ onUnmounted(() => {
       <section v-else class="admin-card users-panel"><div class="section-head"><div><h2 class="studio-panel-title"><Users :size="18" aria-hidden="true" />用户管理 <span class="studio-count">{{ Number(userTotal || 0).toLocaleString('zh-CN') }} 人</span></h2><p class="admin-hint">注册归属以建号时的有效广告点击为准。游客首次结账单独记录。</p></div></div><form class="admin-filter-grid" @submit.prevent="queryUsers"><label>昵称 / 邮箱 / 用户编号 / 完整订单号<input v-model="userQuery" maxlength="255" placeholder="可粘贴完整订单号" /></label><label>账户状态<select v-model="userStatusFilter"><option value="">全部状态</option><option value="ACTIVE">正常</option><option value="DISABLED">已禁用</option></select></label><label>账户类型<select v-model="userKind"><option value="">全部类型</option><option value="GUEST">游客</option><option value="EMAIL">邮箱</option><option value="GOOGLE">Google</option></select></label><label>付费状态<select :value="missingAttribution ? 'live' : userPaid" :disabled="missingAttribution" @change="userPaid=$event.target.value"><option value="">全部用户</option><option value="live">仅正式到账</option><option value="yes">有成功订单（含沙盒和模拟）</option><option value="no">无成功订单（含测试）</option></select></label><label>投手归属<select v-model="userAttribution" @change="queryUsers"><option value="">全部来源</option><option value="missing">未归因付费用户</option><option value="manual">人工归属</option></select></label><AdminDateRange v-model:from="userFrom" v-model:to="userTo" label="注册日期" :disabled="usersLoading" optional @change="queryUsers" /><button class="admin-primary" :disabled="usersLoading"><Search :size="15" aria-hidden="true" />查询</button><button type="button" class="admin-secondary" :disabled="usersLoading" @click="resetUsers">重置</button></form><StudioTableFocus adaptive title="用户列表" :page="userPage" :total="userTotal" :error="error">
       <SystemReadNotice :query="userRead" label="用户列表" />
       <p v-if="userFiltersChanged && !usersLoading && !userRead.error" class="admin-hint" role="status">筛选已修改，请查询后再翻页或操作用户。</p>
-      <div class="table-wrap"><table><thead><tr><th>用户</th><th>邮箱</th><th>账户类型</th><th>投手归因</th><th>状态</th><th>注册 / 首次结账时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in users" :key="item.subject"><td><div class="member-cell"><span class="member-avatar">{{ (item.display_name || 'U').slice(0,1).toUpperCase() }}</span><div><strong>{{ item.display_name || '未设置昵称' }}</strong><small>{{ item.subject }}</small><small v-if="item.paid_environments">成功订单 · {{ item.paid_environments }}</small></div></div></td><td>{{ item.email || '—' }}<AdminCopy :value="item.email" label="邮箱"/></td><td>{{ ({ GUEST: '游客', EMAIL: '邮箱注册', GOOGLE: 'Google' })[item.account_kind] || item.account_kind }}</td><td><div v-if="item.account_kind!=='GUEST'">{{ item.attribution==='manual' ? '人工归属' : '正式注册' }} · {{ item.registration_operator_name || (item.registration_traffic_id ? '未分配' : '未归因') }}<small v-if="Number(item.registration_inferred)">根据注册前访问推断</small></div><small v-if="item.registration_traffic_id && item.attribution!=='manual'">注册链接 · {{ item.registration_traffic_id }}</small><div>最近有效点击 · {{ item.active_operator_name || '—' }}</div><small v-if="item.attribution!=='manual'">首次来源 · {{ item.owner_name || '—' }}</small><button v-if="item.attribution==='manual'" :disabled="userActionsBlocked" @click="assignmentUser=item">人工归属 · 记录</button><button v-else-if="!item.attribution && appliedUsers.attribution==='missing' && item.account_kind!=='GUEST'" @click="assignmentUser=item" :disabled="userActionsBlocked">人工归属</button><small v-else-if="!item.attribution && appliedUsers.attribution==='missing'">待注册</small></td><td><span :class="['user-status', item.status.toLowerCase()]">{{ item.status==='ACTIVE' ? '正常' : '已禁用' }}</span></td><td><div v-if="item.account_kind!=='GUEST'">注册 · {{ formatDate(item.formal_at) }}</div><small v-if="item.account_kind==='GUEST' || (item.registered_at && new Date(item.registered_at).getTime() < new Date(item.formal_at).getTime())">首次结账 · {{ formatDate(item.registered_at) }}</small></td><td class="user-row-actions"><button :disabled="userActionsBlocked" aria-haspopup="dialog" @click="activityUser = item">行为</button><button :disabled="userActionsBlocked" aria-haspopup="dialog" @click="openEditor('user',item)">改昵称</button><button :disabled="userActionsBlocked" aria-haspopup="dialog" @click="toggleUser(item)">{{ item.status==='ACTIVE'?'禁用':'重新启用' }}</button><button class="danger-link" :disabled="userActionsBlocked" @click="removeUser(item)"><AdminIcon name="trash" :size="15" />删除</button></td></tr><tr v-if="!users.length"><td colspan="7" class="admin-hint">{{ usersLoading ? '正在加载…' : userRead.error ? '用户列表暂不可用' : '没有匹配的用户' }}</td></tr></tbody></table></div><AdminPagination :page="userPage" :size="userSize" :total="userTotal" :busy="userActionsBlocked" @update:page="searchUsers($event)" @update:size="searchUsers(1,$event)" />
+      <div class="table-wrap"><table><thead><tr><th>用户</th><th>邮箱</th><th>账户类型</th><th>投手归因</th><th>状态</th><th>注册 / 首次结账时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in users" :key="item.subject"><td><div class="member-cell"><span class="member-avatar">{{ (item.display_name || 'U').slice(0,1).toUpperCase() }}</span><div><strong>{{ item.display_name || '未设置昵称' }}</strong><small>{{ item.subject }}</small><small v-if="item.paid_environments">成功订单 · {{ item.paid_environments }}</small></div></div></td><td>{{ item.email || '—' }}<AdminCopy :value="item.email" label="邮箱"/></td><td>{{ ({ GUEST: '游客', EMAIL: '邮箱注册', GOOGLE: 'Google' })[item.account_kind] || item.account_kind }}</td><td><div v-if="item.account_kind!=='GUEST'">{{ item.attribution==='manual' ? '人工归属' : '正式注册' }} · {{ item.registration_operator_name || (item.registration_traffic_id ? '未分配' : '未归因') }}<small v-if="Number(item.registration_inferred)">根据注册前访问推断</small></div><small v-if="item.registration_traffic_id && item.attribution!=='manual'">注册链接 · {{ item.registration_traffic_id }}</small><div>最近有效点击 · {{ item.active_operator_name || '—' }}</div><small v-if="item.attribution!=='manual'">首次来源 · {{ item.owner_name || '—' }}</small><button v-if="!isStaff && item.attribution==='manual'" :disabled="userActionsBlocked" @click="assignmentUser=item">人工归属 · 记录</button><button v-else-if="!isStaff && !item.attribution && appliedUsers.attribution==='missing' && item.account_kind!=='GUEST'" @click="assignmentUser=item" :disabled="userActionsBlocked">人工归属</button><small v-else-if="!isStaff && !item.attribution && appliedUsers.attribution==='missing'">待注册</small></td><td><span :class="['user-status', item.status.toLowerCase()]">{{ item.status==='ACTIVE' ? '正常' : '已禁用' }}</span></td><td><div v-if="item.account_kind!=='GUEST'">注册 · {{ formatDate(item.formal_at) }}</div><small v-if="item.account_kind==='GUEST' || (item.registered_at && new Date(item.registered_at).getTime() < new Date(item.formal_at).getTime())">首次结账 · {{ formatDate(item.registered_at) }}</small></td><td class="user-row-actions"><button :disabled="userActionsBlocked" aria-haspopup="dialog" v-if="can('users.activity')" @click="activityUser = item">行为</button><button :disabled="userActionsBlocked" aria-haspopup="dialog" v-if="can('users.rename')" @click="openEditor('user',item)">改昵称</button><button :disabled="userActionsBlocked" aria-haspopup="dialog" v-if="can('users.status')" @click="toggleUser(item)">{{ item.status==='ACTIVE'?'禁用':'重新启用' }}</button><button class="danger-link" :disabled="userActionsBlocked" v-if="!isStaff" @click="removeUser(item)"><AdminIcon name="trash" :size="15" />删除</button></td></tr><tr v-if="!users.length"><td colspan="7" class="admin-hint">{{ usersLoading ? '正在加载…' : userRead.error ? '用户列表暂不可用' : '没有匹配的用户' }}</td></tr></tbody></table></div><AdminPagination :page="userPage" :size="userSize" :total="userTotal" :busy="userActionsBlocked" @update:page="searchUsers($event)" @update:size="searchUsers(1,$event)" />
       </StudioTableFocus></section>
     </template>
       <StudioDialog v-if="activePanel==='users' && editor?.kind==='user'" title="修改观众昵称" size="small"

@@ -1,4 +1,6 @@
 <script setup>
+import { useOperatorPermission } from './operator-permissions.js'
+const can = useOperatorPermission()
 import StudioDialog from './StudioDialog.vue'
 import { GalleryHorizontal, LayoutGrid, LogOut, ArrowUpRight, Save } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
@@ -50,8 +52,9 @@ onMounted(load)
     <div class="home-config-toolbar"><div><h2 class="studio-panel-title"><LayoutGrid :size="18" aria-hidden="true" />首页展示配置</h2><p>前台标题请填写英文。More 会打开按该版块类型和排序展示的完整片单。</p></div><a class="admin-soft-button" :href="homepage" target="_blank" rel="noopener">预览首页<ArrowUpRight :size="15" aria-hidden="true" /></a></div>
     <div v-if="error" class="admin-alert error" role="alert">{{ error }}</div><div v-if="message" class="admin-alert success" role="status">{{ message }}</div>
     <p v-if="busy && !config">正在加载配置…</p><button v-if="!config && !busy" class="admin-soft-button" @click="load">重新加载</button>
-    <form v-if="config" @submit.prevent="save">
-      <fieldset :disabled="busy" class="home-config-fieldset">
+    <p v-if="!can('home.edit')" class="admin-hint">当前仅可查看首页配置。</p>
+    <form v-if="config" @submit.prevent="can('home.edit') && save()">
+      <fieldset :disabled="busy || !can('home.edit')" :inert="!can('home.edit')" class="home-config-fieldset">
         <section class="home-config-card"><div class="home-config-heading"><div><h3 class="studio-panel-title"><GalleryHorizontal :size="18" aria-hidden="true" />首页大图推荐</h3><p>最多选择 6 部，可调整顺序。未选剧时自动展示热度最高的作品。</p></div><label class="home-config-toggle"><input v-model="config.hero.enabled" type="checkbox" />启用</label></div>
           <div class="home-config-columns"><div><label>添加推荐短剧<SearchableSelect drama v-model="picks.hero" :options="options.filter(d => !config.hero.dramaIds.includes(d.value))" aria-label="大图推荐短剧" :disabled="config.hero.dramaIds.length >= 6" @change="addPick('hero', config.hero.dramaIds, 6)" /></label>
             <ol class="home-picked-list"><li v-for="(id, index) in config.hero.dramaIds" :key="id"><span><b>{{ index + 1 }}</b>{{ drama(id)?.title || `已删除作品 #${id}` }}</span><div><button type="button" :disabled="index === 0" aria-label="推荐上移" @click="move(config.hero.dramaIds, index, -1)">↑</button><button type="button" :disabled="index === config.hero.dramaIds.length - 1" aria-label="推荐下移" @click="move(config.hero.dramaIds, index, 1)">↓</button><button type="button" aria-label="移除推荐" @click="config.hero.dramaIds.splice(index, 1)">移除</button></div></li></ol>
@@ -68,7 +71,7 @@ onMounted(load)
           <p v-if="section.mode==='manual' && section.dramaIds.length" class="home-config-hint">{{ section.dramaIds.map(id=>drama(id)?.title || '#'+id).join('、') }}</p>
         </section>
         <button type="button" class="admin-soft-button" :disabled="config.sections.length >= 6" aria-haspopup="dialog" @click="editSection()">＋ 添加推荐版块（{{ config.sections.length }}/6）</button>
-      </fieldset><div class="home-save-bar"><span>点击保存后生效，已关闭的版块不会在首页显示。</span><button type="submit" class="admin-primary-button" :disabled="busy || imageBusy"><Save :size="16" aria-hidden="true" />{{ busy ? '保存中…' : '保存首页配置' }}</button></div>
+      </fieldset><div v-if="can('home.edit')" class="home-save-bar"><span>点击保存后生效，已关闭的版块不会在首页显示。</span><button type="submit" class="admin-primary-button" :disabled="busy || imageBusy"><Save :size="16" aria-hidden="true" />{{ busy ? '保存中…' : '保存首页配置' }}</button></div>
     </form>
     <StudioDialog v-if="section" :title="editingIndex<0?'添加推荐版块':'编辑推荐版块'" :locked="busy"
       subtitle="应用到草稿后，点击「保存首页配置」才会生效。" size="wide" stable @close="section=null">

@@ -14,8 +14,8 @@ public class AdminTrafficAnalyticsController {
     private final AdminAccessService access;
     private final TrafficAnalyticsService analytics;
     public AdminTrafficAnalyticsController(AdminAccessService access,TrafficAnalyticsService analytics) {this.access=access;this.analytics=analytics;}
-    @GetMapping("/options") public R options(HttpSession s) {access.requireAdmin(s);return R.data(analytics.options());}
-    @GetMapping("/report") public R report(HttpSession s,@RequestParam Map<String,String> values) {access.requireAdmin(s);return R.data(analytics.report(values));}
-    @GetMapping("/groups") public R groups(HttpSession s,@RequestParam Map<String,String> values) {access.requireAdmin(s);return R.data(analytics.groups(values));}
-    @GetMapping("/details") public R details(HttpSession s,@RequestParam Map<String,String> values) {access.requireAdmin(s);return R.data(analytics.details(values));}
+    @GetMapping("/options") public R options(HttpSession s) {access.requireAny(s,"traffic.view");return R.data(analytics.options());}
+    @GetMapping("/report") public R report(HttpSession s,@RequestParam Map<String,String> values) {access.requireAny(s,"traffic.view");return R.data(analytics.report(values));}
+    @GetMapping("/groups") public R groups(HttpSession s,@RequestParam Map<String,String> values) {access.requireAny(s,"traffic.groups");return R.data(analytics.groups(values));}
+    @GetMapping("/details") public R details(HttpSession s,@RequestParam Map<String,String> values) {access.requireAny(s,"traffic.details");return R.data(analytics.details(values));}
 }

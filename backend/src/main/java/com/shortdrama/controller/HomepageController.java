@@ -13,8 +13,8 @@ public class HomepageController {
     private final AdminAccessService access;
     public HomepageController(HomepageService homepage,AdminAccessService access) { this.homepage=homepage;this.access=access; }
     @GetMapping("/api/home") public R home() { return R.data(homepage.home()); }
-    @GetMapping("/api/admin/home") public R config(HttpSession session) { access.requireAdmin(session);return R.data(homepage.config()); }
+    @GetMapping("/api/admin/home") public R config(HttpSession session) { access.requireAny(session,"home.view");return R.data(homepage.config()); }
     @PutMapping("/api/admin/home") public R save(@RequestBody HomepageService.Config config,HttpSession session) {
-        access.requireAdmin(session);return R.data(homepage.save(config));
+        access.requireAny(session,"home.edit");return R.data(homepage.save(config));
     }
 }

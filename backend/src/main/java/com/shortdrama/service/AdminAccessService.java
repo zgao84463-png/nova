@@ -13,5 +13,7 @@ public interface AdminAccessService {
 
     void requireAdmin(HttpSession session);
 
+    void requireAny(HttpSession session, String... permissions);
+
     void logout(HttpSession session);
 }

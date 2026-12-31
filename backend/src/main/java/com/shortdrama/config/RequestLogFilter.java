@@ -21,7 +21,7 @@ public class RequestLogFilter extends OncePerRequestFilter {
     @Override protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain) throws ServletException,IOException {
         Map<String,String> previous=MDC.getCopyOfContextMap();String trace=TrafficValues.uuid();long started=System.nanoTime();Throwable failure=null;
         MDC.put("traceId",trace);MDC.put("method",request.getMethod());MDC.put("path",request.getRequestURI());request.setAttribute("NOVA_TRACE_ID",trace);response.setHeader("X-Trace-ID",trace);
-        HttpSession session=request.getSession(false);MDC.put("actor",session!=null&&Boolean.TRUE.equals(session.getAttribute("NOVA_ADMIN_AUTH"))?"ADMIN":"VISITOR");
+        HttpSession session=request.getSession(false);MDC.put("actor",session!=null&&Boolean.TRUE.equals(session.getAttribute("NOVA_ADMIN_AUTH"))?"ADMIN":session!=null&&session.getAttribute(com.shortdrama.service.StaffAccessService.ID)!=null?"STAFF":"VISITOR");
         try{chain.doFilter(request,response);}catch(IOException|ServletException|RuntimeException e){failure=e;logs.record("ERROR","HTTP","RequestLogFilter","请求过滤链未捕获异常",e,500,0);throw e;}
         finally {
             String path=request.getRequestURI();if(path.startsWith("/api/")&&!path.startsWith("/api/admin/logs")&&!path.equals("/api/health")&&!path.equals("/api/client-errors")&&!path.equals("/api/traffic/playback-startup")){

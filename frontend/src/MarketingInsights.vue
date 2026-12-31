@@ -1,4 +1,6 @@
 <script setup>
+import { useOperatorPermission } from './operator-permissions.js'
+const can = useOperatorPermission()
 import { metricTone } from './admin-metrics.js'
 import StudioDialog from './StudioDialog.vue'
 import { CalendarDays, Layers, Repeat2 } from '@lucide/vue' 
@@ -233,7 +235,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
               <thead><tr><th>订单</th><th>类型</th><th v-if="daily">投手 / 投流链接 ID</th><th>客户邮箱</th><th>{{ daily ? '订单创建时间' : '原订单首付时间' }}（UTC−7）</th><th>到账时间（UTC−7）</th><th>到账金额</th></tr></thead>
               <tbody>
                 <tr v-for="row in detail.items" :key="row.id">
-                  <td><button type="button" class="heatmap-payment" aria-haspopup="dialog" @click="selectedOrder=row">{{ row.id }}</button></td>
+                  <td><button type="button" class="heatmap-payment" aria-haspopup="dialog" v-if="can('orders.view')" @click="selectedOrder=row">{{ row.id }}</button><span v-else>{{row.id}}</span></td>
                   <td>{{ daily ? '主动付款' : row.charge_type === 'RENEWAL' ? '续订' : '首付' }}</td>
                   <td v-if="daily">{{ row.operator_name || '未分配' }}<small>{{ row.traffic_id || '无投流链接' }}</small></td>
                   <td>{{ row.email || '—' }}</td>
@@ -251,7 +253,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
                   <td>{{ row.email || '—' }}</td>
                   <td>{{ row.orders }}</td>
                   <td :data-metric="metricTone('income',row.revenueMinor)">{{ money(row.revenueMinor) }}</td>
-                  <td><button type="button" class="heatmap-payment" @click="selectedCustomer = { ...row, display_name: row.display_name || row.email || row.subject }">用户详情</button></td>
+                  <td><button type="button" class="heatmap-payment" v-if="can('users.activity')" @click="selectedCustomer = { ...row, display_name: row.display_name || row.email || row.subject }">用户详情</button><span v-else>—</span></td>
                 </tr>
               </tbody>
             </table>
@@ -260,7 +262,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
           <AdminPagination v-if="detail.total > detail.pageSize" :page="detail.page" :size="detail.pageSize"
             :sizes="[20]" :total="detail.total" :busy="detailLoading" @update:page="loadDetail" />
         </template>
-        <AdminOrderDetail v-if="selectedOrder" :order="selectedOrder" :api="api" :diagnostics-api="operator ? undefined : api" @close="selectedOrder=null"/>
+        <AdminOrderDetail v-if="selectedOrder" :order="selectedOrder" :api="api" :diagnostics-api="can('stripe-monitor.view') ? api : undefined" @close="selectedOrder=null"/>
     </StudioDialog>
     <div v-if="showRenewals&&!operator"><p v-if="renewalError" class="insight-error" role="alert">{{ renewalError }} <button @click="loadRenewals">重试</button></p><template v-if="renewals"><p>{{ basisLabel }} · 订阅回款（D0–D364）</p><div class="renewal-kpis"><article :data-metric="metricTone('orders',renewals.summary.subscriptions)"><span>已首款成功的订阅</span><strong>{{ renewals.summary.subscriptions }}</strong></article><article :data-metric="metricTone('people',renewals.summary.customers)"><span>去重订阅客户</span><strong>{{ renewals.summary.customers }}</strong></article><article :data-metric="metricTone('people',renewals.summary.retainedCustomers)"><span>持续扣款留存客户</span><strong>{{ renewals.summary.retainedCustomers }}</strong></article><article :data-metric="metricTone('income',renewals.summary.revenueMinor)"><span>已关联订阅真实回款</span><strong>{{ money(renewals.summary.revenueMinor) }}</strong></article></div><div class="renewal-layout"><div class="renewal-scroll"><table><thead><tr><th>订阅状态</th><th>份数</th><th>客户数（分组不可相加）</th></tr></thead><tbody><tr v-for="r in renewals.statuses" :key="r.status+'-'+r.cancelAtPeriodEnd"><td>{{ statuses[r.status]||r.status }}{{ r.cancelAtPeriodEnd?' · 到期取消':'' }}</td><td :data-metric="metricTone('orders',r.subscriptions)">{{ r.subscriptions }}</td><td :data-metric="metricTone('people',r.customers)">{{ r.customers }}</td></tr></tbody></table></div><div class="renewal-scroll"><table><thead><tr><th>实际成功轮次</th><th>订阅份数</th><th>真实回款</th></tr></thead><tbody><tr v-for="r in renewals.rounds" :key="r.round"><td>{{ r.round===0?'首次订阅':'第 '+r.round+' 次续订' }}</td><td :data-metric="metricTone('orders',r.subscriptions)">{{ r.subscriptions }}</td><td :data-metric="metricTone('income',r.revenueMinor)">{{ money(r.revenueMinor) }}</td></tr></tbody></table></div></div><p>{{ renewals.note }}</p></template><p v-else-if="!renewalError">正在查询订阅数据…</p></div>
     </StudioDialog>

@@ -35,11 +35,17 @@ public class AdminController {
             com.shortdrama.service.VideoUploadService uploads, AdminCatalogService catalogAdmin, AdminUserService users, com.shortdrama.service.AdminTaxonomyService taxonomy) {
         this.access = access; this.dramas = dramas; this.episodes = episodes; this.jobs = jobs; this.uploads = uploads; this.catalogAdmin = catalogAdmin; this.users = users; this.taxonomy = taxonomy;
     }
+    @org.springframework.beans.factory.annotation.Autowired private com.shortdrama.service.StaffAccessService staff;
     /** 返回当前用户的管理员状态，便于前端决定是否展示后台入口。 */
     @GetMapping("/me")
     public R me(@AuthenticationPrincipal OidcUser user, HttpSession session) {
         Map<String,Object> out=new LinkedHashMap<>();boolean admin=access.isAdmin(user,session);out.put("admin",admin);
-        Map<String,Object> operator=operators.current(session);out.put("operator",admin?null:operator);out.put("role",admin?"ADMIN":operator!=null?"OPERATOR":"");return R.data(out);
+        Map<String,Object> employee=admin?null:staff.current(session);
+        Map<String,Object> operator=admin || employee!=null?null:operators.current(session);
+        out.put("operator",operator);
+        out.put("staff",employee);
+        out.put("role",admin?"ADMIN":employee!=null?"STAFF":operator!=null?"OPERATOR":"");
+        return R.data(out);
     }
     @org.springframework.beans.factory.annotation.Autowired private com.shortdrama.service.OperatorService operators;
     /** 独立管理员账号登录，不依赖 Google。 */
@@ -65,19 +71,27 @@ public class AdminController {
     /** 返回片库管理列表及任务统计。 */
     @GetMapping("/overview")
     public R overview(@AuthenticationPrincipal OidcUser user, HttpSession session) {
-        access.requireAdmin(session);
+        access.requireAny(session,"library.view","home.view","taxonomy.view");
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("sharedCatalog",com.shortdrama.config.SharedCatalogContext.enabled());
         data.put("dramaCount", dramas.selectCount(null)); data.put("episodeCount", episodes.selectCount(null));
+        if(!access.isAdmin(session)) return R.data(data);
         data.put("activeJobs", jobs.selectCount(new QueryWrapper<TranscodeJobEntity>().in("status", Arrays.asList("UPLOADING", "QUEUED", "PROCESSING"))));
         data.put("jobs", jobs.selectList(new QueryWrapper<TranscodeJobEntity>().orderByDesc("id").last("LIMIT 20")));
         return R.data(data);
+    }
+    /** 报表筛选只提供剧目编号和标题，避免为筛选器授予片库访问权限。 */
+    @GetMapping("/drama-options")
+    public R dramaOptions(HttpSession session) {
+        access.requireAny(session,"traffic.view","watch.view","comments.view");
+        return R.data(dramas.selectMaps(new QueryWrapper<DramaEntity>().select("id","title","en").orderByAsc("id")));
     }
     /** 返回所有短剧和剧集，管理页面用于选择上传目标。 */
     @GetMapping("/dramas")
     public R dramas(@AuthenticationPrincipal OidcUser user, HttpSession session,
                     @RequestParam(defaultValue="false") boolean compact) {
-        access.requireAdmin(session);
+        if (compact) access.requireAny(session,"library.view","home.view","taxonomy.view");
+        else access.requireAdmin(session);
         List<Map<String, Object>> result = new ArrayList<>();
         Map<Integer,Boolean> publication=com.shortdrama.config.SharedCatalogContext.enabled()?sharedCatalog.publication():Collections.emptyMap();
         List<DramaEntity> library=dramas.selectList(new QueryWrapper<DramaEntity>().orderByAsc("id"));
@@ -104,19 +118,20 @@ public class AdminController {
     }
     @GetMapping("/dramas/{dramaId}/episodes")
     public R dramaEpisodes(HttpSession session,@PathVariable int dramaId){
-        access.requireAdmin(session);
+        access.requireAny(session,"library.view");
+        if(!access.isAdmin(session)) return R.data(catalogAdmin.libraryEpisodes(dramaId));
         return R.data(episodes.selectList(new QueryWrapper<EpisodeEntity>().eq("drama_id",dramaId).orderByAsc("number")));
     }
     /** 返回所有可用题材与标签。 */
-    @GetMapping("/tags") public R tags(@AuthenticationPrincipal OidcUser user, HttpSession session) { access.requireAdmin(session); return R.data(catalogAdmin.tags()); }
+    @GetMapping("/tags") public R tags(@AuthenticationPrincipal OidcUser user, HttpSession session) { access.requireAny(session,"library.view","home.view","taxonomy.view"); return R.data(catalogAdmin.tags()); }
     /** 新增短剧。 */
-    @PostMapping("/dramas") public R createDrama(@AuthenticationPrincipal OidcUser user, HttpSession session, @RequestBody DramaRequest request) { access.requireAdmin(session); DramaEntity value = request.entity(); return R.data(catalogAdmin.create(value, request.tags)); }
+    @PostMapping("/dramas") public R createDrama(@AuthenticationPrincipal OidcUser user, HttpSession session, @RequestBody DramaRequest request) { access.requireAny(session,"library.create"); DramaEntity value = request.entity(); return R.data(catalogAdmin.create(value, request.tags)); }
     /** Only the selected website's publication setting changes. */
-    @PutMapping("/dramas/{id}/publication") public R publication(HttpSession session,@PathVariable int id,@RequestBody Publication request){access.requireAdmin(session);if(!com.shortdrama.config.SharedCatalogContext.enabled())throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"共享片库尚未启用");if(request.published==null)throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,"请选择上架状态");sharedCatalog.published(id,request.published);return R.ok();}
+    @PutMapping("/dramas/{id}/publication") public R publication(HttpSession session,@PathVariable int id,@RequestBody Publication request){access.requireAny(session,"library.publish");if(!com.shortdrama.config.SharedCatalogContext.enabled())throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"共享片库尚未启用");if(request.published==null)throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,"请选择上架状态");sharedCatalog.published(id,request.published);return R.ok();}
     public static class Publication { public Boolean published; }
     /** 修改短剧资料和标签。 */
     @PutMapping("/dramas/{id}") public R updateDrama(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable int id, @RequestBody DramaRequest request) {
-        access.requireAdmin(session);
+        access.requireAny(session,"library.edit");
         DramaEntity value = request.entity();
         // 未编辑播放量时不写入表单里的旧快照。旧客户端仍可显式设置播放量。
         if (request.originalViews != null && request.originalViews.equals(request.views)) value.setViews(null);
@@ -137,23 +152,28 @@ public class AdminController {
         return R.ok();
     }
     /** 用户列表与关键词搜索。 */
-    @GetMapping("/users") public R users(@AuthenticationPrincipal OidcUser user, HttpSession session, @RequestParam(defaultValue = "") String q, @RequestParam(defaultValue = "") String status, @RequestParam(defaultValue = "1") int page,@RequestParam(defaultValue = "20") int size) { access.requireAdmin(session); return R.data(users.list(q, status, page,size)); }
+    @GetMapping("/users") public R users(@AuthenticationPrincipal OidcUser user, HttpSession session, @RequestParam(defaultValue = "") String q, @RequestParam(defaultValue = "") String status, @RequestParam(defaultValue = "1") int page,@RequestParam(defaultValue = "20") int size) { access.requireAny(session,"users.view"); return R.data(users.list(q, status, page,size)); }
     /** 修改用户展示名或启用状态。 */
-    @PutMapping("/users/{subject}") public R updateUser(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable String subject, @RequestBody UserRequest request) { access.requireAdmin(session); users.update(subject,request.displayName,request.expectedDisplayName,request.status,request.expectedStatus); return R.ok(); }
+    @PutMapping("/users/{subject}") public R updateUser(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable String subject, @RequestBody UserRequest request) { if(!access.isAdmin(session)) {
+            if(request.displayName!=null) access.requireAny(session,"users.rename");
+            if(request.status!=null) access.requireAny(session,"users.status");
+            if(request.displayName==null && request.status==null) access.requireAdmin(session);
+        }
+        users.update(subject,request.displayName,request.expectedDisplayName,request.status,request.expectedStatus); return R.ok(); }
     /** 管理员可查看游客及注册用户最近的本站行为，仍使用独立后台认证。 */
-    @GetMapping("/users/{subject}/activity") public R userActivity(HttpSession session,@PathVariable String subject){access.requireAdmin(session);return R.data(users.activity(subject));}
+    @GetMapping("/users/{subject}/activity") public R userActivity(HttpSession session,@PathVariable String subject){access.requireAny(session,"users.activity");return R.data(users.activity(subject));}
     /** 管理员分页读取完整行为历史。 */
-    @GetMapping("/users/{subject}/activity-page") public R activityPage(HttpSession session,@PathVariable String subject,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){access.requireAdmin(session);return R.data(users.activityPage(subject,page,size));}
+    @GetMapping("/users/{subject}/activity-page") public R activityPage(HttpSession session,@PathVariable String subject,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){access.requireAny(session,"users.activity");return R.data(users.activityPage(subject,page,size));}
 
-    @GetMapping("/users/{subject}/consumption-page") public R consumptionPage(HttpSession session,@PathVariable String subject,@RequestParam(defaultValue="ALL") String type,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){access.requireAdmin(session);return R.data(users.consumptionPage(subject,type,page,size));}
+    @GetMapping("/users/{subject}/consumption-page") public R consumptionPage(HttpSession session,@PathVariable String subject,@RequestParam(defaultValue="ALL") String type,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){access.requireAny(session,"users.activity");return R.data(users.consumptionPage(subject,type,page,size));}
     /** 删除用户及收藏、播放进度。 */
     @DeleteMapping("/users/{subject}") public R deleteUser(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable String subject) { access.requireAdmin(session); users.delete(subject); return R.ok(); }
     /** 查询独立类型/标签字典及关联短剧数量。 */
-    @GetMapping("/taxonomy") public R taxonomy(HttpSession session) { access.requireAdmin(session); return R.data(taxonomy.list()); }
+    @GetMapping("/taxonomy") public R taxonomy(HttpSession session) { access.requireAny(session,"library.view","home.view","taxonomy.view"); return R.data(taxonomy.list()); }
     /** 添加题材或标签。 */
-    @PostMapping("/taxonomy") public R createTaxonomy(HttpSession session, @RequestBody TaxonomyRequest request) { access.requireAdmin(session); return R.data(taxonomy.create(request.kind, request.name)); }
+    @PostMapping("/taxonomy") public R createTaxonomy(HttpSession session, @RequestBody TaxonomyRequest request) { access.requireAny(session,"taxonomy.manage"); return R.data(taxonomy.create(request.kind, request.name)); }
     /** 重命名并同步关联短剧。 */
-    @PutMapping("/taxonomy/{id}") public R renameTaxonomy(HttpSession session, @PathVariable long id, @RequestBody TaxonomyRequest request) { access.requireAdmin(session); taxonomy.rename(id, request.name); return R.ok(); }
+    @PutMapping("/taxonomy/{id}") public R renameTaxonomy(HttpSession session, @PathVariable long id, @RequestBody TaxonomyRequest request) { access.requireAny(session,"taxonomy.manage"); taxonomy.rename(id, request.name); return R.ok(); }
     /** 删除字典项及对应短剧关联。 */
     @DeleteMapping("/taxonomy/{id}") public R deleteTaxonomy(HttpSession session, @PathVariable long id) { access.requireAdmin(session); taxonomy.delete(id); return R.ok(); }
     /** 类型/标签字典请求体。 */

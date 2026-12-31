@@ -2,6 +2,7 @@ package com.shortdrama.service.impl;
 
 import com.shortdrama.utils.AdminTime;
 import com.shortdrama.service.OperatorService;
+import com.shortdrama.service.StaffAccessService;
 import com.shortdrama.service.OperatorPermissionService;
 import com.shortdrama.service.TrafficService;
 import com.shortdrama.utils.AdminSearchFilters;
@@ -25,10 +26,12 @@ public class OperatorServiceImpl implements OperatorService {
     private final JdbcTemplate jdbc;
     private final TrafficService traffic;
     private final OperatorPermissionService permissions;
+    private final StaffAccessService staff;
     private final String adminUsername;
     private final BCryptPasswordEncoder passwords=new BCryptPasswordEncoder();
     private final String dummyHash=passwords.encode(UUID.randomUUID().toString());
-    public OperatorServiceImpl(JdbcTemplate jdbc,TrafficService traffic,OperatorPermissionService permissions,@Value("${app.admin-username:}") String adminUsername) {
+    public OperatorServiceImpl(JdbcTemplate jdbc,TrafficService traffic,OperatorPermissionService permissions,@Value("${app.admin-username:}") String adminUsername,StaffAccessService staff) {
+        this.staff=staff;
         this.jdbc=jdbc;this.traffic=traffic;this.permissions=permissions;this.adminUsername=adminUsername;
     }
     private static void bad(String message){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,message);}
@@ -80,6 +83,7 @@ public class OperatorServiceImpl implements OperatorService {
     @Override @Transactional public void save(Long id,Map<String,Object> value) {
         String username=String.valueOf(value.getOrDefault("username","")).trim(),name=String.valueOf(value.getOrDefault("name","")).trim(),password=String.valueOf(value.getOrDefault("password",""));
         if(!username.matches("[A-Za-z0-9][A-Za-z0-9_.@-]{2,63}")||username.equalsIgnoreCase(adminUsername))bad("账号须为3至64位字母、数字或 _.@-，且不能与管理员相同");
+        if(staff.reserved(username))bad("此登录账号已由员工使用");
         if(name.isEmpty()||name.length()>80)bad("请输入80字以内的投手名称");
         if((id==null||!password.isEmpty())&&(password.length()<10||password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72))bad("密码至少10位，且不超过72字节");
         if(jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_operator WHERE username=? AND id<>?",Integer.class,username,id==null?0:id)>0)bad("投手账号已存在");
