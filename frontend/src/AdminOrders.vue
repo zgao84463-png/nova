@@ -1,6 +1,8 @@
 <script setup>
 import { useOperatorPermission } from './operator-permissions.js'
+import { usePaymentAccess } from './staff-access.js'
 const can = useOperatorPermission()
+const { isAdmin, canViewPayment } = usePaymentAccess()
 import StudioMetricLegend from './StudioMetricLegend.vue'
 import { metricTone, metricCategory } from './admin-metrics.js'
 import StudioTableFocus from './StudioTableFocus.vue'
@@ -75,7 +77,7 @@ async function readOrders(nextStatus, page, size, refresh) {
     if (signal.aborted) return
     if (!stats || !Array.isArray(list?.items)) throw new Error('订单数据不完整')
     report.value = stats
-    orders.value = list
+    orders.value = { ...list, items: list.items.filter(canViewPayment) }
     applied.value = snapshot
     status.value = nextStatus
   } catch (e) {
@@ -145,20 +147,20 @@ onUnmounted(()=>request?.abort())
           <h2><Wallet :size="18"/>支付订单数据 <small>{{ applied.currency }}</small></h2>
           <div class="orders-metrics-group metric-tiles">
             <article :data-metric="metricTone('orders', summary.paidOrders)"><span>成功订单数</span><strong>{{ report?num(summary.paidOrders):'—' }}</strong><small>按支付时间</small></article>
-            <article :data-metric="metricTone('income', summary.revenueMinor)"><span>充值总金额</span><strong>{{ report?money(summary.revenueMinor):'—' }}</strong><small>{{ num(summary.paidUsers) }} 位付费用户</small></article>
-            <article :data-metric="metricTone('rate', summary.cardSubmittedOrders ? summary.cardSubmittedPaidOrders : null)"><span>支付成功率 <abbr title="按下单日期统计，支付成功笔数除以已提交支付的主动购买笔数。仅此卡片排除未提交支付就会话过期的订单，其他订单统计和明细保留这些记录。自动续订不计入。已提交支付后失败再过期的订单仍计入，同一订单多次重试只算一笔。">ⓘ</abbr></span><strong>{{ rate }}</strong><small>{{ num(summary.cardSubmittedPaidOrders) }} / {{ num(summary.cardSubmittedOrders) }} 笔 · 已排除仅会话过期的订单和自动续订</small></article>
-            <article :data-metric="metricTone('income',report?.comparison?.[1]?.revenueMinor)"><span>昨日充值总金额</span><strong>{{ report?money(report.comparison?.[1]?.revenueMinor):'—' }}</strong><small>昨日支付，同一业务筛选</small></article>
+            <article :data-metric="metricTone('income', summary.revenueMinor)"><span>{{ isAdmin ? '充值总金额' : '主动付款金额' }}</span><strong>{{ report?money(summary.revenueMinor):'—' }}</strong><small>{{ num(summary.paidUsers) }} 位付费用户</small></article>
+            <article :data-metric="metricTone('rate', summary.cardSubmittedOrders ? summary.cardSubmittedPaidOrders : null)"><span>支付成功率 <abbr :title="'按下单日期统计，支付成功笔数除以已提交支付的主动购买笔数。仅此卡片排除未提交支付就会话过期的订单，其他订单统计和明细保留这些记录。'+(isAdmin?'自动续订不计入。':'')+'已提交支付后失败再过期的订单仍计入，同一订单多次重试只算一笔。'">ⓘ</abbr></span><strong>{{ rate }}</strong><small>{{ num(summary.cardSubmittedPaidOrders) }} / {{ num(summary.cardSubmittedOrders) }} 笔 · 已排除仅会话过期的订单<template v-if="isAdmin">和自动续订</template></small></article>
+            <article :data-metric="metricTone('income',report?.comparison?.[1]?.revenueMinor)"><span>{{ isAdmin ? '昨日充值总金额' : '昨日主动付款金额' }}</span><strong>{{ report?money(report.comparison?.[1]?.revenueMinor):'—' }}</strong><small>昨日支付，同一业务筛选</small></article>
           </div>
-          <div class="orders-metrics-group detailed">
+          <div class="orders-metrics-group" :class="isAdmin ? 'detailed' : 'metric-tiles'">
             <article :data-metric="metricTone('orders',summary.firstDayPaidOrders)"><span>首日成功总订单</span><strong>{{ report?num(summary.firstDayPaidOrders):'—' }}</strong><small>注册当天下单，区间内支付成功</small></article>
             <article :data-metric="metricTone('people',summary.firstDayPaidUsers)"><span>首日成功用户数</span><strong>{{ report?num(summary.firstDayPaidUsers):'—' }}</strong><small>注册当天下单，区间内支付成功，按用户去重</small></article>
-            <article :data-metric="metricTone('income', summary.dailyRechargeRevenueMinor)"><span>当日充值总金额</span><strong>{{ report?money(summary.dailyRechargeRevenueMinor):'—' }}</strong><small>{{ num(summary.dailyRechargeOrders) }} 笔 · {{ num(summary.dailyRechargeUsers) }} 位付款用户 · 含主动复购，不含自动续订</small><small v-if="applied.mode!=='live'">{{ applied.mode==='mock' ? '当前仅统计测试订单' : '当前含测试订单' }}</small></article>
-            <article :data-metric="metricTone('orders',summary.renewalOrders)"><span>订阅续购订单</span><strong>{{ report?num(summary.renewalOrders):'—' }}</strong><small>已有订阅支付记录的再次购买</small></article>
-            <article :data-metric="metricTone('income', summary.renewalRevenueMinor)"><span>订阅续购金额</span><strong>{{ report?money(summary.renewalRevenueMinor):'—' }}</strong></article>
-            <article :data-metric="metricTone('income', summary.coinsRevenueMinor)"><span>普通金币充值</span><strong>{{ report?money(summary.coinsRevenueMinor):'—' }}</strong><small>不含自动续订</small></article>
+            <article :data-metric="metricTone('income', summary.dailyRechargeRevenueMinor)"><span>当日充值总金额</span><strong>{{ report?money(summary.dailyRechargeRevenueMinor):'—' }}</strong><small>{{ num(summary.dailyRechargeOrders) }} 笔 · {{ num(summary.dailyRechargeUsers) }} 位付款用户 · {{ isAdmin ? '含主动复购，不含自动续订' : '仅统计主动付款' }}</small><small v-if="applied.mode!=='live'">{{ applied.mode==='mock' ? '当前仅统计测试订单' : '当前含测试订单' }}</small></article>
+            <article v-if="isAdmin" :data-metric="metricTone('orders',summary.renewalOrders)"><span>订阅续购订单</span><strong>{{ report?num(summary.renewalOrders):'—' }}</strong><small>已有订阅支付记录的再次购买</small></article>
+            <article v-if="isAdmin" :data-metric="metricTone('income', summary.renewalRevenueMinor)"><span>订阅续购金额</span><strong>{{ report?money(summary.renewalRevenueMinor):'—' }}</strong></article>
+            <article :data-metric="metricTone('income', summary.coinsRevenueMinor)"><span>普通金币充值</span><strong>{{ report?money(summary.coinsRevenueMinor):'—' }}</strong><small v-if="isAdmin">不含自动续订</small></article>
           </div>
         </section>
-        <section class="admin-card orders-lifetime"><div class="section-head"><h2><Users :size="18"/>全站累计概览</h2><span>当前币种及支付模式 · 不限日期与用户 / 投手筛选</span></div><div class="lifetime-strip"><article :data-metric="metricTone('people', lifetime.users)"><span>注册用户数</span><strong>{{ report?num(lifetime.users):'—' }}</strong><small>含已进入结账的游客，按用户去重</small></article><article :data-metric="metricTone('orders',lifetime.paidOrders)"><span>累计成功订单</span><strong>{{ report?num(lifetime.paidOrders):'—' }}</strong><small>服务器已确认支付</small></article><article :data-metric="metricTone('income', lifetime.revenueMinor)"><span>累计充值金额</span><strong>{{ report?money(lifetime.revenueMinor):'—' }}</strong><small>{{ applied.currency }} · {{ applied.mode==='all'?'含测试订单':applied.mode==='mock'?'测试订单':'正式订单' }}</small></article></div></section>
+        <section class="admin-card orders-lifetime"><div class="section-head"><h2><Users :size="18"/>全站累计概览</h2><span>当前币种及支付模式 · 不限日期与用户 / 投手筛选</span></div><div class="lifetime-strip"><article :data-metric="metricTone('people', lifetime.users)"><span>注册用户数</span><strong>{{ report?num(lifetime.users):'—' }}</strong><small>含已进入结账的游客，按用户去重</small></article><article :data-metric="metricTone('orders',lifetime.paidOrders)"><span>累计成功订单</span><strong>{{ report?num(lifetime.paidOrders):'—' }}</strong><small>服务器已确认支付</small></article><article :data-metric="metricTone('income', lifetime.revenueMinor)"><span>{{ isAdmin ? '累计充值金额' : '累计主动付款金额' }}</span><strong>{{ report?money(lifetime.revenueMinor):'—' }}</strong><small>{{ applied.currency }} · {{ applied.mode==='all'?'含测试订单':applied.mode==='mock'?'测试订单':'正式订单' }}</small></article></div></section>
       <aside class="admin-card orders-comparisons"><h2><ChartPie :size="18"/>今昨对比</h2><section v-for="c in comparisons" :key="c.key"><h3>{{ c.key==='newUsers'?'新增用户':'充值金额' }}</h3><div class="orders-donut" :class="{empty:!c.total}" :style="{'--share':c.share+'%'}" role="img" :aria-label="`今日 ${c.key==='newUsers'?num(c.today):money(c.today)}，昨日 ${c.key==='newUsers'?num(c.yesterday):money(c.yesterday)}`"><div><strong :data-metric="metricTone('rate',c.total ? c.share : null)">{{ report?(c.total?Math.round(c.share)+'%':'—'):'—' }}</strong><span>{{ c.total?'今日占比':'暂无数据' }}</span></div></div><dl><div><dt><i></i>今日</dt><dd :data-metric="metricTone(c.key==='newUsers'?'people':'income',c.today)">{{ report?(c.key==='newUsers'?num(c.today):money(c.today)):'—' }}</dd></div><div><dt><i class="yesterday"></i>昨日</dt><dd :data-metric="metricTone(c.key==='newUsers'?'people':'income',c.yesterday)">{{ report?(c.key==='newUsers'?num(c.yesterday):money(c.yesterday)):'—' }}</dd></div></dl><p v-if="c.key==='newUsers'">全站新增注册，含首次进入结账的游客</p></section></aside>
     </div>
     <section class="admin-card orders-trend"><div class="section-head"><div><h2><ChartColumn :size="18"/>支付趋势</h2><p class="admin-hint">按支付日期统计，空白日期补零。</p></div><div class="orders-quick"><button :class="{active:metric==='revenueMinor'}" @click="metric='revenueMinor'">充值金额</button><button :class="{active:metric==='paidOrders'}" @click="metric='paidOrders'">成功订单</button></div></div><div v-if="chart.points.length===1" class="orders-single">
@@ -175,7 +177,7 @@ onUnmounted(()=>request?.abort())
           <label>用户邮箱<input v-model.trim="filters.email" maxlength="320" placeholder="支持部分匹配" /></label>
           <label>投手<SearchableSelect v-model="filters.operator" :options="operatorOptions" aria-label="筛选投手" /></label>
           <label>归因来源<select v-model="filters.platform"><option value="">全部来源</option><option value="organic">自然流量 / 未归因</option><option v-for="(label,value) in platformNames" :key="value" :value="value">{{ label }}</option></select></label>
-          <label>订单类型<select v-model="filters.purchaseType"><option value="">全部订单类型</option><option value="ACTIVE">主动付款（已到账）</option><option value="AUTOMATIC">自动续订</option><option value="SUBSCRIPTION">{{ types.SUBSCRIPTION }}</option><option value="RENEWAL">全部续购（含自动续订）</option></select></label>
+          <label>订单类型<select v-model="filters.purchaseType"><option value="">全部订单类型</option><option value="ACTIVE">主动付款（已到账）</option><option v-if="isAdmin" value="AUTOMATIC">自动续订</option><option value="SUBSCRIPTION">{{ types.SUBSCRIPTION }}</option><option v-if="isAdmin" value="RENEWAL">全部续购（含自动续订）</option></select></label>
           <label>列表日期依据<select v-model="filters.dateField"><option value="created">订单创建时间</option><option value="paid">支付时间（已支付）</option></select></label>
           <label>下单与注册日期<select v-model="filters.registrationTiming"><option value="">不限</option><option value="FIRST_DAY">注册当日下单</option><option value="AFTER_FIRST_DAY">非注册当日下单</option></select></label>
         </div>
@@ -202,8 +204,8 @@ onUnmounted(()=>request?.abort())
       </StudioTableFocus>
       <AdminOrderDetail v-if="selected" :order="selected" :diagnostics-api="can('stripe-monitor.view') ? api : undefined" @close="selected=null" />
     </section>
-    <details class="orders-definitions"><summary>统计口径说明</summary><p>金额以订单快照和服务器已确认支付为准，按支付时间统计；创建订单及成功率按所选区间创建的同批订单计算，因此成功订单数可能与成功率分子不同。游客首次进入结账时计为注册，仅浏览不计入。账户合并后按最早的注册时间统计，同一账户只计一人。首日指用户注册当天下单，首日成功数和金额按区间内支付统计。订阅续购指同一账户已有更早的已支付时间订阅，不代表自动续费。所有金额按单一币种汇总，不做汇率换算。默认包含测试订单，测试部分不能作为实际到账收入；本次测试金额 {{ money(summary.mockRevenueMinor) }}，正式订单金额 {{ money(summary.liveRevenueMinor) }}。今日 / 昨日固定按统计时区，不随顶部区间移动；新增用户和全站累计按对应标注统计。投手按归因链接当前配置显示，历史删除链接保留归因，无法关联账户的历史订单仍保留。详情及 CSV 只包含当前页数据。</p></details>
-    <AdminPaymentFailures v-if="can('billing.view')" :api="api" />
+    <details class="orders-definitions"><summary>统计口径说明</summary><p>金额以订单快照和服务器已确认支付为准，按支付时间统计；创建订单及成功率按所选区间创建的同批订单计算，因此成功订单数可能与成功率分子不同。游客首次进入结账时计为注册，仅浏览不计入。账户合并后按最早的注册时间统计，同一账户只计一人。首日指用户注册当天下单，首日成功数和金额按区间内支付统计。<template v-if="isAdmin">订阅续购指同一账户已有更早的已支付时间订阅，不代表自动续费。</template>所有金额按单一币种汇总，不做汇率换算。默认包含测试订单，测试部分不能作为实际到账收入；本次测试金额 {{ money(summary.mockRevenueMinor) }}，正式订单金额 {{ money(summary.liveRevenueMinor) }}。今日 / 昨日固定按统计时区，不随顶部区间移动；新增用户和全站累计按对应标注统计。投手按归因链接当前配置显示，历史删除链接保留归因，无法关联账户的历史订单仍保留。详情及 CSV 只包含当前页数据。</p></details>
+    <AdminPaymentFailures v-if="isAdmin && can('billing.view')" :api="api" />
   </div>
 </template>
 

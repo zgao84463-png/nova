@@ -750,7 +750,7 @@ class StripeBillingIntegrationTest {
             assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery d JOIN nova_ad_event e ON e.id=d.event_id WHERE e.subject=?",Integer.class,subject));
             assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event WHERE subject=? AND event_name='Purchase' AND mode='mock'",Integer.class,subject));
             assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event WHERE subject=? AND event_name='Subscribe'",Integer.class,subject));
-            Map<String,Object> report=orders.report(new HashMap<String,String>(){{put("q",subject);put("mode","live");}});
+            Map<String,Object> report=orders.report(new HashMap<String,String>(){{put("q",subject);put("mode","live");}},RevenueAccess.ADMIN);
             assertEquals(0L,((Number)((Map)report.get("summary")).get("liveRevenueMinor")).longValue());
         }finally{billingConfig.setMockConversionsEnabled(false);}
     }

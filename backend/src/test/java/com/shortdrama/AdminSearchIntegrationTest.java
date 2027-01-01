@@ -35,13 +35,13 @@ class AdminSearchIntegrationTest {
     @Test void userFiltersApplyBeforePaginationAndUseInclusiveUtcMinusSevenDates(){
         user("1","EMAIL","ACTIVE","2025-01-01");user("2","EMAIL","DISABLED","2025-01-02");user("3","GOOGLE","ACTIVE","2025-01-03");
         Map<String,String> f=filter();f.put("accountKind","EMAIL");f.put("from","2025-01-02");f.put("to","2025-01-02");f.put("size","1");f.put("page","99");
-        Map<String,Object> r=search.users(f);assertEquals(1,count(r));assertEquals(1,r.get("page"));assertTrue(r.toString().contains(prefix+"2"));assertFalse(r.toString().contains("password"));
-        f.put("status","ACTIVE");assertEquals(0,count(search.users(f)));f.put("q","%_'");f.remove("status");assertEquals(0,count(search.users(f)));
+        Map<String,Object> r=search.users(f,RevenueAccess.ADMIN);assertEquals(1,count(r));assertEquals(1,r.get("page"));assertTrue(r.toString().contains(prefix+"2"));assertFalse(r.toString().contains("password"));
+        f.put("status","ACTIVE");assertEquals(0,count(search.users(f,RevenueAccess.ADMIN)));f.put("q","%_'");f.remove("status");assertEquals(0,count(search.users(f,RevenueAccess.ADMIN)));
     }
     @Test void paidUserFilterIncludesMockSuccessButExcludesPending(){
         user("1","EMAIL","ACTIVE","2025-01-01");user("2","EMAIL","ACTIVE","2025-01-01");
         jdbc.update("INSERT INTO nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,currency,coins,duration_hours,mode,status,created_at,expires_at) VALUES (?,?,?,'test-filter','测试','COINS',499,'USD',500,0,'mock','PAID',NOW(),NOW())",UUID.randomUUID().toString().replace("-",""),prefix+"1",prefix);
-        Map<String,String> f=filter();f.put("paid","yes");assertEquals(1,count(search.users(f)));f.put("paid","no");assertEquals(1,count(search.users(f)));
+        Map<String,String> f=filter();f.put("paid","yes");assertEquals(1,count(search.users(f,RevenueAccess.ADMIN)));f.put("paid","no");assertEquals(1,count(search.users(f,RevenueAccess.ADMIN)));
     }
     @Test void jobFiltersKeepCountPageAndBoundariesConsistent(){
         int drama=TestCatalogFixture.create(catalog,jdbc,prefix,"Search fixture");
@@ -58,7 +58,7 @@ class AdminSearchIntegrationTest {
         f.put("enabled","no");assertEquals(0,count(traffic.linksPage(f)));assertEquals(3,count(traffic.linksPage("2025-01-01","2025-01-02","facebook",prefix,1,20)));
     }
     @Test void invalidFiltersAndAdminGuard() throws Exception {
-        Map<String,String> f=filter();f.put("accountKind","invalid");assertThrows(ResponseStatusException.class,()->search.users(f));f.remove("accountKind");f.put("paid","invalid");assertThrows(ResponseStatusException.class,()->search.users(f));f.remove("paid");f.put("from","bad");assertThrows(ResponseStatusException.class,()->search.jobs(f));f.remove("from");f.put("size","999999");assertThrows(ResponseStatusException.class,()->search.jobs(f));
+        Map<String,String> f=filter();f.put("accountKind","invalid");assertThrows(ResponseStatusException.class,()->search.users(f,RevenueAccess.ADMIN));f.remove("accountKind");f.put("paid","invalid");assertThrows(ResponseStatusException.class,()->search.users(f,RevenueAccess.ADMIN));f.remove("paid");f.put("from","bad");assertThrows(ResponseStatusException.class,()->search.jobs(f));f.remove("from");f.put("size","999999");assertThrows(ResponseStatusException.class,()->search.jobs(f));
         for(String path:Arrays.asList("users","jobs","links")){mvc.perform(get("/api/admin/search/"+path)).andExpect(status().isForbidden());mvc.perform(get("/api/admin/search/"+path).with(oidcLogin())).andExpect(status().isForbidden());}
         MockHttpSession s=new MockHttpSession();s.setAttribute("NOVA_ADMIN_AUTH",true);mvc.perform(get("/api/admin/search/users").session(s).param("accountKind","invalid")).andExpect(status().isBadRequest());
         mvc.perform(get("/api/admin/search/users").session(s).param("q",prefix)).andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
@@ -73,9 +73,9 @@ class AdminSearchIntegrationTest {
                 i==0?first:UUID.randomUUID().toString().replace("-",""),prefix+i,prefix+i,modes[i],i==3?"PENDING":"PAID");
         }
         Map<String,String> f=filter();f.put("paid","yes");
-        Map<String,Object> all=search.users(f);assertEquals(3,count(all));
+        Map<String,Object> all=search.users(f,RevenueAccess.ADMIN);assertEquals(3,count(all));
         assertTrue(all.toString().contains("沙盒"));assertTrue(all.toString().contains("模拟"));
-        f.put("paid","live");assertEquals(1,count(search.users(f)));
-        f.clear();f.put("q",first);assertEquals(1,count(search.users(f)));
+        f.put("paid","live");assertEquals(1,count(search.users(f,RevenueAccess.ADMIN)));
+        f.clear();f.put("q",first);assertEquals(1,count(search.users(f,RevenueAccess.ADMIN)));
     }
 }

@@ -1,4 +1,12 @@
+import { inject, ref } from 'vue'
 import { changePermission } from './operator-permissions.js'
+
+export function usePaymentAccess() {
+  const isAdmin = inject('isAdmin', ref(false))
+  const canViewPayment = row => isAdmin.value ||
+    (!Number(row.auto_renewal) && row.purchase_type !== 'RENEWAL' && row.charge_type !== 'RENEWAL')
+  return { isAdmin, canViewPayment }
+}
 
 export const roleTemplates = [
   { name: '客服专员', keys: ['users.view', 'users.activity', 'orders.view'] },

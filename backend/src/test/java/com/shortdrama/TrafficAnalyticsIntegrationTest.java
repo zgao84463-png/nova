@@ -681,8 +681,8 @@ class TrafficAnalyticsIntegrationTest {
     @Test void paginationCanReachActivityOlderThanPrevious100RowLimit(){
         jdbc.update("INSERT INTO nova_user(subject,display_name,email,avatar,status,created_at) VALUES (?,?,'','', 'ACTIVE',?)",subject,"分页用户",date.atStartOfDay());
         for(int i=0;i<105;i++)jdbc.update("INSERT INTO nova_account_activity(subject,event_name,content_id,created_at) VALUES (?,'PLAY',?,?)",subject,String.valueOf(i),date.atTime(12,0));
-        Map<String,Object> last=users.activityPage(subject,6,20);assertEquals(105,n(last,"total"));assertEquals(5,items(last).size());assertEquals("0",items(last).get(4).get("content_id"));
-        assertEquals(5,items(users.activityPage(subject,3,50)).size());
+        Map<String,Object> last=users.activityPage(subject,6,20,RevenueAccess.ADMIN);assertEquals(105,n(last,"total"));assertEquals(5,items(last).size());assertEquals("0",items(last).get(4).get("content_id"));
+        assertEquals(5,items(users.activityPage(subject,3,50,RevenueAccess.ADMIN)).size());
     }
 
     @Autowired ManualAttributionService manual;
@@ -696,13 +696,13 @@ class TrafficAnalyticsIntegrationTest {
         String id=order("stripe","USD","PAID",date.atTime(10,0),date.atTime(10,1));
         jdbc.update("DELETE FROM nova_ad_order WHERE order_id=?",id);
         Map<String,String> params=new HashMap<>();params.put("q",subject);params.put("attribution","missing");
-        assertEquals(1,n(adminSearch.users(params),"total"));
+        assertEquals(1,n(adminSearch.users(params,RevenueAccess.ADMIN),"total"));
         String site=manual.preview(subject).get("site").toString();
         mvc.perform(get("/api/admin/attribution").param("subject",subject)).andExpect(status().isForbidden());
         manual.assign(subject,op,1,1,"人工核对",site);
-        assertEquals(0,n(adminSearch.users(params),"total"));
+        assertEquals(0,n(adminSearch.users(params,RevenueAccess.ADMIN),"total"));
         params.put("attribution","manual");
-        assertEquals("manual",items(adminSearch.users(params)).get(0).get("attribution"));
+        assertEquals("manual",items(adminSearch.users(params,RevenueAccess.ADMIN)).get(0).get("attribution"));
         filter.put("operatorId",Long.toString(op));filter.put("platform","manual");
         Map<String,Object> totals=summary(analytics.report(filter));
         assertEquals(1,n(totals,"registrations"));

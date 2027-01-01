@@ -39,12 +39,13 @@ public class AdminOperatorController {
     @PutMapping("/operator/traffic/{resource:links|products|pixels}/{id}") public R saveTraffic(@PathVariable String resource,@PathVariable long id,@RequestBody Map<String,Object> v,HttpSession s){operators.saveTrafficResource(operators.requireOperator(s),resource,id,v);return R.ok();}
     @DeleteMapping("/operator/traffic/{resource:links|products|pixels}/{id}") public R deleteTraffic(@PathVariable String resource,@PathVariable long id,HttpSession s){operators.deleteTrafficResource(operators.requireOperator(s),resource,id);return R.ok();}
     @PostMapping("/operator/traffic/pixels/{id}/test") public R testPixel(@PathVariable long id,HttpSession s){return R.data(operators.testTrafficPixel(operators.requireOperator(s),id));}
-    private Map<String,String> scope(Map<String,String> query,HttpSession session){long owner=operators.requireOperator(session);com.shortdrama.utils.MarketingMetricAccess.check(query);Map<String,String> q=new HashMap<>(query);q.put("operatorId",String.valueOf(owner));q.put("initialPaymentsOnly","true");return q;}
+    private TrafficAnalyticsService.Filter scope(Map<String,String> query,HttpSession session){
+        long owner=operators.requireOperator(session);
+        com.shortdrama.utils.MarketingMetricAccess.check(query);
+        return TrafficAnalyticsService.Filter.forOperator(query,owner);
+    }
     @GetMapping("/operator/analytics/report") public R report(@RequestParam Map<String,String> q,HttpSession s){
-        Map<String,Object> data=analytics.report(scope(q,s));
-        @SuppressWarnings("unchecked") Map<String,Object> summary=(Map<String,Object>)data.get("summary");
-        if(summary!=null)summary.remove("renewalSuccess");
-        return R.data(data);
+        return R.data(analytics.report(scope(q,s)));
     }
     @GetMapping("/operator/analytics/groups") public R groups(@RequestParam Map<String,String> q,HttpSession s){return R.data(analytics.groups(scope(q,s)));}
     @GetMapping("/operator/analytics/details") public R details(@RequestParam Map<String,String> q,HttpSession s){

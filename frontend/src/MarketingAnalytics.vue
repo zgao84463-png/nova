@@ -22,7 +22,9 @@ import MarketingRoiSummary from './MarketingRoiSummary.vue'
 import { adminRange, adminDate, adminDay } from './admin-time.js'
 
 import { useOperatorPermission } from './operator-permissions.js'
+import { usePaymentAccess } from './staff-access.js'
 const can = useOperatorPermission()
+const { isAdmin, canViewPayment } = usePaymentAccess()
 const props = defineProps({ api: Function, operator: Boolean })
 const options = ref({ operators: [], accounts: [], dramas: [], currencies: ['USD'] })
 const filter = ref({ ...adminRange(1), dimension: 'OPERATOR', operatorId: '', dramaId: '', accountId: '', currency: 'USD', sort: 'day' })
@@ -63,7 +65,7 @@ async function loadRules() {
   } catch { if (!disposed && !rulesReady.value) rulesFailed.value = true }
 }
 const scope = inject('adminPreferenceScope', ref(props.operator?'operator':'admin'))
-const stateKey = () => 'nova-marketing-state-'+scope.value
+const stateKey = 'nova-marketing-state-' + scope.value
 const visibleColumns = ref([])
 const columns = computed(() => [
   {key:'day',label:'批次日期',pinned:true,group:'批次归属'},
@@ -77,12 +79,25 @@ const columns = computed(() => [
   {key:'firstRevenueMinor',label:'当日充值',numeric:true,group:'当日充值',format:v=>money(v)},
   {key:'firstRoi',label:'当日 ROI',numeric:true,group:'当日充值',format:v=>roi(v)},
   {key:'return365Minor',label:'下单日起 365 天回款',numeric:true,group:'长期回款',format:v=>money(v)},
-  ...(!props.operator?[{key:'totalRoi',numeric:true,label:'总充 ROI',group:'管理员专属',format:v=>roi(v)},{key:'retainedCustomers',numeric:true,label:'持续扣款客户（人）',group:'管理员专属'}]:[]),
+  ...(isAdmin.value?[{key:'totalRoi',numeric:true,label:'总充 ROI',group:'管理员专属',format:v=>roi(v)},{key:'retainedCustomers',numeric:true,label:'持续扣款客户（人）',group:'管理员专属'}]:[]),
   {key:'health',label:'状态 / 异常',group:'诊断',format:v=>health(v)},
   {key:'actions',label:'操作',group:'诊断',export:false,sortable:false}
 ].map(col => ({ ...col, metric:metricCategory(col.key) })))
-function persistState() { try { sessionStorage.setItem(stateKey(),JSON.stringify({filter:filter.value,applied:applied.value,page:page.value,size:size.value})) } catch {} }
-function restoreState() { try { const state=JSON.parse(sessionStorage.getItem(stateKey())||'null');if(state?.applied){filter.value={...filter.value,...state.filter};applied.value={...state.applied};page.value=state.page||1;size.value=state.size||20;return true} } catch {} return false }
+function persistState() { try { sessionStorage.setItem(stateKey,JSON.stringify({filter:filter.value,applied:applied.value,page:page.value,size:size.value})) } catch {} }
+function restoreState() {
+  try {
+    const state = JSON.parse(sessionStorage.getItem(stateKey) || 'null')
+    if (!state?.applied) return false
+    filter.value = { ...filter.value, ...state.filter }
+    applied.value = { ...state.applied }
+    for (const values of [filter.value, applied.value]) {
+      if (!isAdmin.value && values.sort === 'totalRoi') values.sort = 'day'
+    }
+    page.value = state.page || 1
+    size.value = state.size || 20
+    return true
+  } catch { return false }
+}
 const resource=ref(null),resourcePage=ref(null),resourceBusy=ref(false),resourceError=ref('')
 let resourceVersion = 0, resourceTarget
 const resourceSize = computed(() => resourcePage.value?.pageSize || resourcePage.value?.size || 20)
@@ -172,7 +187,7 @@ const summary = computed(() => data.value?.summary || {})
 const receiptCards = computed(() => {
   const overview = data.value?.overview || {}
   // Legacy responses contain active receipts only. Never label those as including renewals.
-  const allPayments = !props.operator && overview.totalRechargeMinor != null && overview.monthRechargeMinor != null
+  const allPayments = isAdmin.value && overview.totalRechargeMinor != null && overview.monthRechargeMinor != null
   return [
     { key:'total', icon:ReceiptText, label:allPayments ? '总充值' : '总回收',
       amount:allPayments ? overview.totalRechargeMinor : overview.totalRecoveryMinor,
@@ -327,7 +342,7 @@ async function loadPayments(next = 1) {
   try {
     const result=await props.api('/api/admin/marketing/payments?'+params({...selectedBatch.value,page:next,size:20}))
     if (current!==paymentVersion) return
-    payments.value=result
+    payments.value={ ...result, items: result.items.filter(canViewPayment) }
     paymentPage.value=result.page || next
   } catch (e) {
     if (current !== paymentVersion) return
@@ -379,7 +394,7 @@ onMounted(() => {
     <StudioMetricLegend :items="['spend', 'income', 'people', 'orders', 'rate']" />
     <MarketingExports v-if="can('marketing.export')" ref="exportsPanel" :api="api" />
     <form class="marketing-card marketing-filter" @submit.prevent="load()">
-      <div class="marketing-fields"><label>统计维度<select v-model="filter.dimension" @change="dimensionChanged"><option value="OPERATOR">投手（账户汇总）</option><option value="DRAMA">剧集</option><option value="ACCOUNT">广告账户</option></select></label><label v-if="!operator">投手<SearchableSelect v-model="filter.operatorId" :options="operatorOptions" /></label><label v-if="filter.dimension !== 'ACCOUNT'">剧集<SearchableSelect drama v-model="filter.dramaId" :options="dramaOptions" /></label><label>广告账户<SearchableSelect v-model="filter.accountId" :options="accountOptions" /></label><label>排序<select v-model="filter.sort"><option value="day">日期从新到旧</option><option value="firstRoi">当日 ROI 从高到低</option><option value="spend">消耗从高到低</option><option v-if="!operator" value="totalRoi">总充 ROI 从高到低</option></select></label><button class="marketing-primary" :disabled="loading">查询</button></div>
+      <div class="marketing-fields"><label>统计维度<select v-model="filter.dimension" @change="dimensionChanged"><option value="OPERATOR">投手（账户汇总）</option><option value="DRAMA">剧集</option><option value="ACCOUNT">广告账户</option></select></label><label v-if="!operator">投手<SearchableSelect v-model="filter.operatorId" :options="operatorOptions" /></label><label v-if="filter.dimension !== 'ACCOUNT'">剧集<SearchableSelect drama v-model="filter.dramaId" :options="dramaOptions" /></label><label>广告账户<SearchableSelect v-model="filter.accountId" :options="accountOptions" /></label><label>排序<select v-model="filter.sort"><option value="day">日期从新到旧</option><option value="firstRoi">当日 ROI 从高到低</option><option value="spend">消耗从高到低</option><option v-if="isAdmin" value="totalRoi">总充 ROI 从高到低</option></select></label><button class="marketing-primary" :disabled="loading">查询</button></div>
       <p class="marketing-note">ROI 按投放消耗计算。剧集消耗仅供对账，筛选剧集时不计算分剧 ROI。</p>
     </form>
     <p v-if="message" class="marketing-success" role="status">{{ message }}</p><div v-if="error" class="marketing-error report-notice" role="alert">
@@ -437,7 +452,7 @@ onMounted(() => {
       <article :data-metric="roiTone(data.overview?.monthRoi)">
         <span><ChartNoAxesColumn :size="17" aria-hidden="true" />本月 ROI（全部账户）</span>
         <strong>{{ roi(data.overview?.monthRoi) }}</strong>
-        <small :title="operator ? '按投手和到账日期核对，仅计主动充值' : '按投手和到账日期核对，不含自动续订'">已核对主动充值 ÷ 已核对消耗<br />
+        <small :title="!isAdmin ? '按投手和到账日期核对，仅计主动充值' : '按投手和到账日期核对，不含自动续订'">已核对主动充值 ÷ 已核对消耗<br />
           {{ money(data.overview?.monthCheckedRevenueMinor) }} ÷ {{ money(data.overview?.monthCheckedSpendMinor) }}
         </small>
       </article>
@@ -458,15 +473,15 @@ onMounted(() => {
       <div class="marketing-freshness"><span>报表生成 {{ adminDate(data.generatedAt) }}（UTC−7）<template v-if="data.snapshot"> · 1 分钟内翻页沿用本次结果</template></span><span v-if="data.historyAsOf">历史到账汇总于 {{ adminDate(data.historyAsOf) }} · 今日实时 · 刷新可查最新明细</span><span>手工消耗更新 {{ adminDate(data.freshness?.lastSpendUpdatedAt) }}</span><strong v-if="data.freshness?.missingSpendBatches">{{ data.freshness.missingSpendBatches }} 个已有批次待补录消耗</strong></div>
       <section class="marketing-card selected-metrics">
         <div class="marketing-section-head"><h3>所选批次概览 · {{applied?.accountId ? '当前广告账户 '+applied.accountId : '全部账户'}}</h3><span>{{ data.from }}<template v-if="data.to!==data.from"> 至 {{ data.to }}</template> · {{ data.currency }} · UTC−7</span></div>
-        <div class="marketing-kpis" :class="{ compact: operator }">
+        <div class="marketing-kpis" :class="{ compact: !isAdmin }">
           <article :data-metric="metricTone('spend', summary.spendMinor)"><span>所选批次消耗</span><strong>{{ money(summary.spendMinor) }}</strong><small>{{ dramaView ? '剧集对账' : '账户账本' }} · {{ data.currency }}</small></article>
           <article :data-metric="metricTone('people', summary.customers)"><span>批次新增客户</span><strong>{{ summary.customers?.toLocaleString() }}</strong><small>含首次结账游客，同一客户只计一次</small></article>
-          <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>主动充值到账</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>{{ operator ? '按到账日期 · 含主动复购' : '按到账日期 · 不含自动续订' }}</small></article>
+          <article :data-metric="metricTone('income', summary.firstRevenueMinor)"><span>主动充值到账</span><strong>{{ money(summary.firstRevenueMinor) }}</strong><small>{{ !isAdmin ? '按到账日期 · 仅主动付款' : '按到账日期 · 不含自动续订' }}</small></article>
           <article data-category="rate" :data-metric="roiTone(summary.firstRoi, summary.health)"><span>{{ dramaView ? '当日充值 ROI' : '已核对 ROI' }}</span><strong>{{ roi(summary.firstRoi) }}</strong><small class="metric-tag" data-category="verdict" :data-metric="roiTone(summary.firstRoi,summary.health)">{{ performance(summary) || health(summary.health) }}</small></article>
           <article :data-metric="metricTone('income', summary.periodRevenueMinor)"><span>期间实际充值</span><strong>{{ money(summary.periodRevenueMinor) }}</strong><small>含历史批次在期间的到账</small></article>
-          <article :data-metric="metricTone('income',summary.return365Minor)"><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ operator ? '仅主动付款，含复购' : '含本批订单付款及关联续订' }}</small></article>
-          <article v-if="!operator" :data-metric="roiTone(summary.totalRoi)"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>已核对批次全生命周期回款</small></article>
-          <article v-if="!operator" :data-metric="metricTone('people',summary.retainedCustomers)"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article>
+          <article :data-metric="metricTone('income',summary.return365Minor)"><span>下单日起 365 天回款</span><strong>{{ money(summary.return365Minor) }}</strong><small>{{ !isAdmin ? '仅主动付款' : '含本批订单付款及关联续订' }}</small></article>
+          <article v-if="isAdmin" :data-metric="roiTone(summary.totalRoi)"><span>总充 ROI</span><strong>{{ roi(summary.totalRoi) }}</strong><small>已核对批次全生命周期回款</small></article>
+          <article v-if="isAdmin" :data-metric="metricTone('people',summary.retainedCustomers)"><span>持续扣款留存客户</span><strong>{{ summary.retainedCustomers?.toLocaleString() }}</strong><small>有效自动续费且未取消</small></article>
         </div>
         <p v-if="!dramaView && performance(summary)" class="marketing-note">广告费覆盖线为 100%，当前目标 {{ roi(rules.profitRoi) }}。尚未扣除退款、拒付和手续费，不能用作净利润。</p>
         <div v-if="!dramaView && summary.checkedDays != null" class="roi-check" role="status">
@@ -478,7 +493,7 @@ onMounted(() => {
         </div>
       </section>
       <MarketingInsights v-if="summaryFilter && can('marketing.returns')" :api="api" :query="summaryFilter" :operator="operator" />
-      <MarketingRoiSummary v-if="summaryFilter && !dramaView" :operator="operator" :api="api" :query="summaryFilter"
+      <MarketingRoiSummary v-if="summaryFilter && !dramaView" :api="api" :query="summaryFilter"
         :daily="daily" :read-only="readOnly" :entry-disabled="entryDisabled" :exporting="exportsPanel?.busy('roi-summary')" @export="exportsPanel?.submit('roi-summary',summaryFilter)" @edit="edit({...$event,operatorId:applied?.operatorId})" />
 
       <div class="marketing-card"><div class="marketing-section-head"><h3>充值回报与消耗趋势 <small>{{ data.from }} — {{ data.to }}</small></h3><div class="marketing-actions"><button v-if="!dramaView" :class="{ selected: trendMode === 'firstRoi' }" @click="trendMode = 'firstRoi'">当日 ROI</button><button :class="{ selected: trendMode === 'spendMinor' }" @click="trendMode = 'spendMinor'">每日消耗</button><button :class="{ selected: trendMode === 'firstRevenueMinor' }" @click="trendMode = 'firstRevenueMinor'">每日充值</button></div></div><MarketingChart :rows="data.trend" :field="trendMode" :label="'投放批次趋势 ' + trendMode" :currency="data.currency" :ratio="trendMode === 'firstRoi'" /></div>
@@ -535,7 +550,7 @@ onMounted(() => {
         <p v-else-if="!curve" class="studio-status" role="status">正在读取回款数据…</p>
         <section v-else class="batch-curve" id="marketing-returns">
           <div class="marketing-section-head">
-            <div><h3>累计回款 {{ money(curve.return365Minor) }}</h3><p v-if="!operator" class="marketing-note">当日获客中持续扣款 {{ curve.retainedCustomers }} 人</p></div>
+            <div><h3>累计回款 {{ money(curve.return365Minor) }}</h3><p v-if="isAdmin" class="marketing-note">当日获客中持续扣款 {{ curve.retainedCustomers }} 人</p></div>
             <div class="marketing-actions">
               <button :class="{selected:!showDaily && curveMode==='cumulativeMinor'}" @click="showDaily=false;curveMode='cumulativeMinor'">累计回款</button>
               <button :class="{selected:!showDaily && curveMode==='revenueMinor'}" @click="showDaily=false;curveMode='revenueMinor'">每日回款</button>
@@ -552,7 +567,7 @@ onMounted(() => {
         :subtitle="selectedBatch.label+' · '+selectedBatch.from+' · UTC−7'" size="full" stable :error="paymentError" @close="closePayments">
         <button v-if="paymentError" type="button" class="admin-secondary" @click="loadPayments(paymentTarget)">重试</button>
         <p v-if="paymentBusy && !payments" class="studio-status" role="status">正在读取充值明细…</p>
-        <template v-if="payments"><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>订单</th><th>客户</th><th>金额</th><th>类型</th><th>到账时间（UTC−7）</th><th>广告账户</th></tr></thead><tbody><tr v-for="p in payments.items" :key="p.id"><td><button v-if="can('orders.view')" type="button" class="batch-order-link" aria-haspopup="dialog" @click="order=p">{{ p.id }}</button><span v-else>{{p.id}}</span></td><td>{{ p.subject }}</td><td :data-metric="metricTone('income',p.price_minor)">{{ money(p.price_minor) }}</td><td>{{ p.charge_type === 'RENEWAL' ? '续费' : '首单 / 复购' }}</td><td>{{ adminDate(p.paid_at) }}</td><td>{{ p.account_id }}</td></tr><tr v-if="!payments.items.length"><td colspan="6" class="marketing-empty">该批次暂无真实支付</td></tr></tbody></table></div><AdminPagination :page="paymentPage" :size="20" :total="payments.total" :busy="paymentBusy" @update:page="loadPayments($event)" /></template>
+        <template v-if="payments"><div class="marketing-table-scroll studio-table-viewport" tabindex="0"><table><thead><tr><th>订单</th><th>客户</th><th>金额</th><th>类型</th><th>到账时间（UTC−7）</th><th>广告账户</th></tr></thead><tbody><tr v-for="p in payments.items" :key="p.id"><td><button v-if="can('orders.view')" type="button" class="batch-order-link" aria-haspopup="dialog" @click="order=p">{{ p.id }}</button><span v-else>{{p.id}}</span></td><td>{{ p.subject }}</td><td :data-metric="metricTone('income',p.price_minor)">{{ money(p.price_minor) }}</td><td>{{ !isAdmin ? '主动付款' : p.charge_type === 'RENEWAL' ? '续费' : '首单 / 复购' }}</td><td>{{ adminDate(p.paid_at) }}</td><td>{{ p.account_id }}</td></tr><tr v-if="!payments.items.length"><td colspan="6" class="marketing-empty">该批次暂无真实支付</td></tr></tbody></table></div><AdminPagination :page="paymentPage" :size="20" :total="payments.total" :busy="paymentBusy" @update:page="loadPayments($event)" /></template>
         <AdminOrderDetail v-if="order" :order="order" :api="api" :diagnostics-api="can('stripe-monitor.view') ? api : undefined" @close="order=null"/>
       </StudioDialog>
       <footer class="marketing-note marketing-footnote"><p>{{ data.note }}</p><p>{{ data.ledgerNote }} 未关联投流链接的订单计入未分配。新增客户按正式注册来源统计，先以游客结账的客户保留首次结账批次。<template v-if="can('marketing.returns')">正式注册人数和实际到账请查看「每日对账」。</template><template v-else>如需核对逐日回款，请联系管理员申请回款查看权限。</template></p></footer>

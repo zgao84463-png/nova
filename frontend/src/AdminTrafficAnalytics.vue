@@ -21,10 +21,12 @@ import SearchableSelect from './SearchableSelect.vue'
 import AdminPagination from './AdminPagination.vue'
 import AdminReportTable from './AdminReportTable.vue'
 import { useOperatorPermission } from './operator-permissions.js'
+import { usePaymentAccess } from './staff-access.js'
 const can=useOperatorPermission()
+const { isAdmin } = usePaymentAccess()
 const props=defineProps({api:Function,dramas:Array,products:Array,fixedFilters:{type:Object,default:()=>({})},operatorName:String,staff:Boolean,restricted:Boolean,detailScope:Object,initialOptions:Object})
 const may = key => props.staff ? can('traffic.'+key) : !props.restricted || can('my-traffic.'+key)
-const initialPaymentsOnly = computed(() => props.restricted || props.fixedFilters.initialPaymentsOnly === 'true')
+const initialPaymentsOnly = computed(() => !isAdmin.value || props.restricted || props.fixedFilters.initialPaymentsOnly === 'true')
 const shortcuts=[['今天',1,0],['昨天',1,1],['近 7 天',7,0],['近 30 天',30,0]]
 function isCurrentRange(days,ago){
   const range=adminRange(days,ago)
@@ -383,7 +385,7 @@ onBeforeUnmount(()=>{
           </article>
         </template>
       </div>
-      <span v-if="initialPaymentsOnly" class="operator-scope">仅统计当前投手及筛选条件下的首单 · UTC−7</span>
+      <span v-if="initialPaymentsOnly" class="operator-scope">{{ staff ? '按全站日期和币种统计主动订单，不受投流筛选影响' : '仅统计当前投手及筛选条件下的首单' }} · UTC−7</span>
       <AdminRenewalBreakdown v-else-if="renewals" :summary="summary" />
     </section>
     <section v-if="!initialPaymentsOnly && payback" class="admin-card traffic-payback">
@@ -506,9 +508,9 @@ onBeforeUnmount(()=>{
       </StudioDialog>
     </section>
     <AdminOrderDialog v-if="may('details')" ref="orderDetailsDialog" v-model:status="orderStatus" v-model:order-id="orderId"
-      :details="orderRows" :paid="paidDetail" :busy="orderBusy" :error="orderError" :allow-export="may('export')" :diagnostics-api="restricted || staff ? undefined : api"
+      :details="orderRows" :paid="paidDetail" :busy="orderBusy" :error="orderError" :allow-export="may('export')" :diagnostics-api="isAdmin && !restricted ? api : undefined"
       @load="loadOrders" @close="closeOrderDetails" @export="may('export') && exportPage(orderRows.items,paidDetail?'成交订单明细':'提交订单明细')" />
-    <details v-if="!detailScope" class="report-note"><summary>归因、成交与导出说明</summary><p class="admin-hint">币种仅筛选订单，访问行为保留。正式注册按建号时的有效点击归属。提交订单按下单日，成交、付费用户和金额按到账日统计（UTC−7）。投手与账户按链接当前配置汇总；广告 ID / 名称来自进入网站时保存的参数。此报表的访问与成交漏斗仅包含投流归因数据，不包含自然流量。剧集 ROI 仅计同币种、同投手、同剧、同日已录入消耗的真实主动回款，不含自动续订。今日待录、未录或合计零消耗显示「—」。同剧多条链接共用一个比值，不可相加。CSV 明细和分组仅导出当前页；分组按当前可见列导出。回传接收是技术投递状态，不代表真实收入。</p></details>
+    <details v-if="!detailScope" class="report-note"><summary>归因、成交与导出说明</summary><p class="admin-hint">币种仅筛选订单，访问行为保留。正式注册按建号时的有效点击归属。提交订单按下单日，成交、付费用户和金额按到账日统计（UTC−7）。投手与账户按链接当前配置汇总；广告 ID / 名称来自进入网站时保存的参数。此报表的访问与成交漏斗仅包含投流归因数据，不包含自然流量。剧集 ROI 仅计同币种、同投手、同剧、同日已录入消耗的真实主动回款<template v-if="!initialPaymentsOnly">，不含自动续订</template>。今日待录、未录或合计零消耗显示「—」。同剧多条链接共用一个比值，不可相加。CSV 明细和分组仅导出当前页；分组按当前可见列导出。回传接收是技术投递状态，不代表真实收入。</p></details>
   </div>
 </template>
 <style scoped>

@@ -1,6 +1,8 @@
 <script setup>
 import { useOperatorPermission } from './operator-permissions.js'
+import { usePaymentAccess } from './staff-access.js'
 const can = useOperatorPermission()
+const { isAdmin, canViewPayment } = usePaymentAccess()
 import { metricTone } from './admin-metrics.js'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import AdminCopy from './AdminCopy.vue'
@@ -21,7 +23,7 @@ async function openOrder(row) {
     const params=new URLSearchParams({orderId:row.order_id,from:day,to:day,dateField:'created',mode:'all',currency:row.order_currency||row.currency||'USD',page:1,size:20})
     const result=await props.api('/api/admin/orders?'+params)
     if(version!==generation)return
-    selected.value=result.items.find(item=>item.id===row.order_id && item.subject===props.user.subject)
+    selected.value=result.items.find(item=>canViewPayment(item) && item.id===row.order_id && item.subject===props.user.subject)
     if(!selected.value)lookupError.value='未找到该用户的对应订单，请刷新后重试'
   } catch(e) {if(version===generation)lookupError.value=e.message}
   finally {if(version===generation)opening.value=''}
@@ -40,8 +42,8 @@ async function load(next = 1, limit = size.value) {
   opening.value=lookupError.value='';selected.value=null
   loading.value = true; error.value = ''; items.value = []
   try {
-    const result = await props.api('/api/admin/users/' + encodeURIComponent(props.user.subject) + '/consumption-page?' + new URLSearchParams({ type: type.value, page: next, size: limit }))
-    if (version === generation) { items.value = result.items; page.value = result.page; size.value = result.size; total.value = result.total }
+    const result = await props.api('/api/admin/users/' + encodeURIComponent(props.user.subject) + '/consumption-page?' + new URLSearchParams({ type: isAdmin.value ? type.value : 'INITIAL', page: next, size: limit }))
+    if (version === generation) { items.value = result.items.filter(canViewPayment); page.value = result.page; size.value = result.size; total.value = result.total }
   } catch (e) { if (version === generation) { error.value = e.message; total.value = 0 } }
   finally { if (version === generation) loading.value = false }
 }
@@ -50,22 +52,22 @@ onBeforeUnmount(() => { generation++ })
 </script>
 <template>
   <div class="user-consumption">
-    <div class="consumption-toolbar"><label>订单类型 <select v-model="type" @change="load(1)"><option value="ALL">全部订单</option><option value="INITIAL">消费订单</option><option value="RENEWAL">续订订单</option></select></label><button type="button" class="admin-secondary" :disabled="loading" @click="load(page)">刷新</button></div>
-    <p class="admin-hint">当前网站已同步的支付记录。同一续订账单重试合并展示；失败账单显示最近一次失败，成功补扣后显示成功订单。时间为 UTC−7。</p>
+    <div class="consumption-toolbar"><label v-if="isAdmin">订单类型 <select v-model="type" @change="load(1)"><option value="ALL">全部订单</option><option value="INITIAL">消费订单</option><option value="RENEWAL">续订订单</option></select></label><button type="button" class="admin-secondary" :disabled="loading" @click="load(page)">刷新</button></div>
+    <p class="admin-hint">当前网站已同步的<template v-if="isAdmin">支付记录。同一续订账单重试合并展示；失败账单显示最近一次失败，成功补扣后显示成功订单。</template><template v-else>主动付款记录。</template>时间为 UTC−7。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="lookupError" class="admin-error" role="alert">{{ lookupError }}</p>
     <AdminOrderDetail v-if="selected" :order="selected" :diagnostics-api="can('stripe-monitor.view') ? api : undefined" @close="selected=null" />
-    <div class="table-wrap"><table><thead><tr><th>类型 / 套餐</th><th>金额</th><th>支付状态</th><th>订单 / 账单</th><th>订阅情况</th><th>时间（UTC−7）</th><th>失败信息</th></tr></thead>
+    <div class="table-wrap"><table><thead><tr><th>类型 / 套餐</th><th>金额</th><th>支付状态</th><th>订单 / 账单</th><th v-if="isAdmin">订阅情况</th><th>时间（UTC−7）</th><th>失败信息</th></tr></thead>
       <tbody><tr v-for="item in items" :key="item.record_id">
         <td><strong>{{ item.charge_type === 'RENEWAL' ? '续订订单' : '消费订单' }}</strong><div>{{ item.title }}</div><small v-if="item.mode === 'mock' || item.mode === 'stripe_test'" class="test-label">{{ item.mode === 'mock' ? '模拟支付' : '沙盒测试' }}</small></td>
         <td class="amount" :data-metric="item.status==='PAID' ? metricTone('income',item.amount_minor) : undefined">{{ money(item) }}</td>
         <td><span class="payment-state" :class="{ paid: item.status === 'PAID', failed: item.status === 'FAILED' || item.status === 'REQUIRES_ACTION' }">{{ statuses[item.status] || item.status }}</span></td>
         <td class="references"><div>{{ item.failed_at && item.charge_type === 'RENEWAL' ? '原订单：' : '订单：' }}{{ item.order_id }}<AdminCopy v-if="item.order_id" :value="item.order_id" label="订单号" /></div>
           <button v-if="item.order_id && can('orders.view')" type="button" class="admin-secondary" :disabled="!!opening" @click="openOrder(item)">{{opening===item.order_id?'正在读取…':item.record_id?.startsWith('invoice:')?'查看原订单':'查看该单'}}</button><div v-if="item.invoice_id">账单：{{ item.invoice_id }}</div></td>
-        <td class="references"><template v-if="item.subscription_id"><div>{{ item.subscription_id }}</div><div>{{ subscriptions[item.subscription_status] || item.subscription_status || '状态未同步' }}{{ item.cancel_at_period_end ? ' · 到期取消' : '' }}</div><div v-if="item.period_end">当前账期结束：{{ adminDate(item.period_end) }}</div></template><template v-else>—</template></td>
-        <td class="times"><div>发起：{{ adminDate(item.created_at) }}</div><div v-if="item.paid_at">成功：{{ adminDate(item.paid_at) }}</div><div v-if="item.failed_at">最近失败：{{ adminDate(item.failed_at) }}</div><div v-if="item.next_retry_at">记录的下次重试：{{ adminDate(item.next_retry_at) }}</div></td>
+        <td v-if="isAdmin" class="references"><template v-if="item.subscription_id"><div>{{ item.subscription_id }}</div><div>{{ subscriptions[item.subscription_status] || item.subscription_status || '状态未同步' }}{{ item.cancel_at_period_end ? ' · 到期取消' : '' }}</div><div v-if="item.period_end">当前账期结束：{{ adminDate(item.period_end) }}</div></template><template v-else>—</template></td>
+        <td class="times"><div>发起：{{ adminDate(item.created_at) }}</div><div v-if="item.paid_at">成功：{{ adminDate(item.paid_at) }}</div><div v-if="item.failed_at">最近失败：{{ adminDate(item.failed_at) }}</div><div v-if="isAdmin && item.next_retry_at">记录的下次重试：{{ adminDate(item.next_retry_at) }}</div></td>
         <td class="failure"><template v-if="item.failed_at"><div>{{ item.failure_reason || '未提供明确原因' }}</div><small>{{ item.decline_code || item.code || '—' }}</small></template><template v-else>—</template></td>
-      </tr><tr v-if="!items.length"><td colspan="7" class="admin-hint">{{ loading ? '正在加载…' : error ? '加载失败，请刷新重试' : '暂无消费订单或续订记录' }}</td></tr></tbody>
+      </tr><tr v-if="!items.length"><td :colspan="isAdmin ? 7 : 6" class="admin-hint">{{ loading ? '正在加载…' : error ? '加载失败，请刷新重试' : isAdmin ? '暂无消费订单或续订记录' : '暂无消费订单' }}</td></tr></tbody>
     </table></div>
     <AdminPagination :page="page" :size="size" :total="total" :busy="loading" @update:page="load($event)" @update:size="load(1, $event)" />
   </div>

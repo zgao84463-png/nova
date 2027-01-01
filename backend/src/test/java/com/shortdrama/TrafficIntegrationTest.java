@@ -44,13 +44,13 @@ class TrafficIntegrationTest {
         try {
             jdbc.update("INSERT INTO nova_ad_event(visit_id,link_id,mode,event_name,content_id) "+
                 "VALUES (?,?,'live','ViewContent',?)",visit,link.get("id"),link.get("drama_id")+":2");
-            Map<String,Object> report=quality.funnel(Collections.singletonMap("link",link.get("id").toString()));
+            Map<String,Object> report=quality.funnel(Collections.singletonMap("link",link.get("id").toString()),RevenueAccess.ADMIN);
             Map<?,?> totals=(Map<?,?>)report.get("total");
             assertEquals(1L,totals.get("visits"));
             assertEquals(1L,totals.get("episode2"));
             assertEquals(0L,totals.get("paid"));
             for (String invalid:Arrays.asList("0"+link.get("id"),"01x","99999999999999999999999")) {
-                Map<?,?> none=(Map<?,?>)quality.funnel(Collections.singletonMap("link",invalid)).get("total");
+                Map<?,?> none=(Map<?,?>)quality.funnel(Collections.singletonMap("link",invalid),RevenueAccess.ADMIN).get("total");
                 assertEquals(0L,none.get("visits"));
             }
         } finally {

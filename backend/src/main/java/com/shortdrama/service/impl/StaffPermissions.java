@@ -15,7 +15,7 @@ final class StaffPermissions {
         {"taxonomy", "类型与标签", "view", "查看分类", "manage", "新增与改名"},
         {"comments", "评论审核", "view", "查看评论与作者", "review", "通过、拒绝与隐藏"},
         {"traffic", "投流分析", "view", "全站概览与趋势", "groups", "维度对比与剧集 ROI", "details", "行为与订单明细", "export", "导出当前页"},
-        {"marketing", "消耗与 ROI", "view", "全站消耗、总充与 ROI", "returns", "回款、续订与客户明细", "entry", "录入与修改全站消耗", "export", "导出报表"},
+        {"marketing", "消耗与 ROI", "view", "全站消耗、主动付款与 ROI", "returns", "主动回款与客户明细", "entry", "录入与修改全站消耗", "export", "导出报表"},
         {"watch", "观看数据分析", "view", "全站观看报表", "details", "观看会话明细", "export", "导出明细页"},
         {"quality", "播放质量监控", "view", "查看播放质量"},
         {"orders", "订单管理", "view", "订单、用户与收入报表", "export", "导出当前页"},

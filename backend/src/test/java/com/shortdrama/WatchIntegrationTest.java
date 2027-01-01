@@ -60,7 +60,7 @@ class WatchIntegrationTest {
         assertEquals(45.5,((Number)row.get("position_seconds")).doubleValue());assertEquals(80,((Number)row.get("max_position_seconds")).doubleValue());assertEquals(15.25,((Number)row.get("watched_seconds")).doubleValue());
         assertEquals(3,((Number)row.get("sequence_number")).intValue());assertEquals("CLOSE",row.get("exit_reason"));
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_account_activity WHERE watch_session_id=?",Integer.class,id));
-        Map<String,Object> activity=items(users.activityPage("watch-test-a",1,20)).get(0);
+        Map<String,Object> activity=items(users.activityPage("watch-test-a",1,20,RevenueAccess.ADMIN)).get(0);
         assertEquals("WATCH_EXIT",activity.get("event_name"));assertEquals("观看分析测试",activity.get("drama_title"));assertEquals(45.5,((Number)activity.get("position_seconds")).doubleValue());
         assertEquals(orders,jdbc.queryForObject("SELECT COUNT(*) FROM nova_payment_order",Long.class));assertEquals(events,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_event",Long.class));
         assertEquals(views+1,jdbc.queryForObject("SELECT views FROM nova_drama WHERE id=?",Long.class,drama));
@@ -143,7 +143,7 @@ class WatchIntegrationTest {
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_watch_session WHERE id=?",Integer.class,a));
         String b=id();watches.record("watch-test-b",snapshot(b,1,"CLOSE",20,3));catalog.delete(drama);
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_watch_session WHERE id=?",Integer.class,b));
-        assertDoesNotThrow(()->users.activityPage("watch-test-b",1,20));
+        assertDoesNotThrow(()->users.activityPage("watch-test-b",1,20,RevenueAccess.ADMIN));
     }
 
     @Test void limitsNewSessionsButStillAcceptsTheFinalCheckpointOfAnExistingSession() {

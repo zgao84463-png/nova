@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
-import { computed, reactive, ref, shallowRef, effectScope } from 'vue'
+import { computed, createSSRApp, reactive, ref, shallowRef, effectScope } from 'vue'
+import { usePaymentAccess } from '../src/staff-access.js'
 import { useReportPage } from '../src/report-page.js'
 import { createSystemRead, emptyPage, changedFilters, queryUrl, pageSnapshot } from '../src/system-query.js'
 import { adminDate, adminDay, adminRange } from '../src/admin-time.js'
@@ -12,7 +13,10 @@ import { adminDate, adminDay, adminRange } from '../src/admin-time.js'
 async function fixture(component, props, names) {
   const source = await readFile(new URL('../src/' + component + '.vue', import.meta.url), 'utf8')
   const setup = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replaceAll('import.meta.env', '({})')
+  const app = createSSRApp({})
+  app.provide('isAdmin', ref(!props.operator && !props.restricted && !props.staff))
   const context = vm.createContext({
+    usePaymentAccess: () => app.runWithContext(usePaymentAccess),
     defineProps: () => props, defineEmits: () => () => {}, ref, shallowRef, computed, reactive, AbortController,
     onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, nextTick: async () => {},
     inject: (_, fallback) => fallback, useDramaTitle: () => row => row.title,

@@ -10,9 +10,9 @@ public interface AdminUserService {
 
     void delete(String subject);
 
-    List<Map<String, Object>> activity(String subject);
+    List<Map<String, Object>> activity(String subject, RevenueAccess revenue);
 
-    Map<String, Object> activityPage(String subject, int page, int size);
+    Map<String, Object> activityPage(String subject, int page, int size, RevenueAccess revenue);
 
-    Map<String, Object> consumptionPage(String subject, String type, int page, int size);
+    Map<String, Object> consumptionPage(String subject, String type, int page, int size, RevenueAccess revenue);
 }

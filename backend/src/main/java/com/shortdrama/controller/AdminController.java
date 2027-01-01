@@ -10,6 +10,7 @@ import com.shortdrama.entity.TranscodeJobEntity;
 import com.shortdrama.service.AdminAccessService;
 import com.shortdrama.service.AdminCatalogService;
 import com.shortdrama.service.AdminUserService;
+import com.shortdrama.service.RevenueAccess;
 import com.shortdrama.utils.R;
 import java.util.*;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -161,11 +162,16 @@ public class AdminController {
         }
         users.update(subject,request.displayName,request.expectedDisplayName,request.status,request.expectedStatus); return R.ok(); }
     /** 管理员可查看游客及注册用户最近的本站行为，仍使用独立后台认证。 */
-    @GetMapping("/users/{subject}/activity") public R userActivity(HttpSession session,@PathVariable String subject){access.requireAny(session,"users.activity");return R.data(users.activity(subject));}
-    /** 管理员分页读取完整行为历史。 */
-    @GetMapping("/users/{subject}/activity-page") public R activityPage(HttpSession session,@PathVariable String subject,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){access.requireAny(session,"users.activity");return R.data(users.activityPage(subject,page,size));}
+    private RevenueAccess activityAccess(HttpSession session) {
+        access.requireAny(session,"users.activity");
+        return RevenueAccess.forAdmin(access.isAdmin(session));
+    }
 
-    @GetMapping("/users/{subject}/consumption-page") public R consumptionPage(HttpSession session,@PathVariable String subject,@RequestParam(defaultValue="ALL") String type,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){access.requireAny(session,"users.activity");return R.data(users.consumptionPage(subject,type,page,size));}
+    @GetMapping("/users/{subject}/activity") public R userActivity(HttpSession session,@PathVariable String subject){return R.data(users.activity(subject,activityAccess(session)));}
+    /** 管理员分页读取完整行为历史。 */
+    @GetMapping("/users/{subject}/activity-page") public R activityPage(HttpSession session,@PathVariable String subject,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){return R.data(users.activityPage(subject,page,size,activityAccess(session)));}
+
+    @GetMapping("/users/{subject}/consumption-page") public R consumptionPage(HttpSession session,@PathVariable String subject,@RequestParam(defaultValue="ALL") String type,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){return R.data(users.consumptionPage(subject,type,page,size,activityAccess(session)));}
     /** 删除用户及收藏、播放进度。 */
     @DeleteMapping("/users/{subject}") public R deleteUser(@AuthenticationPrincipal OidcUser user, HttpSession session, @PathVariable String subject) { access.requireAdmin(session); users.delete(subject); return R.ok(); }
     /** 查询独立类型/标签字典及关联短剧数量。 */

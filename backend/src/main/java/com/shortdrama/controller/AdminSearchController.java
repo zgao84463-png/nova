@@ -14,7 +14,7 @@ public class AdminSearchController {
     private final AdminSearchService search;
     private final TrafficService traffic;
     public AdminSearchController(AdminAccessService access,AdminSearchService search,TrafficService traffic){this.access=access;this.search=search;this.traffic=traffic;}
-    @GetMapping("/users") public R users(HttpSession session,@RequestParam Map<String,String> values){access.requireAny(session,"users.view");return R.data(search.users(values));}
+    @GetMapping("/users") public R users(HttpSession session,@RequestParam Map<String,String> values){access.requireAny(session,"users.view");return R.data(search.users(values,RevenueAccess.forAdmin(access.isAdmin(session))));}
     @GetMapping("/jobs") public R jobs(HttpSession session,@RequestParam Map<String,String> values){access.requireAdmin(session);return R.data(search.jobs(values));}
     @GetMapping("/links") public R links(HttpSession session,@RequestParam Map<String,String> values){access.requireAdmin(session);return R.data(traffic.linksPage(values));}
 }

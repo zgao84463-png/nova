@@ -121,6 +121,10 @@ public class MarketingRollupServiceImpl implements MarketingRollupService {
         try {
             Long built=jdbc.queryForObject("SELECT IF(cutoff=?,built,0) FROM studio_receipt_state WHERE id=1",Long.class,today);
             if (built==null || built<=state.invalidated || built>now || now-built>MAX_AGE_MS) return null;
+            // Older daily totals cannot distinguish a repeated time pass from an active purchase.
+            if (!includeRenewals && !jdbc.queryForList("SELECT 1 FROM nova_payment_order WHERE currency=? "+
+                    "AND status='PAID' AND kind='TIME' AND mode NOT IN ('stripe','stripe_test','mock') "+
+                    "AND paid_at<? LIMIT 1",currency,AdminTime.utcStart(today)).isEmpty()) return null;
             String filter=" WHERE currency=?"+(owner==null?"":" AND operator_id=?");
             // Both tables are already scoped to this currency. Bind it on each side so older
             // spend and receipt tables can keep their different MySQL text collations.

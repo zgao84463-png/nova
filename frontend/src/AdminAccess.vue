@@ -260,6 +260,7 @@ async function remove(role) {
             <button v-for="preset in roleTemplates" :key="preset.name" type="button" :disabled="busy" @click="applyTemplate(preset)">{{preset.name}}</button>
           </div>
           <div class="access-heading"><h3>菜单和操作</h3><button type="button" class="access-link" :disabled="busy" @click="draft.permissions=[]">清空选择</button></div>
+          <p class="shared-note">员工只能查看主动付款。即使勾选全部权限，仍无法查看或导出续订数据。</p>
           <p v-if="data.shared.length" class="shared-note">标有「共享」的权限会影响两站，员工需要在两个站点都获得该权限才会生效。</p>
           <div class="access-grid">
             <fieldset v-for="menu in data.menus" :key="menu.id" :disabled="busy" :class="{chosen:draft.permissions.includes(menu.id+'.view')}">

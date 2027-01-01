@@ -48,11 +48,11 @@ class AdminTimeIntegrationTest {
     @Test void orderListRevenueAndTrendShareTheSameLocalDay(){
         for(LocalDateTime time:boundaries())jdbc.update("INSERT INTO nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,currency,coins,duration_hours,mode,status,created_at,expires_at,paid_at) VALUES (?,?,?,'tz-test','tz-test','COINS',125,'USD',0,0,'mock','PAID',?,?,?)",id(),subject,id(),time,time.plusHours(1),time);
         Map<String,String> f=filter();f.put("subject",subject);
-        Map<String,Object> report=orders.report(f),s=summary(report);
-        assertEquals(AdminTime.ZONE,report.get("timezone"));assertEquals(2,n(s,"totalOrders"));assertEquals(2,n(s,"paidOrders"));assertEquals(250,n(s,"revenueMinor"));assertEquals(2,n(orders.orders(f),"total"));
+        Map<String,Object> report=orders.report(f,RevenueAccess.ADMIN),s=summary(report);
+        assertEquals(AdminTime.ZONE,report.get("timezone"));assertEquals(2,n(s,"totalOrders"));assertEquals(2,n(s,"paidOrders"));assertEquals(250,n(s,"revenueMinor"));assertEquals(2,n(orders.orders(f,RevenueAccess.ADMIN),"total"));
         List<Map<String,Object>> trend=(List<Map<String,Object>>)report.get("trend");assertEquals(1,trend.size());assertEquals(day.toString(),trend.get(0).get("day").toString());
-        f.put("registeredFrom",day.toString());f.put("registeredTo",day.toString());assertEquals(2,n(orders.orders(f),"total"));
-        f.put("registeredTo",day.minusDays(1).toString());f.put("registeredFrom",day.minusDays(1).toString());assertEquals(0,n(orders.orders(f),"total"));
+        f.put("registeredFrom",day.toString());f.put("registeredTo",day.toString());assertEquals(2,n(orders.orders(f,RevenueAccess.ADMIN),"total"));
+        f.put("registeredTo",day.minusDays(1).toString());f.put("registeredFrom",day.minusDays(1).toString());assertEquals(0,n(orders.orders(f,RevenueAccess.ADMIN),"total"));
     }
     @Test void timestampUserJobAndCommentFiltersUseEpochBoundaries(){
         for(LocalDateTime time:boundaries()){
@@ -61,7 +61,7 @@ class AdminTimeIntegrationTest {
             jdbc.update("INSERT INTO nova_transcode_job(drama_id,episode_number,title,original_name,status,source_path,created_by,created_at) VALUES (?,1,?,'tz.mp4','COMPLETED','','tz-test',FROM_UNIXTIME(?))",drama,marker,epoch);
             jdbc.update("INSERT INTO nova_comment(id,drama_id,subject,content,status,created_at) VALUES (?,?,?,?,'PENDING',FROM_UNIXTIME(?))",id(),drama,subject,marker,epoch);
         }
-        Map<String,String> f=filter();f.put("q",marker);f.put("accountKind","GOOGLE");assertEquals(2,n(search.users(f),"total"));
+        Map<String,String> f=filter();f.put("q",marker);f.put("accountKind","GOOGLE");assertEquals(2,n(search.users(f,RevenueAccess.ADMIN),"total"));
         f.remove("accountKind");assertEquals(2,n(search.jobs(f),"total"));assertEquals(2,n(comments.search(f),"total"));
     }
     @Test void trafficFactTrendDetailsAndLinkTotalsAgreeAtMidnight(){

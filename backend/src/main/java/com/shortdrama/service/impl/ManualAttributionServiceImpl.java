@@ -2,6 +2,7 @@ package com.shortdrama.service.impl;
 
 import com.shortdrama.config.SiteWorkspaceContext;
 import com.shortdrama.service.ManualAttributionService;
+import com.shortdrama.service.RevenueAccess;
 import com.shortdrama.utils.AdminTime;
 import com.shortdrama.utils.TrafficValues;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,11 +20,18 @@ public class ManualAttributionServiceImpl implements ManualAttributionService {
         " LEFT JOIN nova_ad_visit v ON v.id=a.visit_id"+
         " LEFT JOIN nova_manual_attribution ma ON ma.subject=o.subject AND a.order_id IS NULL"+
         " LEFT JOIN nova_ad_link l ON l.id=COALESCE(v.link_id,ma.link_id)";
-    static final String UNASSIGNED=" AND NOT EXISTS (SELECT 1 FROM nova_manual_attribution m WHERE m.subject=u.subject)"+
-        " AND NOT EXISTS (SELECT 1 FROM nova_ad_user au WHERE au.subject=u.subject)"+
-        " AND NOT EXISTS (SELECT 1 FROM nova_marketing_cohort c WHERE c.subject=u.subject)"+
-        " AND NOT EXISTS (SELECT 1 FROM nova_payment_order po JOIN nova_ad_order ao ON ao.order_id=po.id WHERE po.subject=u.subject)";
-    static final String PAID=" AND EXISTS (SELECT 1 FROM nova_payment_order po WHERE po.subject=u.subject AND po.status='PAID' AND po.mode NOT IN ('mock','stripe_test') AND po.price_minor>0)";
+    static String unassigned(RevenueAccess revenue) {
+        return " AND NOT EXISTS (SELECT 1 FROM nova_manual_attribution m WHERE m.subject=u.subject)"+
+            " AND NOT EXISTS (SELECT 1 FROM nova_ad_user au WHERE au.subject=u.subject)"+
+            " AND NOT EXISTS (SELECT 1 FROM nova_marketing_cohort c WHERE c.subject=u.subject)"+
+            " AND NOT EXISTS (SELECT 1 FROM nova_payment_order po JOIN nova_ad_order ao ON ao.order_id=po.id"+
+            " WHERE po.subject=u.subject AND "+revenue.orderCondition("po")+")";
+    }
+    static String paid(RevenueAccess revenue) {
+        return " AND EXISTS (SELECT 1 FROM nova_payment_order po WHERE po.subject=u.subject AND po.status='PAID'"+
+            " AND po.mode NOT IN ('mock','stripe_test') AND po.price_minor>0 AND "+revenue.orderCondition("po")+")";
+    }
+    private static final String ASSIGNABLE=unassigned(RevenueAccess.ADMIN)+paid(RevenueAccess.ADMIN);
     private final JdbcTemplate jdbc;
     private final String admin;
     public ManualAttributionServiceImpl(JdbcTemplate jdbc,@Value("${app.admin-username:admin}") String admin){
@@ -33,7 +41,7 @@ public class ManualAttributionServiceImpl implements ManualAttributionService {
     private static final String OPTIONS=" FROM nova_ad_link l JOIN nova_ad_operator op ON op.id=l.operator_id"+
         " WHERE op.enabled=TRUE AND l.deleted=FALSE AND l.platform<>'manual'";
     public Map<String,Object> preview(String subject){
-        List<Map<String,Object>> list=jdbc.queryForList("SELECT u.email,u.account_kind,u.subject FROM nova_user u WHERE u.subject=?"+UNASSIGNED+PAID,subject);
+        List<Map<String,Object>> list=jdbc.queryForList("SELECT u.email,u.account_kind,u.subject FROM nova_user u WHERE u.subject=?"+ASSIGNABLE,subject);
         if(list.isEmpty())throw conflict("该用户已有来源或没有实际付费，请刷新列表");
         Map<String,Object> result=list.get(0);
         result.put("site",SiteWorkspaceContext.current());
@@ -51,7 +59,7 @@ public class ManualAttributionServiceImpl implements ManualAttributionService {
         if(accounts.isEmpty()||"GUEST".equals(accounts.get(0)))throw conflict("仅支持已注册的会员，游客需先完成注册");
         List<Map<String,Object>> orders=jdbc.queryForList("SELECT id,status FROM nova_payment_order WHERE subject=? ORDER BY id FOR UPDATE",subject);
         if(orders.size()!=expectedOrders)throw conflict("订单数有变化，请重新确认");
-        if(jdbc.queryForList("SELECT u.subject FROM nova_user u WHERE u.subject=?"+UNASSIGNED+PAID+" FOR UPDATE",subject).isEmpty())
+        if(jdbc.queryForList("SELECT u.subject FROM nova_user u WHERE u.subject=?"+ASSIGNABLE+" FOR UPDATE",subject).isEmpty())
             throw conflict("该用户已有归属或没有实际付费，未覆盖原记录");
         List<Map<String,Object>> links=jdbc.queryForList("SELECT op.name,l.product_id"+OPTIONS+" AND op.id=? AND l.drama_id=? FOR UPDATE",operatorId,dramaId);
         if(links.isEmpty())throw conflict("投手不可用或没有该剧的推广链接");

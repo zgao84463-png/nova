@@ -1,6 +1,8 @@
 <script setup>
 import { useOperatorPermission } from './operator-permissions.js'
+import { usePaymentAccess } from './staff-access.js'
 const can = useOperatorPermission()
+const { isAdmin, canViewPayment } = usePaymentAccess()
 import { metricTone } from './admin-metrics.js'
 import StudioDialog from './StudioDialog.vue'
 import { CalendarDays, Layers, Repeat2 } from '@lucide/vue' 
@@ -14,7 +16,7 @@ const heatmap = ref(null), renewals = ref(null), loading = ref(false), error = r
 const panel=ref('')
 const showNotes=ref(false)
 const showHeatmap=computed(()=>panel.value==='daily' || panel.value==='batch')
-const showRenewals=computed(()=>panel.value==='renewals' && !props.operator)
+const showRenewals=computed(()=>panel.value==='renewals' && isAdmin.value)
 const panelTitle=computed(()=>showRenewals.value?'管理员续订分析':panel.value==='daily'?'每日对账':'365 天批次热力表')
 const basis = ref('ORDER')
 const daily = computed(() => basis.value === 'PAID')
@@ -57,6 +59,7 @@ async function load(next = 1, limit = size.value) {
   } finally { if (current === version) loading.value = false }
 }
 async function loadRenewals() {
+  if (!isAdmin.value) return
   const v = ++renewalVersion; renewalError.value = ''
   try { const r=await props.api('/api/admin/marketing/renewal-insights?'+params(batchQuery.value));if(v===renewalVersion)renewals.value=r } catch(e){if(v===renewalVersion)renewalError.value=e.message}
 }
@@ -70,6 +73,7 @@ function openDetail(row, window = null) {
   void loadDetail()
 }
 async function loadDetail(next = 1) {
+  if (props.operator) return
   const request = ++detailVersion
   detailTarget = next
   const { day, window } = selectedDetail.value
@@ -77,10 +81,10 @@ async function loadDetail(next = 1) {
   detailError.value = ''
   try {
     const query = { ...batchQuery.value, from: day, to: day, page: next, size: 20 }
-    if (window) Object.assign(query, { dayFrom: window.from, dayTo: window.to, receiptType: "ALL" })
+    if (window) Object.assign(query, { dayFrom: window.from, dayTo: window.to, receiptType: isAdmin.value ? 'ALL' : 'INITIAL' })
     const endpoint = window ? 'payments' : 'payment-customers'
     const data = await props.api('/api/admin/marketing/' + endpoint + '?' + params(query))
-    if (request === detailVersion) detail.value = data
+    if (request === detailVersion) detail.value = window ? { ...data, items: data.items.filter(canViewPayment) } : data
   } catch (err) {
     if (request !== detailVersion) return
     if ([401, 403].includes(err.status)) {
@@ -109,7 +113,7 @@ function resetReport(){
 }
 watch(batchQuery,resetReport)
 function openPanel(next){
-  if(next==='renewals' && props.operator) return
+  if(next==='renewals' && !isAdmin.value) return
   panel.value=next
   const requested=next==='daily'?'PAID':daily.value?'ORDER':basis.value
   if(requested!==basis.value){basis.value=requested;return}
@@ -129,7 +133,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
       <nav aria-label="回款报表">
         <button aria-haspopup="dialog" @click="openPanel('daily')"><CalendarDays :size="15"/>每日对账</button>
         <button aria-haspopup="dialog" @click="openPanel('batch')"><Layers :size="15"/>365 天批次热力表</button>
-        <button v-if="!operator" aria-haspopup="dialog" @click="openPanel('renewals')"><Repeat2 :size="15"/>管理员续订分析</button>
+        <button v-if="isAdmin" aria-haspopup="dialog" @click="openPanel('renewals')"><Repeat2 :size="15"/>管理员续订分析</button>
       </nav>
     </header>
     <StudioDialog v-if="panel" :title="panelTitle" :subtitle="query.from+' 至 '+query.to+' · UTC−7 · '+(query.currency||'USD')"
@@ -138,7 +142,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
         <nav class="insight-views" aria-label="切换回款视图">
           <button type="button" :aria-pressed="panel==='daily'" @click="openPanel('daily')">按日到账</button>
           <button type="button" :aria-pressed="panel==='batch'" @click="openPanel('batch')">批次热力表</button>
-          <button type="button" v-if="!operator" :aria-pressed="showRenewals" @click="openPanel('renewals')">续订分析</button>
+          <button type="button" v-if="isAdmin" :aria-pressed="showRenewals" @click="openPanel('renewals')">续订分析</button>
         </nav>
         <div v-if="!daily && !operator" class="batch-basis">
           <label>归批方式
@@ -152,15 +156,15 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
         <button type="button" class="insight-help" aria-haspopup="dialog" @click="showNotes=true">统计说明</button>
       </div>
       <StudioDialog v-if="showNotes" title="统计说明" :subtitle="panelTitle+' · UTC−7'" @close="showNotes=false">
-        <p v-if="daily">按 UTC−7 到账日核对投手面板。{{ operator ? '仅统计主动付款，含复购。' : '含主动复购，不含自动续订。' }}正式注册按建号日统计，游客结账不计注册。</p>
-        <p v-else-if="operator">按下单时的投流链接统计主动付款，含主动复购。</p>
+        <p v-if="daily">按 UTC−7 到账日核对投手面板。{{ !isAdmin ? '仅统计主动付款。' : '含主动复购，不含自动续订。' }}正式注册按建号日统计，游客结账不计注册。</p>
+        <p v-else-if="!isAdmin">按{{ basisLabel }}分批，仅统计主动付款。</p>
         <p v-else-if="basis==='ORDER'">按原始订单创建日分批，复购另计，续订归回原订单。</p>
         <p v-else>按首次有效广告访问日分批，汇总此后创建的订单和关联续订。缺少访问记录的客户不计入。</p>
-        <p v-if="!daily && !operator">日期筛选同时应用于热力表和订阅分析，按 UTC−7 统计。</p>
+        <p v-if="!daily && isAdmin">日期筛选同时应用于热力表和订阅分析，按 UTC−7 统计。</p>
         <template v-if="showHeatmap">
           <p v-if="!daily && !heatmap?.byDrama">毛回本率 = 总回收 ÷ 批次当日的投放总消耗。首次达到 100% 时记录回本日，D0 为当天。</p>
           <p v-if="daily" class="basis-note">成交金额仅含主动付款，未扣退款、拒付及手续费。<template v-if="!operator">点击金额查看订单，点击人数核对同一账号的多笔付款。<template v-if="!query.operatorId">当前为全站汇总，包含未分配订单。核对个人面板时请先选择投手。</template></template></p>
-          <p v-else class="basis-note">{{ operator ? "总回收仅含主动付款" : "总回收包含首付和续订" }}，未扣退款、拒付损失和手续费。消耗为零或缺失时，毛回本率显示「—」。</p>
+          <p v-else class="basis-note">{{ !isAdmin ? "总回收仅含主动付款" : "总回收包含首付和续订" }}，未扣退款、拒付损失和手续费。消耗为零或缺失时，毛回本率显示「—」。</p>
           <p v-if="heatmap?.note">{{ heatmap.note }}</p>
         </template>
       </StudioDialog>
@@ -171,11 +175,11 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
         <div :key="page + '-' + size" class="heatmap-scroll studio-table-viewport" role="region" tabindex="0" :class="{'daily-receipts':daily}" :aria-label="daily ? '每日对账' : '365 天批次回款'" :aria-busy="loading"><table>
           <thead><tr>
             <th scope="col">{{ basisLabel }}</th><th scope="col" data-metric="spend">投放消耗</th>
-            <th scope="col" data-metric="income" :title="daily ? '当日主动付款到账金额' : operator ? 'D0–D364 主动付款合计' : 'D0–D364 已到账回款合计，含关联续订，未扣退款'">{{ daily ? '业务成交金额' : '总回收' }}</th>
+            <th scope="col" data-metric="income" :title="daily ? '当日主动付款到账金额' : !isAdmin ? 'D0–D364 主动付款合计' : 'D0–D364 已到账回款合计，含关联续订，未扣退款'">{{ daily ? '业务成交金额' : '总回收' }}</th>
             <th scope="col" data-metric="rate" class="heat-rate" title="回款 ÷ 当日投放消耗 × 100%">{{ daily ? '当日 ROI' : '毛回本率' }}</th>
             <th v-if="daily" data-metric="people" scope="col">正式注册人数</th>
             <th v-if="!operator" data-metric="people" scope="col" title="同一账号只计一人">付款客户（去重）</th>
-            <th v-if="!operator" data-metric="orders" scope="col" title="已付款的原始订单笔数，续订除外">付款订单数</th>
+            <th v-if="!operator" data-metric="orders" scope="col" :title="isAdmin ? '已付款的原始订单笔数，续订除外' : '主动付款笔数'">付款订单数</th>
             <th v-for="w in (daily ? [] : heatmap.windows)" :key="w.from" scope="col">{{ w.label }}</th>
           </tr></thead>
           <tbody>
@@ -226,8 +230,8 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
           @close="selectedCustomer = null" />
         <template v-if="detail">
           <p v-if="detail.summary" class="renewal-detail-summary">
-            <template v-if="!daily">首付 {{ money(detail.summary.initialMinor) }} + 续订 {{ money(detail.summary.renewalMinor) }} =</template><template v-else>主动付款</template>
-            <strong>{{ money(detail.summary.revenueMinor) }}</strong> · {{ detail.summary.orders }} 笔 · {{ detail.summary.customers }} 人
+            <template v-if="isAdmin && !daily">首付 {{ money(detail.summary.initialMinor) }} + 续订 {{ money(detail.summary.renewalMinor) }} =</template><template v-else>主动付款</template>
+            <strong>{{ money(isAdmin ? detail.summary.revenueMinor : detail.summary.initialMinor) }}</strong> · {{ detail.summary.orders }} 笔 · {{ detail.summary.customers }} 人
           </p>
           <p v-else class="renewal-detail-summary">共 <strong>{{ detail.total }}</strong> 位付款客户 · {{ detail.paidOrders }} 笔主动付款</p>
           <div v-if="detail.items.length" :key="detail.page" class="renewal-detail-table studio-table-viewport" tabindex="0" role="region" :aria-label="detailTitle" :aria-busy="detailLoading">
@@ -236,7 +240,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
               <tbody>
                 <tr v-for="row in detail.items" :key="row.id">
                   <td><button type="button" class="heatmap-payment" aria-haspopup="dialog" v-if="can('orders.view')" @click="selectedOrder=row">{{ row.id }}</button><span v-else>{{row.id}}</span></td>
-                  <td>{{ daily ? '主动付款' : row.charge_type === 'RENEWAL' ? '续订' : '首付' }}</td>
+                  <td>{{ !isAdmin || daily ? '主动付款' : row.charge_type === 'RENEWAL' ? '续订' : '首付' }}</td>
                   <td v-if="daily">{{ row.operator_name || '未分配' }}<small>{{ row.traffic_id || '无投流链接' }}</small></td>
                   <td>{{ row.email || '—' }}</td>
                   <td>{{ adminDate(daily ? row.order_created_at : row.first_paid_at) }}</td>
@@ -264,7 +268,7 @@ onUnmounted(()=>{version++;renewalVersion++;detailVersion++})
         </template>
         <AdminOrderDetail v-if="selectedOrder" :order="selectedOrder" :api="api" :diagnostics-api="can('stripe-monitor.view') ? api : undefined" @close="selectedOrder=null"/>
     </StudioDialog>
-    <div v-if="showRenewals&&!operator"><p v-if="renewalError" class="insight-error" role="alert">{{ renewalError }} <button @click="loadRenewals">重试</button></p><template v-if="renewals"><p>{{ basisLabel }} · 订阅回款（D0–D364）</p><div class="renewal-kpis"><article :data-metric="metricTone('orders',renewals.summary.subscriptions)"><span>已首款成功的订阅</span><strong>{{ renewals.summary.subscriptions }}</strong></article><article :data-metric="metricTone('people',renewals.summary.customers)"><span>去重订阅客户</span><strong>{{ renewals.summary.customers }}</strong></article><article :data-metric="metricTone('people',renewals.summary.retainedCustomers)"><span>持续扣款留存客户</span><strong>{{ renewals.summary.retainedCustomers }}</strong></article><article :data-metric="metricTone('income',renewals.summary.revenueMinor)"><span>已关联订阅真实回款</span><strong>{{ money(renewals.summary.revenueMinor) }}</strong></article></div><div class="renewal-layout"><div class="renewal-scroll"><table><thead><tr><th>订阅状态</th><th>份数</th><th>客户数（分组不可相加）</th></tr></thead><tbody><tr v-for="r in renewals.statuses" :key="r.status+'-'+r.cancelAtPeriodEnd"><td>{{ statuses[r.status]||r.status }}{{ r.cancelAtPeriodEnd?' · 到期取消':'' }}</td><td :data-metric="metricTone('orders',r.subscriptions)">{{ r.subscriptions }}</td><td :data-metric="metricTone('people',r.customers)">{{ r.customers }}</td></tr></tbody></table></div><div class="renewal-scroll"><table><thead><tr><th>实际成功轮次</th><th>订阅份数</th><th>真实回款</th></tr></thead><tbody><tr v-for="r in renewals.rounds" :key="r.round"><td>{{ r.round===0?'首次订阅':'第 '+r.round+' 次续订' }}</td><td :data-metric="metricTone('orders',r.subscriptions)">{{ r.subscriptions }}</td><td :data-metric="metricTone('income',r.revenueMinor)">{{ money(r.revenueMinor) }}</td></tr></tbody></table></div></div><p>{{ renewals.note }}</p></template><p v-else-if="!renewalError">正在查询订阅数据…</p></div>
+    <div v-if="showRenewals"><p v-if="renewalError" class="insight-error" role="alert">{{ renewalError }} <button @click="loadRenewals">重试</button></p><template v-if="renewals"><p>{{ basisLabel }} · 订阅回款（D0–D364）</p><div class="renewal-kpis"><article :data-metric="metricTone('orders',renewals.summary.subscriptions)"><span>已首款成功的订阅</span><strong>{{ renewals.summary.subscriptions }}</strong></article><article :data-metric="metricTone('people',renewals.summary.customers)"><span>去重订阅客户</span><strong>{{ renewals.summary.customers }}</strong></article><article :data-metric="metricTone('people',renewals.summary.retainedCustomers)"><span>持续扣款留存客户</span><strong>{{ renewals.summary.retainedCustomers }}</strong></article><article :data-metric="metricTone('income',renewals.summary.revenueMinor)"><span>已关联订阅真实回款</span><strong>{{ money(renewals.summary.revenueMinor) }}</strong></article></div><div class="renewal-layout"><div class="renewal-scroll"><table><thead><tr><th>订阅状态</th><th>份数</th><th>客户数（分组不可相加）</th></tr></thead><tbody><tr v-for="r in renewals.statuses" :key="r.status+'-'+r.cancelAtPeriodEnd"><td>{{ statuses[r.status]||r.status }}{{ r.cancelAtPeriodEnd?' · 到期取消':'' }}</td><td :data-metric="metricTone('orders',r.subscriptions)">{{ r.subscriptions }}</td><td :data-metric="metricTone('people',r.customers)">{{ r.customers }}</td></tr></tbody></table></div><div class="renewal-scroll"><table><thead><tr><th>实际成功轮次</th><th>订阅份数</th><th>真实回款</th></tr></thead><tbody><tr v-for="r in renewals.rounds" :key="r.round"><td>{{ r.round===0?'首次订阅':'第 '+r.round+' 次续订' }}</td><td :data-metric="metricTone('orders',r.subscriptions)">{{ r.subscriptions }}</td><td :data-metric="metricTone('income',r.revenueMinor)">{{ money(r.revenueMinor) }}</td></tr></tbody></table></div></div><p>{{ renewals.note }}</p></template><p v-else-if="!renewalError">正在查询订阅数据…</p></div>
     </StudioDialog>
   </section>
 </template>

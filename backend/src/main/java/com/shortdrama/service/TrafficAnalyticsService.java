@@ -8,21 +8,36 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** TrafficAnalyticsService 业务契约。实现位于 service.impl，调用方依赖接口。 */
 public interface TrafficAnalyticsService {
-    Map<String, Object> report(Map<String, String> values);
+    Map<String, Object> report(Filter filter);
+    Map<String, Object> groups(Filter filter);
+    Map<String, Object> details(Filter filter);
+    Map<String, Object> options(RevenueAccess revenue);
 
-    Map<String, Object> groups(Map<String, String> values);
-
-    Map<String, Object> details(Map<String, String> values);
-
-    Map<String, Object> options();
+    default Map<String, Object> report(Map<String,String> values) { return report(new Filter(values)); }
+    default Map<String, Object> groups(Map<String,String> values) { return groups(new Filter(values)); }
+    default Map<String, Object> details(Map<String,String> values) { return details(new Filter(values)); }
 
     public static class Filter {
         public final Map<String,String> values;
         public final LocalDate from,to;
         public final int page,size;
         public final String currency,mode;
+        public final boolean initialPaymentsOnly, operatorView;
         public Filter(Map<String,String> values) {
+            this(values,RevenueAccess.ADMIN);
+        }
+        public Filter(Map<String,String> values, RevenueAccess revenue) {
+            this(values,revenue,revenue.allowsRenewals() && "true".equals(values.getOrDefault("initialPaymentsOnly","").trim()));
+        }
+        public static Filter forOperator(Map<String,String> values, long owner) {
+            Map<String,String> scoped=new HashMap<>(values);
+            scoped.put("operatorId",String.valueOf(owner));
+            return new Filter(scoped,RevenueAccess.ACTIVE_ONLY,true);
+        }
+        private Filter(Map<String,String> values, RevenueAccess revenue, boolean operatorView) {
             this.values=values;
+            this.operatorView=operatorView;
+            initialPaymentsOnly=operatorView || !revenue.allowsRenewals();
             LocalDate today=AdminTime.today();
             LocalDate start=null,end=null;
             try { start=LocalDate.parse(values.getOrDefault("from",today.minusDays(29).toString()));end=LocalDate.parse(values.getOrDefault("to",today.toString())); }

@@ -3,6 +3,7 @@ package com.shortdrama.service.impl;
 import com.shortdrama.config.SiteWorkspaceContext;
 import com.shortdrama.config.PlaybackQualitySchema;
 import com.shortdrama.service.PlaybackQualityService;
+import com.shortdrama.service.RevenueAccess;
 import com.shortdrama.service.SubmittedCardPayment;
 import com.shortdrama.service.PlaybackStartup;
 import com.shortdrama.service.PlaybackStartup.Stage;
@@ -170,7 +171,7 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
     }
     /** On-demand only. Join the visit's own recorded events, never attribute a later visit
      * by account alone. A purchase must also have a real, settled, active-purchase order. */
-    @Override public Map<String,Object> funnel(Map<String,String> filters){
+    @Override public Map<String,Object> funnel(Map<String,String> filters, RevenueAccess revenue){
         int minutes=Arrays.asList("15","60","1440","10080").contains(filters.get("minutes"))?
             Integer.parseInt(filters.get("minutes")):60;
         LocalDateTime latest=now().minusSeconds(30).withNano(0),end=latest;
@@ -217,7 +218,8 @@ public class PlaybackQualityServiceImpl implements PlaybackQualityService {
             SubmittedCardPayment.SETTLED+" AND "+SubmittedCardPayment.activePurchase("o")+" THEN 1 ELSE 0 END) paid "+
             "FROM nova_playback_quality q LEFT JOIN nova_ad_event e ON e.visit_id=q.visit_id COLLATE "+collation+" AND e.link_id=q.link_id "+
             "AND e.mode='live' AND e.event_name IN ('ViewContent','PaywallView','InitiateCheckout','Purchase') "+
-            "LEFT JOIN nova_payment_order o ON e.event_name='Purchase' AND o.id=e.order_id "+
+            TrafficAnalyticsServiceImpl.visibleEvents(!revenue.allowsRenewals())+
+            " LEFT JOIN nova_payment_order o ON e.event_name='Purchase' AND o.id=e.order_id "+
             where+" GROUP BY q.visit_id,q.drama_id,q.playing_ms,q.frame_ms) by_visit GROUP BY bucket ORDER BY bucket";
         List<Map<String,Object>> rows=jdbc.queryForList(sql,args.toArray());
         Map<String,Object> out=new LinkedHashMap<>();

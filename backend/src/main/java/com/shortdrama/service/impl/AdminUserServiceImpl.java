@@ -110,50 +110,70 @@ public class AdminUserServiceImpl implements AdminUserService {
     }
     /** 查看账户和游客已保存的行为；不返回密码哈希、身份 Cookie 或访问令牌。 */
     @Override
-    public List<Map<String,Object>> activity(String subject) {
+    public List<Map<String,Object>> activity(String subject,RevenueAccess revenue) {
         requireUser(subject);
-        return AdminTime.utcRows(jdbc.queryForList(activitySelect()+" WHERE a.subject=? ORDER BY a.id DESC LIMIT 100",subject),"created_at");
+        return AdminTime.utcRows(jdbc.queryForList(activitySelect()+activityWhere(revenue)+" ORDER BY a.id DESC LIMIT 100",subject),"created_at");
     }
     /** 查询完整用户行为记录；旧的最近 100 条接口仍兼容已有客户端。 */
     @Override
-    public Map<String,Object> activityPage(String subject,int page,int size) {
+    public Map<String,Object> activityPage(String subject,int page,int size,RevenueAccess revenue) {
         requireUser(subject);Pagination.validate(page,size);
-        long total=jdbc.queryForObject("SELECT COUNT(*) FROM nova_account_activity WHERE subject=?",Long.class,subject);
+        String where=activityWhere(revenue);
+        long total=jdbc.queryForObject("SELECT COUNT(*) FROM nova_account_activity a"+where,Long.class,subject);
         page=Pagination.current(page,size,total);Map<String,Object> out=new LinkedHashMap<>();out.put("total",total);out.put("page",page);out.put("size",size);
-        out.put("items",AdminTime.utcRows(jdbc.queryForList(activitySelect()+" WHERE a.subject=? ORDER BY a.id DESC LIMIT ? OFFSET ?",subject,size,(page-1)*size),"created_at"));return out;
+        out.put("items",AdminTime.utcRows(jdbc.queryForList(activitySelect()+where+" ORDER BY a.id DESC LIMIT ? OFFSET ?",subject,size,(page-1)*size),"created_at"));return out;
+    }
+
+    private String activityWhere(RevenueAccess revenue) {
+        String where=" WHERE a.subject=?";
+        if(revenue.allowsRenewals())return where;
+        return where+" AND (a.event_name IN ('REGISTER','LOGIN','VIEW_DRAMA','PAGE_VIEW','PLAY','WATCH_ENDED','WATCH_EXIT',"+
+            "'COIN_PAYWALL','TIME_PAYWALL','UNLOCK','BATCH_UNLOCK') OR "+
+            "(a.event_name IN ('CHECKOUT','RECHARGE','SUBSCRIBE','PAYMENT') AND EXISTS ("+
+            "SELECT 1 FROM nova_payment_order o WHERE o.id=a.content_id AND o.subject=a.subject AND "+revenue.orderCondition("o")+")))";
     }
 
     /** Read-only local payment history. Failed renewals have no order until paid. */
     @Override
-    public Map<String,Object> consumptionPage(String subject,String type,int page,int size) {
+    public Map<String,Object> consumptionPage(String subject,String type,int page,int size,RevenueAccess revenue) {
+        if(!revenue.allowsRenewals() && "RENEWAL".equals(type))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"需要管理员登录");
         requireUser(subject);Pagination.validate(page,size);
         if(!Arrays.asList("ALL","INITIAL","RENEWAL").contains(type))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"消费类型无效");
-        String sql=consumptionSelect();
+        String sql=consumptionSelect(revenue);
         String where="ALL".equals(type)?"":" WHERE charge_type=?";
-        List<Object> args=new ArrayList<>(Arrays.asList(subject,subject));
+        List<Object> args=new ArrayList<>();
+        args.add(subject);
+        if(revenue.allowsRenewals())args.add(subject);
         if(!"ALL".equals(type))args.add(type);
         long total=jdbc.queryForObject("SELECT COUNT(*) FROM ("+sql+") history"+where,Long.class,args.toArray());
         page=Pagination.current(page,size,total);
         args.add(size);args.add((page-1)*size);
         List<Map<String,Object>> rows=jdbc.queryForList("SELECT * FROM ("+sql+") history"+where+" ORDER BY created_at DESC,record_id DESC LIMIT ? OFFSET ?",args.toArray());
-        for(Map<String,Object> row:rows){Object cancel=row.get("cancel_at_period_end");row.put("cancel_at_period_end",Boolean.TRUE.equals(cancel)||(cancel instanceof Number&&((Number)cancel).intValue()!=0));}
+        if(revenue.allowsRenewals())for(Map<String,Object> row:rows){Object cancel=row.get("cancel_at_period_end");row.put("cancel_at_period_end",Boolean.TRUE.equals(cancel)||(cancel instanceof Number&&((Number)cancel).intValue()!=0));}
         Map<String,Object> out=new LinkedHashMap<>();out.put("total",total);out.put("page",page);out.put("size",size);
         out.put("items",AdminTime.utcRows(rows,"created_at","order_created_at","paid_at","failed_at","next_retry_at","period_end"));return out;
     }
 
-    private String consumptionSelect() {
-        String newer=" AND NOT EXISTS (SELECT 1 FROM nova_payment_failure newer WHERE newer.order_id=f.order_id AND newer.environment=f.environment AND newer.invoice_id=f.invoice_id AND newer.source='STRIPE' AND newer.stage='RENEWAL' AND newer.event_type IN ('invoice.payment_failed','invoice.payment_action_required') AND (newer.happened_at>f.happened_at OR (newer.happened_at=f.happened_at AND newer.id>f.id)))";
-        return "SELECT CONCAT('order:',o.id) AS record_id,o.id AS order_id,o.charge_type,o.title,o.kind,o.price_minor AS amount_minor,o.currency,o.mode,"+
+    private String consumptionSelect(RevenueAccess revenue) {
+        boolean admin=revenue.allowsRenewals();
+        String failure=admin?"last_failure.stage<>'RENEWAL'":SubmittedCardPayment.nonRenewalFailure("last_failure");
+        String orders="SELECT CONCAT('order:',o.id) AS record_id,o.id AS order_id,o.charge_type,o.title,o.kind,o.price_minor AS amount_minor,o.currency,o.mode,"+
             "CASE WHEN o.status='PENDING' AND o.expires_at<=UTC_TIMESTAMP() THEN 'EXPIRED' WHEN o.status='PENDING' AND f.id IS NOT NULL THEN 'FAILED' ELSE o.status END AS status,"+
-            "COALESCE(i.id,'') AS invoice_id,COALESCE(i.subscription_id,c.subscription_id,'') AS subscription_id,"+
-            "s.status AS subscription_status,s.cancel_at_period_end,s.period_end,o.created_at,o.paid_at,"+
-            "f.happened_at AS failed_at,f.next_retry_at,f.code,f.decline_code,f.reason AS failure_reason,o.created_at AS order_created_at,o.currency AS order_currency "+
+            "COALESCE(i.id,'') AS invoice_id,"+
+            (admin?"COALESCE(i.subscription_id,c.subscription_id,'') AS subscription_id,s.status AS subscription_status,s.cancel_at_period_end,s.period_end,":"")+
+            "o.created_at,o.paid_at,f.happened_at AS failed_at,"+(admin?"f.next_retry_at,":"")+
+            "f.code,f.decline_code,f.reason AS failure_reason,o.created_at AS order_created_at,o.currency AS order_currency "+
             "FROM nova_payment_order o LEFT JOIN nova_stripe_invoice i ON i.order_id=o.id "+
-            "LEFT JOIN nova_stripe_checkout c ON c.order_id=o.id "+
-            "LEFT JOIN nova_payment_failure f ON f.id=(SELECT last_failure.id FROM nova_payment_failure last_failure WHERE last_failure.order_id=o.id AND last_failure.stage<>'RENEWAL' AND last_failure.source='STRIPE' AND (last_failure.subject IS NULL OR last_failure.subject=o.subject) ORDER BY last_failure.happened_at DESC,last_failure.id DESC LIMIT 1) AND o.status<>'PAID' "+
-            "LEFT JOIN nova_stripe_subscription s ON s.id=COALESCE(i.subscription_id,c.subscription_id) AND s.subject=o.subject "+
-            "WHERE o.subject=? UNION ALL "+
+            (admin?"LEFT JOIN nova_stripe_checkout c ON c.order_id=o.id ":"")+
+            "LEFT JOIN nova_payment_failure f ON f.id=(SELECT last_failure.id FROM nova_payment_failure last_failure WHERE last_failure.order_id=o.id AND "+failure+
+            " AND last_failure.source='STRIPE' AND (last_failure.subject IS NULL OR last_failure.subject=o.subject) ORDER BY last_failure.happened_at DESC,last_failure.id DESC LIMIT 1) AND o.status<>'PAID' "+
+            (admin?"LEFT JOIN nova_stripe_subscription s ON s.id=COALESCE(i.subscription_id,c.subscription_id) AND s.subject=o.subject ":"")+
+            "WHERE o.subject=?";
+        if(!admin)return orders+" AND "+revenue.orderCondition("o");
+        String newer=" AND NOT EXISTS (SELECT 1 FROM nova_payment_failure newer WHERE newer.order_id=f.order_id AND newer.environment=f.environment AND newer.invoice_id=f.invoice_id AND newer.source='STRIPE' AND newer.stage='RENEWAL' AND newer.event_type IN ('invoice.payment_failed','invoice.payment_action_required') AND (newer.happened_at>f.happened_at OR (newer.happened_at=f.happened_at AND newer.id>f.id)))";
+        return orders+" UNION ALL "+
             "SELECT CONCAT('invoice:',f.environment,':',f.invoice_id),o.id,'RENEWAL',o.title,o.kind,"+
             "COALESCE(f.amount_minor,o.renewal_price_minor,o.price_minor),COALESCE(NULLIF(f.currency,''),o.currency),o.mode,"+
             "CASE WHEN f.event_type='invoice.payment_action_required' THEN 'REQUIRES_ACTION' ELSE 'FAILED' END,"+

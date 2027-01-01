@@ -1,18 +1,29 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
-import { createRenderer, createSSRApp, effectScope, ssrContextKey } from 'vue'
+import { createRenderer, createSSRApp, effectScope, ref, ssrContextKey } from 'vue'
 import { useReportPage } from '../src/report-page.js'
 import { createSystemRead } from '../src/system-query.js'
 import { renderToString } from '@vue/server-renderer'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 
-const server = await createServer({ server: { middlewareMode: true, ws: false }, appType: 'custom' })
+const server = await createServer({ server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom' })
 globalThis.window = { addEventListener() {}, removeEventListener() {} }
 try {
   const { default: Analytics } = await server.ssrLoadModule('/src/AdminTrafficAnalytics.vue')
-  const render = props => renderToString(createSSRApp(Analytics, { dramas: [], products: [], api: async () => ({}), ...props }))
+  const render = (props, admin = true) => {
+    const app = createSSRApp(Analytics, { dramas: [], products: [], api: async () => ({}), ...props })
+    app.provide('isAdmin', ref(admin))
+    app.provide('operatorPermission', () => true)
+    return renderToString(app)
+  }
+  test('staff retains site-wide traffic tools without the renewal dashboard', async () => {
+    const html = await render({ staff: true }, false)
+    assert.doesNotMatch(html, /续费|续订|全站扣款分析|当前投手|回本测算/)
+    assert.match(html, /<label[^>]*>投手/)
+    for (const label of ['首单充值成功率', '全站', '行为与订单明细', '导出当前页']) assert.ok(html.includes(label), label)
+  })
   test('operator preview hides renewal rates without losing administrator drilldown or export', async () => {
     const html = await render({ fixedFilters: { operatorId: '12', initialPaymentsOnly: 'true' }, operatorName: 'Preview' })
     assert.match(html, /首单充值成功率/)
@@ -228,7 +239,7 @@ try {
     assert.doesNotMatch(html, /NaN|Infinity|0.00%/)
   })
   test('actual operator analytics continues hiding renewal rates', async () => {
-    const html = await render({ restricted: true })
+    const html = await render({ restricted: true }, false)
     assert.doesNotMatch(html, /全站扣款分析|本期发起的续订成功率|续订成交对账|续订成交/)
   })
   const source = await readFile(new URL('../src/AdminTrafficAnalytics.vue', import.meta.url), 'utf8')
@@ -237,7 +248,7 @@ try {
     const fixedFilters = { operatorId: '12', initialPaymentsOnly: 'true' }
     const context = vm.createContext({
       useReportPage, createSystemRead, defineProps: () => ({ fixedFilters }), useDramaTitle: () => () => '',
-      useOperatorPermission: () => () => true, adminDay: () => '2026-11-16',
+      usePaymentAccess: () => ({ isAdmin: ref(true) }), useOperatorPermission: () => () => true, adminDay: () => '2026-11-16',
       adminDate: () => '', ref: value => ({ value }), reactive: x => x,
       computed: get => ({ get value() { return get() } }), inject: (_, fallback) => fallback,
       onMounted: () => {}, onBeforeUnmount:()=>{}, URLSearchParams

@@ -18,15 +18,9 @@ public class AdminSearchServiceImpl implements AdminSearchService {
     private final JdbcTemplate jdbc;
     private final TranscodeJobDao jobs;
     public AdminSearchServiceImpl(JdbcTemplate jdbc,TranscodeJobDao jobs){this.jdbc=jdbc;this.jobs=jobs;}
-    
-    
-    
-    
-    
-    
-    
+
     @Override
-    public Map<String,Object> users(Map<String,String> values){
+    public Map<String,Object> users(Map<String,String> values,RevenueAccess revenue){
         int page=integer(values,"page",1),size=integer(values,"size",20);Pagination.validate(page,size);
         String q=text(values,"q"),status=choice(values,"status","ACTIVE","DISABLED"),kind=choice(values,"accountKind","GUEST","EMAIL","GOOGLE"),paid=choice(values,"paid","yes","no","live");
         LocalDate from=date(values,"from"),to=date(values,"to");if(from!=null&&to!=null&&to.isBefore(from))bad("结束日期不能早于开始日期");
@@ -35,7 +29,7 @@ public class AdminSearchServiceImpl implements AdminSearchService {
         if(!q.isEmpty()){where+=" AND (u.display_name LIKE ? ESCAPE '!' OR u.email LIKE ? ESCAPE '!' OR CONVERT(u.subject USING utf8mb4) COLLATE utf8mb4_bin LIKE ? ESCAPE '!'";
             for(int i=0;i<3;i++)args.add(pattern(q));
             if(q.matches("[A-Za-z0-9_-]{8,80}")) {
-                where+=" OR EXISTS(SELECT 1 FROM nova_payment_order order_lookup WHERE order_lookup.id=? AND order_lookup.subject=u.subject)";
+                where+=" OR EXISTS(SELECT 1 FROM nova_payment_order order_lookup WHERE order_lookup.id=? AND order_lookup.subject=u.subject AND "+revenue.orderCondition("order_lookup")+")";
                 args.add(q);
             }
             where+=")";
@@ -44,19 +38,19 @@ public class AdminSearchServiceImpl implements AdminSearchService {
         if(!kind.isEmpty()){where+=" AND u.account_kind=?";args.add(kind);}
         if(from!=null){where+=" AND "+RegistrationSql.UTC+">=?";args.add(AdminTime.utcStart(from));}
         if(to!=null){where+=" AND "+RegistrationSql.UTC+"<?";args.add(AdminTime.utcStart(to.plusDays(1)));}
-        if("live".equals(paid))where+=ManualAttributionServiceImpl.PAID;
-        else if(!paid.isEmpty())where+=" AND "+("no".equals(paid)?"NOT ":"")+"EXISTS (SELECT 1 FROM nova_payment_order o WHERE o.subject=u.subject AND o.status='PAID')";
+        if("live".equals(paid))where+=ManualAttributionServiceImpl.paid(revenue);
+        else if(!paid.isEmpty())where+=" AND "+("no".equals(paid)?"NOT ":"")+"EXISTS (SELECT 1 FROM nova_payment_order o WHERE o.subject=u.subject AND o.status='PAID' AND "+revenue.orderCondition("o")+")";
         String owner=choice(values,"attribution","missing","manual");
-        if("missing".equals(owner))where+=ManualAttributionServiceImpl.UNASSIGNED+ManualAttributionServiceImpl.PAID;
+        if("missing".equals(owner))where+=ManualAttributionServiceImpl.unassigned(revenue)+ManualAttributionServiceImpl.paid(revenue);
         if("manual".equals(owner))where+=" AND EXISTS(SELECT 1 FROM nova_manual_attribution m WHERE m.subject=u.subject)";
         long total=jdbc.queryForObject("SELECT COUNT(*)"+RegistrationSql.USERS+where,Long.class,args.toArray());page=Pagination.current(page,size,total);args.add(size);args.add((page-1)*size);
         List<Map<String,Object>> items=jdbc.queryForList("SELECT page_users.*,TIMESTAMPADD(SECOND,UNIX_TIMESTAMP(page_users.created_at),'1970-01-01 00:00:00') AS formal_at,op.name AS owner_name,recent.name AS active_operator_name,signup_op.name AS registration_operator_name,"+
             "(SELECT GROUP_CONCAT(DISTINCT CASE WHEN po.mode='mock' THEN '模拟' WHEN po.mode='stripe_test' THEN '沙盒' WHEN po.price_minor>0 THEN '正式到账' ELSE '零金额' END SEPARATOR '、') "+
-            "FROM nova_payment_order po WHERE po.subject=page_users.subject AND po.status='PAID') AS paid_environments,"+
+            "FROM nova_payment_order po WHERE po.subject=page_users.subject AND po.status='PAID' AND "+revenue.orderCondition("po")+") AS paid_environments,"+
             "signup_link.traffic_id AS registration_traffic_id,"+
             "CASE WHEN m.subject IS NULL AND signup.id IS NOT NULL AND (reg.id IS NULL OR signup.id<>reg.visit_id OR reg.content_id='guest_checkout') THEN 1 ELSE 0 END registration_inferred,"+
-            "m.assigned_at,m.assigned_by,m.reason AS assignment_reason,m.drama_id AS assigned_drama,"+
-            "m.order_count AS assigned_orders,CASE WHEN m.subject IS NOT NULL THEN 'manual' WHEN c.subject IS NOT NULL OR au.subject IS NOT NULL THEN 'linked' ELSE '' END AS attribution"+
+            (revenue.allowsRenewals()?"m.assigned_at,m.assigned_by,m.reason AS assignment_reason,m.drama_id AS assigned_drama,m.order_count AS assigned_orders,":"")+
+            "CASE WHEN m.subject IS NOT NULL THEN 'manual' WHEN c.subject IS NOT NULL OR au.subject IS NOT NULL THEN 'linked' ELSE '' END AS attribution"+
             " FROM ("+RegistrationSql.USER_LIST+where+RegistrationSql.USER_SORT+") page_users"+
             " LEFT JOIN nova_manual_attribution m ON m.subject=page_users.subject"+
             " LEFT JOIN nova_marketing_cohort c ON c.subject=page_users.subject"+

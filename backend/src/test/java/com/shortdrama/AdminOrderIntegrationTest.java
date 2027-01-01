@@ -39,8 +39,8 @@ class AdminOrderIntegrationTest {
     Map<String,String> filter;
     String id(){return UUID.randomUUID().toString().replace("-","");}
     long n(Map<String,Object> m,String key){return ((Number)m.get(key)).longValue();}
-    @SuppressWarnings("unchecked") Map<String,Object> summary(){return (Map<String,Object>)service.report(filter).get("summary");}
-    @SuppressWarnings("unchecked") List<Map<String,Object>> rows(){return (List<Map<String,Object>>)service.orders(filter).get("items");}
+    @SuppressWarnings("unchecked") Map<String,Object> summary(){return (Map<String,Object>)service.report(filter,RevenueAccess.ADMIN).get("summary");}
+    @SuppressWarnings("unchecked") List<Map<String,Object>> rows(){return (List<Map<String,Object>>)service.orders(filter,RevenueAccess.ADMIN).get("items");}
     @BeforeEach void setup(){subject="order-stats-"+id();email=subject+"@example.test";
         jdbc.update("INSERT INTO nova_user(subject,display_name,email,account_kind,created_at) VALUES (?,?,?,'EMAIL',FROM_UNIXTIME(?))",subject,subject,email,day.atStartOfDay().toEpochSecond(ZoneOffset.UTC));
         filter=new HashMap<>();filter.put("subject",subject);filter.put("from",day.toString());filter.put("to",day.toString());filter.put("timezone","UTC");
@@ -54,12 +54,12 @@ class AdminOrderIntegrationTest {
     void guestFirstCheckoutDefinesRegistrationAcrossReportsAndFilters(){
         jdbc.update("UPDATE nova_user SET account_kind='GUEST' WHERE subject=?",subject);
         filter.put("timezone","UTC-07:00");
-        Map<String,Object> before=service.report(filter);
+        Map<String,Object> before=service.report(filter,RevenueAccess.ADMIN);
         Map<String,String> lookup=new HashMap<>();
         lookup.put("q",subject);
         lookup.put("from",day.toString());
         lookup.put("to",day.toString());
-        assertEquals(0,n(search.users(lookup),"total"));
+        assertEquals(0,n(search.users(lookup,RevenueAccess.ADMIN),"total"));
         String event="INSERT INTO nova_account_activity(subject,event_name,content_id,created_at) VALUES (?,'REGISTER','guest_checkout',?)";
         jdbc.update(event,subject,day.atTime(7,0));
         jdbc.update(event,subject,day.plusDays(1).atTime(7,0));
@@ -76,8 +76,8 @@ class AdminOrderIntegrationTest {
         assertEquals(1,n(stats,"firstDayPaidUsers"));
         assertEquals(5980,n(stats,"firstDayRevenueMinor"));
         assertEquals(5980,n(stats,"revenueMinor"));
-        assertEquals(1,n(search.users(lookup),"total"));
-        assertEquals("2025-02-15T07:00:00Z",((List<Map<String,Object>>)search.users(lookup).get("items")).get(0).get("registered_at"));
+        assertEquals(1,n(search.users(lookup,RevenueAccess.ADMIN),"total"));
+        assertEquals("2025-02-15T07:00:00Z",((List<Map<String,Object>>)search.users(lookup,RevenueAccess.ADMIN).get("items")).get(0).get("registered_at"));
         filter.put("registrationTiming","AFTER_FIRST_DAY");
         assertEquals(0,rows().size());
         filter.put("to",day.plusDays(1).toString());
@@ -86,7 +86,7 @@ class AdminOrderIntegrationTest {
             day.plusDays(3).atStartOfDay().toEpochSecond(ZoneOffset.UTC),subject);
         assertEquals(2,n(summary(),"firstDayPaidOrders"));
         assertEquals(n((Map<String,Object>)before.get("lifetime"),"users")+1,
-            n((Map<String,Object>)service.report(filter).get("lifetime"),"users"));
+            n((Map<String,Object>)service.report(filter,RevenueAccess.ADMIN).get("lifetime"),"users"));
         jdbc.update("UPDATE nova_user SET created_at=FROM_UNIXTIME(?) WHERE subject=?",
             day.minusDays(2).atStartOfDay().toEpochSecond(ZoneOffset.UTC),subject);
         assertTrue(rows().isEmpty());
@@ -96,10 +96,10 @@ class AdminOrderIntegrationTest {
     void guestCountsOnceOnActivationDayOnly(){
         jdbc.update("UPDATE nova_user SET account_kind='GUEST' WHERE subject=?",subject);
         filter.put("timezone","UTC-07:00");
-        Map<String,Object> before=service.report(filter);
+        Map<String,Object> before=service.report(filter,RevenueAccess.ADMIN);
         LocalDate today=LocalDate.now(ZoneOffset.ofHours(-7));
         for(int i=0;i<2;i++)jdbc.update("INSERT INTO nova_account_activity(subject,event_name,content_id,created_at) VALUES (?,'REGISTER','guest_checkout',?)",subject,today.atTime(7,i));
-        Map<String,Object> after=service.report(filter);
+        Map<String,Object> after=service.report(filter,RevenueAccess.ADMIN);
         for(int i=0;i<2;i++){
             assertEquals(n(((List<Map<String,Object>>)before.get("comparison")).get(i),"newUsers")+(i==0?1:0),
                 n(((List<Map<String,Object>>)after.get("comparison")).get(i),"newUsers"));
@@ -121,11 +121,11 @@ class AdminOrderIntegrationTest {
         order("COINS","mock","USD","PENDING",499,day.atTime(1,0),null);
         String expired=order("COINS","mock","USD","PENDING",499,day.atTime(2,0),null);jdbc.update("UPDATE nova_payment_order SET expires_at=? WHERE id=?",day.atTime(2,30),expired);
         order("COINS","mock","USD","CANCELLED",499,day.atTime(3,0),null);
-        filter.put("status","EXPIRED");assertEquals(1,n(service.orders(filter),"total"));assertEquals("EXPIRED",rows().get(0).get("status"));
-        filter.put("status","PENDING");assertEquals(1,n(service.orders(filter),"total"));
-        filter.put("status","UNPAID");filter.put("size","1");filter.put("page","999");assertEquals(3,n(service.orders(filter),"total"));assertEquals(3,n(service.orders(filter),"page"));
-        filter.put("email",email);assertEquals(3,n(service.orders(filter),"total"));
-        filter.put("email","%_'");assertEquals(0,n(service.orders(filter),"total"));filter.put("email","' OR 1=1 --");assertEquals(0,n(service.orders(filter),"total"));
+        filter.put("status","EXPIRED");assertEquals(1,n(service.orders(filter,RevenueAccess.ADMIN),"total"));assertEquals("EXPIRED",rows().get(0).get("status"));
+        filter.put("status","PENDING");assertEquals(1,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
+        filter.put("status","UNPAID");filter.put("size","1");filter.put("page","999");assertEquals(3,n(service.orders(filter,RevenueAccess.ADMIN),"total"));assertEquals(3,n(service.orders(filter,RevenueAccess.ADMIN),"page"));
+        filter.put("email",email);assertEquals(3,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
+        filter.put("email","%_'");assertEquals(0,n(service.orders(filter,RevenueAccess.ADMIN),"total"));filter.put("email","' OR 1=1 --");assertEquals(0,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
     }
     @Test void purchaseTypeFiltersTheSameSubscriptionTypesShownInTheList(){
         order("TIME","paypal","USD","PAID",999,day.minusDays(1).atTime(2,0),day.minusDays(1).atTime(2,1));
@@ -136,15 +136,15 @@ class AdminOrderIntegrationTest {
         String renewal=order("COINS","stripe","USD","PAID",499,day.atTime(4,0),day.atTime(4,1));
         jdbc.update("UPDATE nova_payment_order SET charge_type='RENEWAL' WHERE id=?",renewal);
 
-        assertEquals(4,n(service.orders(filter),"total"));
+        assertEquals(4,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
         filter.put("purchaseType","SUBSCRIPTION");
-        assertEquals(1,n(service.orders(filter),"total"));
+        assertEquals(1,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
         assertEquals(initial,rows().get(0).get("id"));
         assertEquals("SUBSCRIPTION",rows().get(0).get("purchase_type"));
         filter.put("status","PAID");
-        assertEquals(0,n(service.orders(filter),"total"));
+        assertEquals(0,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
         filter.put("purchaseType","RENEWAL");
-        assertEquals(2,n(service.orders(filter),"total"));
+        assertEquals(2,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
         assertEquals(renewal,rows().get(0).get("id"));
         assertEquals(repeat,rows().get(1).get("id"));
         assertTrue(rows().stream().allMatch(row->"RENEWAL".equals(row.get("purchase_type"))));
@@ -162,18 +162,18 @@ class AdminOrderIntegrationTest {
         filter.put("dateField", "paid");
         filter.put("status", "PAID");
         filter.put("purchaseType", "SUBSCRIPTION");
-        assertEquals(2, n(service.orders(filter), "total"));
+        assertEquals(2, n(service.orders(filter,RevenueAccess.ADMIN), "total"));
         filter.put("registrationTiming", "FIRST_DAY");
-        assertEquals(1, n(service.orders(filter), "total"));
+        assertEquals(1, n(service.orders(filter,RevenueAccess.ADMIN), "total"));
         assertEquals(sameDay, rows().get(0).get("id"));
         filter.put("registrationTiming", "AFTER_FIRST_DAY");
-        assertEquals(1, n(service.orders(filter), "total"));
+        assertEquals(1, n(service.orders(filter,RevenueAccess.ADMIN), "total"));
         assertEquals(laterDay, rows().get(0).get("id"));
         assertEquals(2, n(summary(), "paidOrders"));
         jdbc.update("DELETE FROM nova_user WHERE subject=?", subject);
-        assertEquals(0, n(service.orders(filter), "total"));
+        assertEquals(0, n(service.orders(filter,RevenueAccess.ADMIN), "total"));
         filter.remove("registrationTiming");
-        assertEquals(2, n(service.orders(filter), "total"));
+        assertEquals(2, n(service.orders(filter,RevenueAccess.ADMIN), "total"));
     }
     @Test void firstDayPaidUsersAreDistinctAndCoinsRevenueExcludesRenewals(){
         order("COINS","stripe","USD","PAID",499,day.atTime(1,0),day.atTime(1,1));
@@ -293,9 +293,9 @@ class AdminOrderIntegrationTest {
     }
     @Test void preservesUnattributedAndHistoricalUsersAndFiltersOperator(){
         String order=order("COINS","mock","USD","PAID",499,day.atTime(1,0),day.atTime(2,0));
-        filter.put("platform","organic");assertEquals(1,n(service.orders(filter),"total"));
+        filter.put("platform","organic");assertEquals(1,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
         filter.put("operator","not-present");assertEquals(0,n(summary(),"paidOrders"));filter.remove("operator");
-        jdbc.update("DELETE FROM nova_user WHERE subject=?",subject);assertEquals(1,n(service.orders(filter),"total"));assertEquals(order,rows().get(0).get("id"));assertEquals(499,n(summary(),"revenueMinor"));
+        jdbc.update("DELETE FROM nova_user WHERE subject=?",subject);assertEquals(1,n(service.orders(filter,RevenueAccess.ADMIN),"total"));assertEquals(order,rows().get(0).get("id"));assertEquals(499,n(summary(),"revenueMinor"));
     }
     @Test void attributedOrdersMatchHistoricalOperatorWithoutDuplication(){
         String name=id();jdbc.update("INSERT INTO nova_ad_product(name,enabled) VALUES (?,TRUE)",name);
@@ -305,11 +305,11 @@ class AdminOrderIntegrationTest {
         jdbc.update("INSERT INTO nova_ad_visit(id,visitor_id,link_id,params,source_url,ip,ua,created_at) VALUES (?,?,?,'{}','https://example.test/','','',?)",visit,id(),link,day.atTime(1,0));
         String paid=order("COINS","mock","USD","PAID",499,day.atTime(2,0),day.atTime(3,0));
         jdbc.update("INSERT INTO nova_ad_order(order_id,visit_id,created_at) VALUES (?,?,?)",paid,visit,day.atTime(2,0));
-        filter.put("operator",name);filter.put("platform","facebook");assertEquals(1,n(service.orders(filter),"total"));assertEquals(499,n(summary(),"revenueMinor"));assertEquals(name,rows().get(0).get("operator_name"));
-        filter.put("platform","organic");assertEquals(0,n(service.orders(filter),"total"));
+        filter.put("operator",name);filter.put("platform","facebook");assertEquals(1,n(service.orders(filter,RevenueAccess.ADMIN),"total"));assertEquals(499,n(summary(),"revenueMinor"));assertEquals(name,rows().get(0).get("operator_name"));
+        filter.put("platform","organic");assertEquals(0,n(service.orders(filter,RevenueAccess.ADMIN),"total"));
     }
     @Test void invalidFiltersFailAndOnlyAdminsMayReadFinancialData() throws Exception {
-        for(String key:Arrays.asList("page","size","status","timezone","currency","from","mode","dateField","purchaseType","registrationTiming")){Map<String,String> invalid=new HashMap<>(filter);invalid.put(key,"invalid");assertThrows(ResponseStatusException.class,()->service.orders(invalid));}
+        for(String key:Arrays.asList("page","size","status","timezone","currency","from","mode","dateField","purchaseType","registrationTiming")){Map<String,String> invalid=new HashMap<>(filter);invalid.put(key,"invalid");assertThrows(ResponseStatusException.class,()->service.orders(invalid,RevenueAccess.ADMIN));}
         for(String path:Arrays.asList("/api/admin/orders","/api/admin/orders/report","/api/admin/orders/options")){
             mvc.perform(get(path)).andExpect(status().isForbidden());mvc.perform(get(path).with(oidcLogin())).andExpect(status().isForbidden());
         }

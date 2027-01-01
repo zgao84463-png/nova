@@ -5,16 +5,29 @@ public final class SubmittedCardPayment {
     private SubmittedCardPayment() {}
 
     /** Historical subscription updates may be stored as INITIAL. Check the invoice as well. */
-    private static String cycleInvoice(String alias) {
-        return "EXISTS (SELECT 1 FROM nova_stripe_invoice cycle WHERE cycle.order_id="+alias+
+    private static String cycleInvoice(String alias, String prefix) {
+        return "EXISTS (SELECT 1 FROM "+prefix+"nova_stripe_invoice cycle WHERE cycle.order_id="+alias+
             ".id AND cycle.billing_reason IN ('subscription_cycle','subscription_update'))";
     }
     public static String activePurchase(String alias) {
-        return alias+".charge_type='INITIAL' AND NOT "+cycleInvoice(alias);
+        return activePurchase(alias, "");
+    }
+    public static String activePurchase(String alias, String tablePrefix) {
+        return alias+".charge_type='INITIAL' AND NOT "+cycleInvoice(alias,tablePrefix);
     }
     public static String autoRenewal(String alias) {
-        return "("+alias+".charge_type='RENEWAL' OR "+cycleInvoice(alias)+")";
+        return "("+alias+".charge_type='RENEWAL' OR "+cycleInvoice(alias,"")+")";
     }
+    public static String nonRenewalFailure(String alias) {
+        return alias+".stage<>'RENEWAL'"+
+            " AND NOT EXISTS (SELECT 1 FROM nova_payment_failure renewal"+
+            " WHERE renewal.order_id="+alias+".order_id AND renewal.environment="+alias+".environment AND renewal.stage='RENEWAL'"+
+            " AND (("+alias+".invoice_id<>'' AND renewal.invoice_id="+alias+".invoice_id)"+
+            " OR ("+alias+".payment_intent_id<>'' AND renewal.payment_intent_id="+alias+".payment_intent_id)))"+
+            " AND NOT EXISTS (SELECT 1 FROM nova_stripe_invoice cycle"+
+            " WHERE cycle.id=CAST("+alias+".invoice_id AS BINARY) AND cycle.billing_reason IN ('subscription_cycle','subscription_update'))";
+    }
+
     public static final String SETTLED="o.status='PAID' AND o.price_minor>0 AND o.paid_at<=UTC_TIMESTAMP(3)";
 
     /** Only a confirmation against an existing checkout counts as a submitted card payment. */
@@ -26,12 +39,24 @@ public final class SubmittedCardPayment {
             " AND checkout.environment=f.environment)";
 
     /** The payment success tile on the Orders page requires evidence of submission. */
-    public static final String CONDITION = activeOrders(false);
+    public static final String CONDITION = activeOrders(false, false);
 
     /** Other checkout reports also include verified session expiry, once per order. */
-    public static final String CHECKOUT_ORDER = activeOrders(true);
+    public static final String CHECKOUT_ORDER = activeOrders(true, false);
 
-    private static String activeOrders(boolean includeExpired) {
+    public static String submittedOrder(boolean activeOnly) {
+        return activeOnly ? activeOrders(false, true) : CONDITION;
+    }
+
+    public static String checkoutOrder(boolean activeOnly) {
+        return activeOnly ? activeOrders(true, true) : CHECKOUT_ORDER;
+    }
+
+    public static String statisticalOrder(boolean activeOnly) {
+        return activeOnly ? "(o.status='PAID' OR (" + checkoutOrder(true) + "))" : STATISTICAL_ORDER;
+    }
+
+    private static String activeOrders(boolean includeExpired, boolean activeOnly) {
         // Local EXPIRED status alone can be an unsubmitted order timeout.
         // Match the provider's session event in the same environment, even
         // when the order was cancelled or had other attempts before expiry.
@@ -42,6 +67,7 @@ public final class SubmittedCardPayment {
             " AND (o.status='PAID' OR EXISTS (" +
             "SELECT 1 FROM nova_payment_failure f WHERE f.order_id=o.id" +
             " AND f.environment=CASE WHEN o.mode='stripe_test' THEN 'test' ELSE 'live' END" +
+            (activeOnly ? " AND "+nonRenewalFailure("f") : "") +
             " AND ((f.source='STRIPE' AND f.stage='INITIAL' AND (" +
             " (f.event_type IN ('payment_intent.payment_failed','charge.failed','checkout.session.async_payment_failed')" +
             " AND f.payment_intent_id REGEXP '^pi_[A-Za-z0-9]+$') OR" +

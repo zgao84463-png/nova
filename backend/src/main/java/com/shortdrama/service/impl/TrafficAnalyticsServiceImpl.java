@@ -44,28 +44,28 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         for(String k:Arrays.asList("campaign_id","adset_id","ad_id"))if(!f.get(k).isEmpty())q.add(" AND "+json(k)+"=?",f.get(k));
         if(!f.get("q").isEmpty()) { q.sql+=" AND (l.name LIKE ? OR l.traffic_id LIKE ? OR l.account LIKE ? OR l.operator_name LIKE ?)";for(int i=0;i<4;i++)q.args.add("%"+f.get("q")+"%"); }
     }
-    private static boolean activeOnly(Filter f) {
-        return "true".equals(f.get("initialPaymentsOnly"));
+    private void payment(Query q,String alias,Filter f) { q.add(" AND "+alias+".currency=?",f.currency);q.sql+=" AND "+alias+".mode NOT IN ('mock','stripe_test')";if(f.initialPaymentsOnly)q.sql+=" AND "+RevenueAccess.ACTIVE_ONLY.orderCondition(alias); }
+    static String visibleEvents(boolean initialPaymentsOnly) {
+        return initialPaymentsOnly ? " AND NOT EXISTS (SELECT 1 FROM nova_payment_order hidden_payment"+
+            " WHERE hidden_payment.id=e.order_id AND NOT ("+RevenueAccess.ACTIVE_ONLY.orderCondition("hidden_payment")+"))" : "";
     }
-    private void payment(Query q,String alias,Filter f) { q.add(" AND "+alias+".currency=?",f.currency);q.sql+=" AND "+alias+".mode NOT IN ('mock','stripe_test')";if(activeOnly(f))q.sql+=" AND "+SubmittedCardPayment.activePurchase(alias); }
-    private void eventPayments(Query q,String orderId,Filter f) {if(activeOnly(f))q.sql+=" AND NOT EXISTS (SELECT 1 FROM nova_payment_order hidden_payment WHERE hidden_payment.id="+orderId+" AND NOT ("+SubmittedCardPayment.activePurchase("hidden_payment")+"))";}
     /** 合并有界事实行：下单按创建时间、收入按支付时间，行为按发生时间。 */
     private static final String SETTLED=SubmittedCardPayment.SETTLED;
     private static final String CHARGE="CASE WHEN "+SubmittedCardPayment.autoRenewal("o")+" THEN 'RENEWAL' ELSE o.charge_type END";
     private Query facts(Filter f) {
         Query v=new Query("SELECT id AS visit_id,'VISIT' AS metric,'' AS subject,0 AS amount,'' AS mode,'' AS kind,'' AS charge_type,created_at AS happened,NULL AS manual_link FROM nova_ad_visit WHERE 1=1");range(v,"created_at",f);
-        Query e=new Query("SELECT visit_id,event_name,subject,0,mode,'','',created_at,NULL FROM nova_ad_event e WHERE 1=1");range(e,"created_at",f);eventPayments(e,"e.order_id",f);
+        Query e=new Query("SELECT visit_id,event_name,subject,0,mode,'','',created_at,NULL FROM nova_ad_event e WHERE 1=1");range(e,"created_at",f);e.sql+=visibleEvents(f.initialPaymentsOnly);
         // Match the registration shown in user search and marketing. A later login cannot take credit.
         Query r=new Query("SELECT IF(ma.subject IS NULL,signup.id,NULL),'MEMBER_REGISTERED',u.subject,0,'','','',"+
             "TIMESTAMPADD(SECOND,UNIX_TIMESTAMP(u.created_at),'1970-01-01 00:00:00'),ma.link_id"+
             RegistrationSql.FORMAL_FROM+RegistrationSql.FORMAL_RANGE);
         r.args.add(AdminTime.epochStart(f.from));
         r.args.add(AdminTime.epochStart(f.to.plusDays(1)));
-        Query o=new Query("SELECT a.visit_id,'ORDER',o.subject,0,o.mode,o.kind,"+CHARGE+",o.created_at,NULL FROM nova_ad_order a JOIN nova_payment_order o ON o.id=a.order_id WHERE "+SubmittedCardPayment.STATISTICAL_ORDER);range(o,"o.created_at",f);payment(o,"o",f);
+        Query o=new Query("SELECT a.visit_id,'ORDER',o.subject,0,o.mode,o.kind,"+CHARGE+",o.created_at,NULL FROM nova_ad_order a JOIN nova_payment_order o ON o.id=a.order_id WHERE "+SubmittedCardPayment.statisticalOrder(f.initialPaymentsOnly));range(o,"o.created_at",f);payment(o,"o",f);
         Query p=new Query("SELECT a.visit_id,'PAID',o.subject,o.price_minor,o.mode,o.kind,"+CHARGE+",o.paid_at,NULL FROM nova_ad_order a JOIN nova_payment_order o ON o.id=a.order_id WHERE "+SETTLED);range(p,"o.paid_at",f);payment(p,"o",f);
         // Manual records contribute real registrations and orders only. No visit, click, or pixel event is generated.
         String manual=" FROM nova_manual_attribution m JOIN nova_payment_order o ON o.subject=m.subject WHERE NOT EXISTS (SELECT 1 FROM nova_ad_order a WHERE a.order_id=o.id) AND ";
-        Query mo=new Query("SELECT NULL,'ORDER',o.subject,0,o.mode,o.kind,"+CHARGE+",o.created_at,m.link_id"+manual+SubmittedCardPayment.STATISTICAL_ORDER);
+        Query mo=new Query("SELECT NULL,'ORDER',o.subject,0,o.mode,o.kind,"+CHARGE+",o.created_at,m.link_id"+manual+SubmittedCardPayment.statisticalOrder(f.initialPaymentsOnly));
         range(mo,"o.created_at",f);payment(mo,"o",f);
         Query mp=new Query("SELECT NULL,'PAID',o.subject,o.price_minor,o.mode,o.kind,"+CHARGE+",o.paid_at,m.link_id"+manual+SETTLED);
         range(mp,"o.paid_at",f);payment(mp,"o",f);
@@ -77,7 +77,7 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
     private String metrics(Filter f) {
         String business="f.metric='PAID' AND f.mode NOT IN ('mock','stripe_test')";
         // The trend CSV uses the response keys. Omit private columns from the SQL projection.
-        String renewalColumns=activeOnly(f)?"":
+        String renewalColumns=f.initialPaymentsOnly?"":
           "SUM(f.metric='ORDER' AND f.charge_type='RENEWAL') AS submittedRenewalOrders,"+
           "SUM("+business+" AND f.charge_type='RENEWAL') AS paidRenewalOrders,"+
           "COUNT(DISTINCT CASE WHEN "+business+" AND f.charge_type='RENEWAL' THEN f.subject END) AS paidRenewalUsers,";
@@ -97,21 +97,20 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
 
     private Map<String,Object> chargeRates(Filter f) {
         LocalDateTime start=AdminTime.utcStart(f.from),end=AdminTime.utcStart(f.to.plusDays(1));
-        boolean scoped=activeOnly(f);
         Query initial=new Query(
             "SELECT COUNT(*) AS firstChargeAttempts,COUNT(CASE WHEN "+PAID_IN_WINDOW+
             " THEN 1 END) AS firstChargePaid FROM nova_payment_order o "+
-            "WHERE o.mode='stripe' AND o.currency=? AND ("+SubmittedCardPayment.CHECKOUT_ORDER+") "+
+            "WHERE o.mode='stripe' AND o.currency=? AND ("+SubmittedCardPayment.checkoutOrder(f.initialPaymentsOnly)+") "+
             "AND ((o.created_at>=? AND o.created_at<?) OR ("+PAID_IN_WINDOW+"))");
         Collections.addAll(initial.args,start,end,f.currency,start,end,start,end);
-        if(scoped){
+        if(f.operatorView){
             initial.sql+=" AND EXISTS (SELECT 1 FROM nova_payment_order scoped_order"+
                 ManualAttributionServiceImpl.ORDER_JOINS.replace("=o.","=scoped_order.")+" WHERE scoped_order.id=o.id AND l.id IS NOT NULL";
             attribution(initial,f);
             initial.sql+=")";
         }
         Map<String,Object> first=jdbc.queryForMap(initial.sql,initial.args.toArray());
-        if(!scoped){
+        if(!f.initialPaymentsOnly){
             first.putAll(renewalRates(f,start,end));
             first.put("paybackForecast",paybackForecast(f,start,end));
         }
@@ -402,8 +401,8 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
     private Map<String,Object> aggregate(Query q,Filter f) { Map<String,Object> row=jdbc.queryForMap("SELECT "+metrics(f)+q.sql,q.args.toArray());row.replaceAll((k,v)->v==null?0:v);return row; }
     @Override
     @Transactional(readOnly=true)
-    public Map<String,Object> report(Map<String,String> values) {
-        Filter f=new Filter(values);Query q=facts(f);Map<String,Object> result=new LinkedHashMap<>();
+    public Map<String,Object> report(Filter f) {
+        Query q=facts(f);Map<String,Object> result=new LinkedHashMap<>();
         Map<String,Object> summary=aggregate(q,f);
         summary.putAll(chargeRates(f));
         result.put("summary",summary);
@@ -414,8 +413,8 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
     }
     /** 按白名单维度分组并在数据库分页；分组 UV 不应再次相加作为全局 UV。 */
     @Override
-    public Map<String,Object> groups(Map<String,String> values) {
-        Filter f=new Filter(values);String dimension=f.get("dimension"),key,label;
+    public Map<String,Object> groups(Filter f) {
+        String dimension=f.get("dimension"),key,label;
         switch(dimension) {
             case "platform":key="l.platform";label=key;break;
             case "operator":key="COALESCE(NULLIF(l.operator_name,''),'未设置')";label=key;break;
@@ -469,8 +468,9 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
             } else item.put("dramaId",Integer.valueOf(item.get("dimensionId").toString()));
             if(item.get("dramaId")!=null)ids.add(((Number)item.get("dramaId")).intValue());
         }
-        if(owner!=null && activeOnly(f) && !permissions.granted(owner).contains("marketing.view"))return;
-        Map<Integer,Map<String,Object>> metrics=marketing.dramaRoi(ids,f.from,f.to,f.currency,owner);
+        if(owner!=null && f.operatorView && !permissions.granted(owner).contains("marketing.view"))return;
+        Map<Integer,Map<String,Object>> metrics=marketing.dramaRoi(ids,f.from,f.to,f.currency,owner,
+            f.initialPaymentsOnly ? RevenueAccess.ACTIVE_ONLY : RevenueAccess.ADMIN);
         for(Map<String,Object> item:items)if(item.get("dramaId")!=null)
             item.putAll(metrics.get(((Number)item.get("dramaId")).intValue()));
     }
@@ -486,29 +486,20 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
                 boolean paid="paid".equals(f.get("dateField"));
                 q=new Query(" FROM nova_payment_order o"+ManualAttributionServiceImpl.ORDER_JOINS+
                     " LEFT JOIN nova_user u ON u.subject=o.subject WHERE l.id IS NOT NULL AND "+
-                    (paid?SETTLED:SubmittedCardPayment.STATISTICAL_ORDER));
+                    (paid?SETTLED:SubmittedCardPayment.statisticalOrder(f.initialPaymentsOnly)));
                 time=paid?"o.paid_at":"o.created_at";
                 payment(q,"o",f);break;
             case "events":case "deliveries":q=new Query(" FROM nova_ad_event e JOIN nova_ad_visit v ON v.id=e.visit_id JOIN nova_ad_link l ON l.id=v.link_id"+("deliveries".equals(type)?" JOIN nova_ad_delivery d ON d.event_id=e.id LEFT JOIN nova_ad_pixel p ON p.id=d.pixel_id":"")+" WHERE 1=1");time="e.created_at";break;
             default:bad("明细类型无效");return null;
         }
-        range(q,time,f);if("events".equals(type)||"deliveries".equals(type))eventPayments(q,"e.order_id",f);attribution(q,f);return q;
+        range(q,time,f);if("events".equals(type)||"deliveries".equals(type))q.sql+=visibleEvents(f.initialPaymentsOnly);attribution(q,f);return q;
     }
     /** 明细只返回管理所需字段，不暴露像素密钥、访客 IP、UA 或广告点击令牌。 */
     // A declined attempt may be retried. Only use verified evidence from this environment.
     // Reuse the same classification for the page, count, drilldown, and export.
     private static final String ACTION_CODES="('requires_action','authentication_required','mobile_device_authentication_required',"+
         "'invoice_payment_intent_requires_action','payment_intent_action_required','authentication_or_other_action_required')";
-    // Failed subscription collections can be linked to the original checkout. Other
-    // notifications for the same invoice/intent may carry an INITIAL stage.
-    private static final String EXCLUDE_RENEWAL_EVENTS=
-        " AND NOT EXISTS (SELECT 1 FROM nova_payment_failure renewal"+
-        " WHERE renewal.order_id=a.order_id AND renewal.environment=a.environment AND renewal.stage='RENEWAL'"+
-        " AND ((a.invoice_id<>'' AND renewal.invoice_id=a.invoice_id)"+
-        " OR (a.payment_intent_id<>'' AND renewal.payment_intent_id=a.payment_intent_id)))"+
-        " AND NOT EXISTS (SELECT 1 FROM nova_stripe_invoice cycle"+
-        " WHERE cycle.id=CAST(a.invoice_id AS BINARY) AND cycle.billing_reason IN ('subscription_cycle','subscription_update'))";
-    private static final String ACTIVE_FAILURE=" AND a.stage<>'RENEWAL'"+EXCLUDE_RENEWAL_EVENTS;
+    private static final String ACTIVE_FAILURE=" AND "+SubmittedCardPayment.nonRenewalFailure("a");
     private static String orderResult(Filter f) {
         return "CASE WHEN o.status='PAID' THEN 'SUCCESS' "+
         "WHEN o.status IN ('CANCELLED','CANCELED','FAILED') THEN 'FAILED' "+
@@ -517,7 +508,7 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
         "WHEN a.event_type IN ('invoice.payment_action_required','payment_intent.requires_action') OR a.code IN "+ACTION_CODES+
         " OR a.decline_code IN "+ACTION_CODES+" THEN 1 ELSE 0 END FROM nova_payment_failure a "+
         "WHERE a.order_id=o.id AND a.source IN ('STRIPE','BACKEND')"+
-        (activeOnly(f)?ACTIVE_FAILURE:" AND a.stage<>'RENEWAL'")+" "+
+        (f.initialPaymentsOnly?ACTIVE_FAILURE:" AND a.stage<>'RENEWAL'")+" "+
         "AND a.environment=CASE WHEN o.mode='stripe_test' THEN 'test' ELSE 'live' END "+
         "ORDER BY a.happened_at DESC,a.id DESC LIMIT 1)=1) THEN 'REQUIRES_ACTION' ELSE 'PENDING' END";
     }
@@ -562,8 +553,8 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
     }
 
     @Override
-    public Map<String,Object> details(Map<String,String> values) {
-        Filter f=new Filter(values);String type=f.get("type");if(type.isEmpty())type="events";Query q=detailBase(f,type);
+    public Map<String,Object> details(Filter f) {
+        String type=f.get("type");if(type.isEmpty())type="events";Query q=detailBase(f,type);
         String columns,order;
         if("visits".equals(type)) {columns="v.id,v.visitor_id,v.created_at,v.source_url";order="v.created_at DESC,v.id DESC";}
         else if("orders".equals(type)) {columns="o.id,o.subject,ma.subject IS NOT NULL AS manual_attribution,u.email,o.title,o.kind,o.status,"+orderResult(f)+" AS result,o.mode,o.price_minor,o.currency,o.created_at,o.paid_at,"+
@@ -593,13 +584,13 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
             String marks=String.join(",",Collections.nCopies(orderIds.size(),"?"));
             // Batch only this authorized page. Keep untrusted reports separate from verified reasons.
             // A paid subscription's subsequent collection attempts do not belong to its initial checkout.
-            String checkout=activeOnly(f)?" JOIN nova_payment_order purchase ON purchase.id=a.order_id"+
-                " AND (purchase.kind<>'TIME' OR purchase.paid_at IS NULL OR a.happened_at<=purchase.paid_at)":"";
+            String checkout=f.initialPaymentsOnly?" JOIN nova_payment_order purchase ON purchase.id=a.order_id"+
+                " AND (purchase.paid_at IS NULL OR a.happened_at<=purchase.paid_at)":"";
             Map<String,FailureSummary> summaries=new HashMap<>();
             for(Map<String,Object> failure:jdbc.queryForList(
                     "SELECT a.order_id,a.source,a.code,a.decline_code,a.error_type,a.message FROM nova_payment_failure a"+checkout+
                     " WHERE a.order_id IN ("+marks+") AND a.source IN ('BACKEND','STRIPE','BROWSER')"+
-                    (activeOnly(f)?ACTIVE_FAILURE:"")+" ORDER BY a.happened_at ASC,a.id ASC",
+                    (f.initialPaymentsOnly?ACTIVE_FAILURE:"")+" ORDER BY a.happened_at ASC,a.id ASC",
                     orderIds.toArray())){
                 summaries.computeIfAbsent(String.valueOf(failure.get("order_id")),k->new FailureSummary()).add(failure);
             }
@@ -610,11 +601,13 @@ public class TrafficAnalyticsServiceImpl implements TrafficAnalyticsService {
     }
     /** 选项保留历史链接，便于查询已暂停/软删除投放。 */
     @Override
-    public Map<String,Object> options() {
+    public Map<String,Object> options(RevenueAccess revenue) {
         Map<String,Object> out=new LinkedHashMap<>();
         out.put("links",jdbc.queryForList("SELECT id,name,traffic_id,operator_name,platform,account,deleted FROM nova_ad_link ORDER BY id DESC"));
         out.put("operators",jdbc.queryForList("SELECT DISTINCT COALESCE(NULLIF(operator_name,''),'未设置') AS name FROM nova_ad_link ORDER BY name"));
         out.put("accounts",jdbc.queryForList("SELECT DISTINCT COALESCE(NULLIF(account,''),'未设置') AS name FROM nova_ad_link ORDER BY name"));
-        out.put("currencies",jdbc.queryForList("SELECT DISTINCT currency FROM nova_payment_order ORDER BY currency"));return out;
+        String visible=revenue.allowsRenewals()?"":" WHERE "+revenue.orderCondition("o");
+        out.put("currencies",jdbc.queryForList("SELECT DISTINCT o.currency FROM nova_payment_order o"+visible+" ORDER BY o.currency"));
+        return out;
     }
 }

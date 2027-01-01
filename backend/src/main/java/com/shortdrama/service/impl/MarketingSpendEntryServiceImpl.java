@@ -197,7 +197,7 @@ public class MarketingSpendEntryServiceImpl implements MarketingSpendEntryServic
             String accountId=text(row.get("accountId"));
             Map<String,Object> spend=map("operatorId",owner,"day",d.toString(),"dimension","DRAMA","dramaId",id,
                 "accountId",renamed.getOrDefault(accountId,accountId),"amount",row.get("amount"),"currency","USD");
-            analytics.saveSpend(spend,scope);
+            analytics.recordSpend(spend,scope);
         }
         long accountSum=jdbc.queryForObject("SELECT COALESCE(SUM(amount_minor),0) FROM nova_marketing_spend WHERE operator_id=? AND spend_day=? AND dimension='ACCOUNT' AND currency='USD'",Long.class,owner,d);
         long dramaSum=jdbc.queryForObject("SELECT COALESCE(SUM(amount_minor),0) FROM nova_marketing_spend WHERE operator_id=? AND spend_day=? AND dimension='DRAMA' AND currency='USD'",Long.class,owner,d);

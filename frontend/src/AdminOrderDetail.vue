@@ -1,5 +1,6 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { usePaymentAccess } from './staff-access.js'
 import { shareOrder } from './marketing-order.js'
 import { adminBase } from './admin-routing.js'
 import { adminDate, adminDay } from './admin-time.js'
@@ -11,7 +12,8 @@ import StripeOrderDiagnosis from './StripeOrderDiagnosis.vue'
 // authorised lookup by payment day. Never substitute a neighbouring row.
 const props = defineProps({ order: {type:Object,required:true}, api: Function, diagnosticsApi: Function })
 defineEmits(['close'])
-const item = ref(props.api ? null : props.order)
+const { isAdmin, canViewPayment } = usePaymentAccess()
+const item = ref(!props.api && canViewPayment(props.order) ? props.order : null)
 const loading = ref(false), error = ref('')
 const states = {PAID:'已支付',PENDING:'待支付',CANCELLED:'已取消',EXPIRED:'已过期'}
 const types = {COINS:'金币充值',SUBSCRIPTION:'首订',RENEWAL:'主动续购'}
@@ -26,7 +28,7 @@ async function load() {
   try {
     if (!props.order.id || !params.value.get('from')) throw new Error('缺少订单编号或到账日')
     const data = await props.api('/api/admin/orders?'+params.value+'&dateField=paid&mode=live&page=1&size=20')
-    item.value = data.items.find(row=>row.id===props.order.id)
+    item.value = data.items.find(row=>canViewPayment(row) && row.id===props.order.id)
     if (!item.value) error.value = '没有找到与该编号和到账日期一致的订单'
   } catch (e) { error.value = e.message }
   finally { loading.value = false }
@@ -58,11 +60,11 @@ const pairs = computed(()=>{
 })
 </script>
 <template>
-  <StudioDialog title="订单详情" :subtitle="(order.id || '')+' · UTC−7'" size="wide" class="orders-detail-modal"
+  <StudioDialog v-if="canViewPayment(order)" title="订单详情" :subtitle="(order.id || '')+' · UTC−7'" size="wide" class="orders-detail-modal"
     :stable="!!api" :error="error" @close="$emit('close')">
     <p v-if="loading" class="studio-status" role="status">正在读取订单…</p>
     <button v-else-if="error" type="button" class="admin-secondary" @click="load">重试</button>
-    <StripeOrderDiagnosis v-if="item && diagnosticsApi" :api="diagnosticsApi" :order-id="item.id" :mode="item.mode" />
+    <StripeOrderDiagnosis v-if="isAdmin && item && diagnosticsApi" :api="diagnosticsApi" :order-id="item.id" :mode="item.mode" />
     <dl v-if="item" class="studio-pairs orders-detail">
       <template v-for="[label,value] in pairs" :key="label">
         <dt>{{ label }}</dt>

@@ -65,14 +65,13 @@ class DisputeReviewIntegrationTest {
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_dispute_case WHERE facts LIKE '%private@example.test%' OR facts LIKE '%do-not-expose%'",Integer.class));
         String key=jdbc.queryForObject("SELECT case_key FROM nova_dispute_case WHERE dispute_id=?",String.class,fakeId);
         assertEquals(fakeId,reviews.detail(key,true).get("reference"));
-        String result=json.writeValueAsString(reviews.detail(key,false));
-        for(String secret:Arrays.asList(fakeId,"ch_FixtureCharge","pi_PrivateExample","private@example","do-not-expose","profile_id","order_id"))assertFalse(result.contains(secret));
+        assertHiddenFromReviewer(key);
         Map<String,String> filter=Collections.singletonMap("status","action");
-        assertEquals(1,((List<?>)reviews.list(filter,false).get("items")).size());
+        assertEquals(1,((List<?>)reviews.list(filter,true).get("items")).size());
         first.put("status","won");
         when(stripe.request("GET",path,null,null)).thenReturn(m("data",Arrays.asList(first),"has_more",false),m("data",Collections.emptyList(),"has_more",false));
         refresh();refresh();
-        assertEquals(2,((List<?>)reviews.detail(key,false).get("history")).size());
+        assertEquals(2,((List<?>)reviews.detail(key,true).get("history")).size());
         verify(stripe,never()).request(eq("POST"),anyString(),any(),any());
     }
     @Test void dedicatedReadOnlyAccountRequiresCsrfAndCanBeRevoked() throws Exception {
@@ -102,7 +101,41 @@ class DisputeReviewIntegrationTest {
         mvc.perform(post("/api/disputes/login").with(csrf()).contentType("application/json").content(data)).andExpect(status().isUnauthorized());
     }
 
-    @Test void subscriptionMatchesByInvoiceAndShowsOnlyEvidenceTypes(){
+    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="APP_SITE_DATABASES",matches=".+")
+    void disputeVisibilityIsBasedOnThePaymentSiteEvenWhenIdsCoincide() {
+        doReturn(true).when(sync).connected();
+        Map.Entry<String,String> site=com.shortdrama.config.SiteWorkspaceContext.databases().entrySet().iterator().next();
+        String key=com.shortdrama.utils.TrafficValues.uuid(),order=com.shortdrama.utils.TrafficValues.uuid();
+        String other="`"+site.getValue()+"`.";
+        for(String prefix:Arrays.asList("",other)) {
+            jdbc.update("INSERT INTO "+prefix+"nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,"+
+                "currency,coins,duration_hours,mode,status,created_at,expires_at,paid_at,charge_type) "+
+                "VALUES(?,?,?,'fixture','Pass','TIME',2990,'USD',0,168,'stripe','PAID','2026-05-10','2026-05-11','2026-05-10',?)",
+                order,"review-"+order,order,prefix.isEmpty()?"INITIAL":"RENEWAL");
+        }
+        jdbc.update("INSERT INTO nova_dispute_case(case_key,dispute_id,profile_id,site,order_id,charge_id,payment_intent,"+
+            "invoice_id,status,reason,brand,case_type,created,due,amount,currency,facts,seen) "+
+            "VALUES(?,?,'dpa',?,?,'','','','lost','fraudulent','visa','resolution',1780000000,NULL,2990,'usd','{}',1780000000)",
+            key,fakeId,site.getKey(),order);
+        assertHiddenFromReviewer(key);
+        jdbc.update("UPDATE "+other+"nova_payment_order SET charge_type='INITIAL' WHERE id=?",order);
+        assertEquals(1,((List<?>)reviews.list(Collections.emptyMap(),false).get("items")).size());
+        jdbc.update("INSERT INTO "+other+"nova_stripe_invoice(id,subscription_id,order_id,billing_reason,period_end,created_at) "+
+            "VALUES (?,?,?,'subscription_cycle',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))","in_"+order,"sub_"+order,order);
+        assertHiddenFromReviewer(key);
+    }
+
+    private void assertHiddenFromReviewer(String key) {
+        Map<String,Object> listed=reviews.list(Collections.emptyMap(),false);
+        assertEquals(0,((Number)((Map<?,?>)listed.get("summary")).get("total")).intValue());
+        for (String field:Arrays.asList("items","status","brand","site","case_type","reason"))
+            assertTrue(((List<?>)listed.get(field)).isEmpty(),field);
+        org.springframework.web.server.ResponseStatusException denied=assertThrows(
+            org.springframework.web.server.ResponseStatusException.class,()->reviews.detail(key,false));
+        assertEquals(404,denied.getRawStatusCode());
+    }
+
+    @Test void subscriptionMatchesByInvoiceAndShowsOnlyEvidenceTypes() throws Exception {
         doReturn(true).when(sync).connected();
         String oid=com.shortdrama.utils.TrafficValues.uuid(),subject="review-"+oid;
         String invoice="in_"+oid;
@@ -115,8 +148,20 @@ class DisputeReviewIntegrationTest {
         refresh();
         String key=jdbc.queryForObject("SELECT case_key FROM nova_dispute_case WHERE dispute_id=?",String.class,fakeId);
         assertEquals(oid,reviews.detail(key,true).get("order_id"));
+        String result=json.writeValueAsString(reviews.detail(key,false));
+        for(String secret:Arrays.asList(fakeId,"ch_FixtureCharge","pi_PrivateExample","private@example","do-not-expose","profile_id","order_id"))assertFalse(result.contains(secret));
+        assertEquals(1,((List<?>)reviews.list(Collections.emptyMap(),false).get("items")).size());
         String visible=reviews.detail(key,false).toString();
         assertTrue(visible.contains("duration_hours=168")&&visible.contains("uncategorized_text")&&visible.contains("withdrawn"));
         assertFalse(visible.contains(oid)||visible.contains("do-not-expose")||visible.contains("private@example"));
+        assertFalse(visible.contains("period_end"));
+        jdbc.update("UPDATE nova_payment_order SET charge_type='RENEWAL' WHERE id=?",oid);
+        assertHiddenFromReviewer(key);
+        assertEquals(oid,reviews.detail(key,true).get("order_id"));
+        jdbc.update("UPDATE nova_payment_order SET charge_type='INITIAL' WHERE id=?",oid);
+        jdbc.update("INSERT INTO nova_stripe_invoice(id,subscription_id,order_id,billing_reason,period_end,created_at) "+
+            "VALUES (?,?,?,'subscription_update',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))",invoice,"sub_"+oid,oid);
+        assertHiddenFromReviewer(key);
+        assertEquals(1,((List<?>)reviews.list(Collections.emptyMap(),true).get("items")).size());
     }
 }

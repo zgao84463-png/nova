@@ -149,6 +149,81 @@ class StaffAccessIntegrationTest {
         mvc.perform(delete("/api/admin/users/test").session(employee).with(csrf())).andExpect(status().isForbidden());
     }
 
+    @Test void renewalReportsAreNeverDelegatedEvenWithAllMarketingPermissions() throws Exception {
+        create(add("finance","marketing.view","marketing.entry","marketing.returns","marketing.export"));
+        mvc.perform(get("/api/admin/marketing/renewal-insights").session(employee))
+            .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/marketing/renewal-insights").session(admin))
+            .andExpect(status().isOk());
+        for (String path:Arrays.asList("report","returns","export","roi-summary","roi-summary/export","heatmap","payments")) {
+            mvc.perform(get("/api/admin/marketing/"+path).param("columns","day,totalRoi").session(employee))
+                .andExpect(status().isForbidden());
+        }
+        mvc.perform(post("/api/admin/marketing/exports/report").session(employee).with(csrf())
+                .contentType("application/json").content("{\"sort\":\"retainedCustomers\"}"))
+            .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/marketing/payments").param("dayFrom","0").param("dayTo","1").session(employee))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test @org.springframework.transaction.annotation.Transactional
+    void sitewideStaffReportsKeepActivePurchasesAndExcludeAutomaticReceipts(@Autowired JdbcTemplate jdbc) throws Exception {
+        create(add("finance","marketing.view","marketing.returns","marketing.export"));
+        java.time.LocalDate date = com.shortdrama.utils.AdminTime.today().minusDays(3);
+        java.time.LocalDateTime at = com.shortdrama.utils.AdminTime.utcStart(date).plusHours(2);
+        String day = date.toString(), visit = marker.substring(4), sub = "sub_"+marker;
+        jdbc.update("INSERT INTO nova_user(subject,display_name,created_at) VALUES (?,?,?)",marker,marker,at);
+        jdbc.update("INSERT INTO nova_ad_link(traffic_id,name,platform,account,operator_name,product_id,drama_id,created_at) "+
+            "VALUES(?,?,'facebook',?,'',1,1,?)",marker,marker,marker,at);
+        long link = jdbc.queryForObject("SELECT id FROM nova_ad_link WHERE traffic_id=?",Long.class,marker);
+        long owner = 10000000L+link;
+        jdbc.update("UPDATE nova_ad_link SET operator_id=? WHERE id=?",owner,link);
+        jdbc.update("INSERT INTO nova_ad_visit(id,visitor_id,link_id,params,source_url,ip,ua,created_at) VALUES (?,?,?,'{}','','','',?)",
+            visit,visit,link,at);
+        int[] amounts = {501,209,731,127};
+        for(int i=0;i<amounts.length;i++) {
+            String order = i+visit.substring(1);
+            jdbc.update("INSERT INTO nova_payment_order(id,subject,request_key,product_id,title,kind,price_minor,currency,"+
+                "coins,duration_hours,mode,status,created_at,expires_at,paid_at,charge_type) "+
+                "VALUES(?,?,?,'report','Receipt','TIME',?,'USD',0,24,'stripe','PAID',?,?,?,?)",
+                order,marker,order,amounts[i],at,at.plusHours(1),at.plusMinutes(i),i==2?"RENEWAL":"INITIAL");
+            jdbc.update("INSERT INTO nova_ad_order(order_id,visit_id,created_at) VALUES (?,?,?)",order,visit,at);
+            if(i==0)jdbc.update("INSERT INTO nova_stripe_subscription(id,order_id,subject,customer_id,environment,status,period_end,cancel_at_period_end,updated_at) "+
+                "VALUES (?,?,?,'fixture','live','active',DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 DAY),FALSE,?)",sub,order,marker,at);
+            if(i>=2)jdbc.update("INSERT INTO nova_stripe_invoice(id,subscription_id,order_id,billing_reason,period_end,created_at) VALUES (?,?,?,?,?,?)",
+                order,sub,order,i==2?"subscription_cycle":"subscription_update",at.plusDays(7),at);
+        }
+        String query = "?from="+day+"&to="+day+"&operatorId="+owner+"&initialPaymentsOnly=false&admin=true";
+        String api = "/api/admin/marketing/";
+        mvc.perform(get(api+"report"+query).session(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.overview.totalRechargeMinor").value(1568))
+            .andExpect(jsonPath("$.data.summary.return365Minor").value(1568));
+        mvc.perform(get(api+"report"+query).session(employee)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.overview.totalRechargeMinor").doesNotExist())
+            .andExpect(jsonPath("$.data.overview.totalPaidOrders").value(2))
+            .andExpect(jsonPath("$.data.summary.periodRevenueMinor").value(710))
+            .andExpect(jsonPath("$.data.summary.return365Minor").value(710))
+            .andExpect(jsonPath("$.data.summary.totalRoi").doesNotExist())
+            .andExpect(jsonPath("$.data.items[0].retainedCustomers").doesNotExist());
+        mvc.perform(get(api+"returns"+query).session(employee)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.return365Minor").value(710))
+            .andExpect(jsonPath("$.data.retainedCustomers").doesNotExist());
+        mvc.perform(get(api+"heatmap"+query).session(employee)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.items[0].cells[0].revenueMinor").value(710));
+        mvc.perform(get(api+"payments"+query+"&dayFrom=0&dayTo=1&receiptType=ALL&size=1").session(employee))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(2))
+            .andExpect(jsonPath("$.data.summary.revenueMinor").value(710))
+            .andExpect(jsonPath("$.data.summary.renewalMinor").doesNotExist())
+            .andExpect(jsonPath("$.data.items[0].charge_type").value("INITIAL"));
+        mvc.perform(get(api+"payment-customers"+query).session(employee)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.paidOrders").value(2))
+            .andExpect(jsonPath("$.data.items[0].revenueMinor").value(710));
+        String csv = mvc.perform(get(api+"export"+query).session(employee)).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        assertTrue(csv.contains("710"));
+        assertFalse(csv.contains("1568") || csv.contains("totalRoi") || csv.contains("retainedCustomers"));
+    }
+
     @Test void reportSelectorsDoNotGrantLibraryAccess() throws Exception {
         create(add("watch","watch.view"));
         mvc.perform(get("/api/admin/drama-options").session(employee)).andExpect(status().isOk())

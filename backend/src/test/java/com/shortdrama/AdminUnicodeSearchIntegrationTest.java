@@ -1,6 +1,7 @@
 package com.shortdrama;
 
 import com.shortdrama.service.AdminSearchService;
+import com.shortdrama.service.RevenueAccess;
 import com.shortdrama.service.AdminUserService;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -33,8 +34,8 @@ class AdminUnicodeSearchIntegrationTest {
         user("unicode-"+suffix+"1",name,"EMAIL");user("unicode-"+suffix+"2",name,"GOOGLE");
         assertEquals("ascii_bin",jdbc.queryForObject("SELECT collation_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='nova_user' AND column_name='subject'",String.class));
         Map<String,String> values=query(name);values.put("page","99");values.put("size","1");
-        Map<String,Object> result=search.users(values);assertEquals(2,count(result));assertEquals(2,result.get("page"));assertEquals(1,((List<?>)result.get("items")).size());
-        values.put("accountKind","EMAIL");assertEquals(1,count(search.users(values)));
+        Map<String,Object> result=search.users(values,RevenueAccess.ADMIN);assertEquals(2,count(result));assertEquals(2,result.get("page"));assertEquals(1,((List<?>)result.get("items")).size());
+        values.put("accountKind","EMAIL");assertEquals(1,count(search.users(values,RevenueAccess.ADMIN)));
         assertEquals(2,count(legacy.list(name,"ACTIVE",1,20)));
         MockHttpSession admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);
         for(String route:Arrays.asList("/api/admin/users","/api/admin/search/users")){
@@ -48,10 +49,10 @@ class AdminUnicodeSearchIntegrationTest {
         String prefix="unicode-"+UUID.randomUUID().toString().replace("-","");
         user(prefix+"CaseAlpha","测试昵称","EMAIL");user(prefix+"casealpha","测试昵称","GOOGLE");
         assertEquals(1,count(legacy.list(prefix+"CaseAlpha","",1,20)));
-        assertEquals(1,count(search.users(query(prefix+"CaseAlpha"))));
+        assertEquals(1,count(search.users(query(prefix+"CaseAlpha"),RevenueAccess.ADMIN)));
         for(String value:Arrays.asList("' OR 1=1 --","不存在😀"+prefix)){
-            assertEquals(0,count(legacy.list(value,"",1,20)));assertEquals(0,count(search.users(query(value))));
+            assertEquals(0,count(legacy.list(value,"",1,20)));assertEquals(0,count(search.users(query(value),RevenueAccess.ADMIN)));
         }
-        assertEquals(0,count(search.users(query("%_!"+prefix))));
+        assertEquals(0,count(search.users(query("%_!"+prefix),RevenueAccess.ADMIN)));
     }
 }

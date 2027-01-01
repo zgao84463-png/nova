@@ -94,11 +94,14 @@ const allowed = ref(false)
 const role = ref('')
 const preferenceScope = ref('admin')
 provide('adminPreferenceScope', preferenceScope)
+const accessRole = access => access.role || (access.admin ? 'ADMIN' : '')
+const isAdmin = computed(() => !!user.value && role.value === 'ADMIN')
+provide('isAdmin', isAdmin)
 const isOperator = computed(()=>role.value==='OPERATOR')
 provide('catalogChineseFirst', isOperator)
 const permissions = ref([])
 const isStaff = computed(()=>role.value==='STAFF')
-const can = key => role.value==='ADMIN' || permissions.value.includes(key) && permissions.value.includes(key.split('.')[0]+'.view')
+const can = key => isAdmin.value || permissions.value.includes(key) && permissions.value.includes(key.split('.')[0]+'.view')
 provide('operatorPermission', can)
 provideTrafficDraft(selectedSite, can, selectPanel, user)
 const sourceOrder = ref(null)
@@ -473,7 +476,7 @@ watch([user,needsCatalog], ([current]) => {
 let permissionCheck
 const permissionRevision = ref(0)
 async function refreshPermissions(denied = false) {
-  if (!user.value || (!isOperator.value && !isStaff.value) || booting.value) return
+  if (!user.value || booting.value) return
   if (permissionCheck?.user === user.value) {
     permissionCheck.denied ||= denied
     return
@@ -481,10 +484,10 @@ async function refreshPermissions(denied = false) {
   const check = { user: user.value, denied }
   permissionCheck = check
   try {
-    if (isStaff.value) {
+    if (!isOperator.value) {
       const access = await api('/api/admin/me')
       if (check.user !== user.value) return
-      if (access.role !== 'STAFF' || JSON.stringify(access.staff) !== check.user.snapshot) {
+      if (accessRole(access) !== role.value || (isStaff.value && JSON.stringify(access.staff) !== check.user.snapshot)) {
         user.value = null
         await load()
         if (user.value) message.value = '管理员已调整权限，工作台已更新。'
@@ -535,7 +538,7 @@ async function load() {
   error.value = ''
   try {
     const access = await api('/api/admin/me')
-    role.value=access.role||(access.admin?'ADMIN':'')
+    role.value = accessRole(access)
     preferenceScope.value=(isDemoAdmin()?'demo-':'')+(isStaff.value?'staff-'+access.staff.id:role.value==='OPERATOR'?'operator-'+access.operator.id:'admin')
     allowed.value = !!access.admin||role.value==='OPERATOR'||isStaff.value
     if (!allowed.value) { user.value = null; return }
@@ -854,7 +857,7 @@ onUnmounted(() => {
       </nav>
       <div class="sidebar-bottom"><div class="sidebar-account"><span class="account-avatar">{{ (user.name || 'A').slice(0,1) }}</span><div><b>{{ user.name }}</b><small>{{ isOperator?'投手子账户':isStaff?user.roles:'超级管理员' }}</small></div><button aria-label="退出登录" title="退出登录" @click="logout"><LogOut :size="17" /></button></div></div>
     </aside>
-    <main class="admin-workspace" :data-view="user ? activePanel : 'login'">
+    <main :key="preferenceScope" class="admin-workspace" :data-view="user ? activePanel : 'login'">
 <header v-if="user || bootFailure || !booting || loginBusy" class="admin-header">
   <div v-if="user" class="studio-title">
     <button class="rail-toggle" type="button" :aria-label="compact?'展开导航':'收起导航'" :title="compact?'展开导航':'收起导航'" @click="compact=!compact"><component :is="compact ? PanelLeftOpen : PanelLeftClose" :size="19" /></button>
@@ -886,7 +889,7 @@ onUnmounted(() => {
       </div>
       <AdminPanelStatus v-if="waitingForCatalog" :error="catalogError" retryable message="正在加载片库…" @retry="ensureCatalog" />
       <p v-else-if="isStaff && !panels.some(p=>p.id===activePanel)" class="admin-alert">暂无可用菜单，请联系管理员核对站点与角色授权。</p>
-      <AdminAccess v-else-if="activePanel==='access' && role==='ADMIN' && !isDemoAdmin()" :api="api" @operators="selectPanel('operators')" />
+      <AdminAccess v-else-if="activePanel==='access' && isAdmin && !isDemoAdmin()" :api="api" @operators="selectPanel('operators')" />
       <AdminTrafficAnalytics v-else-if="isStaff && activePanel==='traffic'" :api="api" :dramas="dramas" :products="[]" staff />
       <OperatorManagerAnalytics :key="'OperatorManagerAnalytics-' + permissionRevision" v-else-if="isOperator&&activePanel==='manager-analysis'&&can('manager-analysis.view')" :api="api" /><MarketingAnalytics :key="'MarketingAnalytics-' + permissionRevision" v-else-if="activePanel==='marketing'" :api="api" :operator="isOperator" /><OperatorWatchAnalytics :key="'OperatorWatchAnalytics-' + permissionRevision" v-else-if="isOperator&&activePanel==='watch'" :api="api" /><OperatorLibrary :key="'OperatorLibrary-' + permissionRevision" v-else-if="isOperator&&activePanel==='library'" :api="api" /><OperatorTraffic :key="'OperatorTraffic-' + permissionRevision" v-else-if="isOperator&&activePanel==='traffic'" :api="api" /><OperatorDashboard :key="'OperatorDashboard-' + permissionRevision" v-else-if="isOperator&&activePanel==='my-traffic'&&can('my-traffic.view')" :api="api" /><p v-else-if="isOperator" class="admin-alert">暂无可用数据模块，请联系管理员分配权限。</p><AdminOperators :site="workspace.name" v-else-if="activePanel==='operators'" :api="api" :dramas="dramas" /><section v-else-if="activePanel==='library'" class="library-layout">
         <aside class="admin-card drama-list"><div class="section-head"><h2 class="studio-panel-title"><Film :size="18" aria-hidden="true" />短剧目录</h2><button class="admin-secondary compact-button" aria-haspopup="dialog" :disabled="busy" v-if="can('library.create')" @click="editDrama(true)"><AdminIcon name="plus" :size="16" />新建</button></div><div class="catalog-search"><AdminIcon name="search" :size="17" /><input v-model="dramaQuery" aria-label="搜索短剧" placeholder="搜索短剧、类型、标签" /></div><div class="admin-filter-grid compact-filters"><label>类型<SearchableSelect v-model="dramaGenre" :options="[{value:'',label:'全部类型'},...taxonomyItems.filter(t=>t.kind==='GENRE').map(t=>({value:t.id,label:t.name}))]" /></label><label>标签<SearchableSelect v-model="dramaTag" :options="[{value:'',label:'全部标签'},...taxonomyItems.filter(t=>t.kind==='TAG').map(t=>({value:t.id,label:t.name}))]" /></label><label>剧集状态<SearchableSelect v-model="dramaStatus" :options="[{value:'',label:'全部状态'},...dramaStatuses.map(v=>({value:v,label:v}))]" /></label><label>片源<select v-model="dramaEpisodes"><option value="">全部片源</option><option value="yes">已有分集</option><option value="no">暂无分集</option></select></label><label>排序<select v-model="dramaSort"><option value="default">默认顺序</option><option value="new">最新添加</option><option value="views">播放量从高到低</option><option value="title">名称顺序</option></select></label><button class="admin-secondary" @click="resetDramas">重置</button></div><button v-for="drama in dramaPager.items.value" :key="drama.id" class="drama-item" :class="{selected:drama.id===editingDramaId}" @click="catalogPane?.reveal();chooseDrama(drama)"><span class="drama-thumbnail"><AdminIcon name="film" :size="19" /><img v-if="drama.image" :src="imageUrl(drama.image)" alt="" loading="lazy" referrerpolicy="no-referrer" @error="posterFailed" /></span><span class="drama-list-copy"><span>{{ drama.title }}<template v-if="drama.chineseTitle && drama.chineseTitle !== drama.title">（{{ drama.chineseTitle }}）</template></span><small>{{ drama.genre || '未分类' }} · {{ numbersFor(drama).length }} 集</small></span><span class="selection-dot" aria-hidden="true"></span></button><p v-if="!filteredDramas.length" class="admin-hint">没有匹配的短剧</p><AdminPagination v-model:page="dramaPager.page.value" v-model:size="dramaPager.size.value" :total="filteredDramas.length" /></aside>
@@ -946,10 +949,10 @@ onUnmounted(() => {
       </section>
       <SeriesStorage v-else-if="activePanel === 'storage'" :api="api" :dramas="dramas" :tags="tags" @refresh="refreshStorage" />
       <MediaWorkspace v-else-if="activePanel === 'upload'" :api="api" mode="upload" :initial-drama-id="uploadDramaId" :site="selectedSite" :dramas="dramas" :jobs="jobs" @refresh="refreshJobs" />
-      <AdminBilling v-else-if="activePanel === 'billing'" :api="api" :dramas="dramas" :workspace-site="siteWorkspacesEnabled ? selectedSite : ''" />
-      <DisputeReview v-else-if="activePanel==='disputes' && !isDemoAdmin()" admin :api="api" />
+      <AdminBilling v-else-if="isAdmin && activePanel === 'billing'" :api="api" :dramas="dramas" :workspace-site="siteWorkspacesEnabled ? selectedSite : ''" />
+      <DisputeReview v-else-if="activePanel==='disputes' && isAdmin && !isDemoAdmin()" admin :api="api" />
       <AdminOrders v-else-if="activePanel === 'orders'" :api="api" :source-order="sourceOrder" />
-      <AdminStripeMonitor v-else-if="activePanel==='stripe-monitor' && !isOperator && !isDemoAdmin()"
+      <AdminStripeMonitor v-else-if="activePanel==='stripe-monitor' && isAdmin && !isDemoAdmin()"
         :key="selectedSite" :api="api" :site="workspace.name" :night="theme !== 'day'" @navigate="selectPanel" />
       <AdminWatchAnalytics v-else-if="activePanel === 'watch'" :api="api" :dramas="dramas" />
       <AdminComments v-else-if="activePanel === 'comments'" :api="api" :dramas="dramas" />

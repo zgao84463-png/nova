@@ -42,21 +42,21 @@ public class MarketingExportServiceImpl implements MarketingExportService {
     private static final class Job {
         final String id=UUID.randomUUID().toString();
         final String session, kind, range;
-        final Long owner;
+        final MarketingScope scope;
         final long created;
         String status="queued", message="";
         long expires;
         byte[] bytes;
-        Job(String session, Long owner, String kind, Map<String,String> q,long now) {
+        Job(String session, MarketingScope scope, String kind, Map<String,String> q,long now) {
             this.session=session;
-            this.owner=owner;
+            this.scope=scope;
             this.kind=kind;
             this.created=now;
             String span=q.get("from")+"_"+q.get("to");
             range=span.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}-[0-9]{2}-[0-9]{2}")?span:"";
         }
-        boolean belongs(String session,Long owner) {
-            return this.session.equals(session) && Objects.equals(this.owner,owner);
+        boolean belongs(String session,MarketingScope scope) {
+            return this.session.equals(session) && Objects.equals(this.scope,scope);
         }
         Map<String,Object> view() {
             Map<String,Object> item=new LinkedHashMap<>();
@@ -98,7 +98,7 @@ public class MarketingExportServiceImpl implements MarketingExportService {
         synchronized Map<String,Object> offer(Job job,Map<String,String> query) {
             purge();
             for (Job previous:jobs.values()) {
-                if (previous.expires==0 && previous.kind.equals(job.kind) && previous.belongs(job.session,job.owner))
+                if (previous.expires==0 && previous.kind.equals(job.kind) && previous.belongs(job.session,job.scope))
                     throw reject(HttpStatus.TOO_MANY_REQUESTS,"同类报表正在生成，请稍后再试");
             }
             if (jobs.size()>=MAX_JOBS || bytes>=MAX_BYTES)
@@ -115,8 +115,8 @@ public class MarketingExportServiceImpl implements MarketingExportService {
         void generate(Job job, Map<String,String> query) {
             synchronized (this) {job.status="running";}
             try (SiteWorkspaceContext.Scope ignored=SiteWorkspaceContext.use(site)) {
-                if (job.owner!=null) permissions.require(job.owner,"marketing.export");
-                String csv="report".equals(job.kind) ? reports.export(query,job.owner) : reports.exportRoiSummary(query,job.owner);
+                if (job.scope.operatorId!=null) permissions.require(job.scope.operatorId,"marketing.export");
+                String csv="report".equals(job.kind) ? reports.export(query,job.scope) : reports.exportRoiSummary(query,job.scope);
                 byte[] output=csv.getBytes(StandardCharsets.UTF_8);
                 finish(job,output,"");
             } catch (ResponseStatusException e) {
@@ -143,17 +143,17 @@ public class MarketingExportServiceImpl implements MarketingExportService {
             job.message=reason;
             job.status=output==null?"failed":"ready";
         }
-        synchronized List<Map<String,Object>> list(String session,Long owner) {
+        synchronized List<Map<String,Object>> list(String session,MarketingScope scope) {
             purge();
             List<Map<String,Object>> results=new ArrayList<>();
-            for (Job job:jobs.values()) if(job.belongs(session,owner)) results.add(job.view());
+            for (Job job:jobs.values()) if(job.belongs(session,scope)) results.add(job.view());
             Collections.reverse(results);
             return results;
         }
-        synchronized byte[] download(String session, Long owner, String id) {
+        synchronized byte[] download(String session, MarketingScope scope, String id) {
             purge();
             Job job=jobs.get(id);
-            if (job==null || !job.belongs(session,owner))
+            if (job==null || !job.belongs(session,scope))
                 throw reject(HttpStatus.NOT_FOUND,"导出已过期或不存在，请重新导出");
             if (job.bytes==null) throw reject(HttpStatus.CONFLICT,"文件尚未就绪");
             return job.bytes;
@@ -164,18 +164,18 @@ public class MarketingExportServiceImpl implements MarketingExportService {
         if (DemoDataSourceContext.isDemo()) throw reject(HttpStatus.FORBIDDEN,"演示后台不执行后台任务");
         return sites.computeIfAbsent(SiteWorkspaceContext.current(),Queue::new);
     }
-    @Override public Map<String,Object> submit(String session, Long owner,String kind,Map<String,String> request) {
+    @Override public Map<String,Object> submit(String session, MarketingScope scope,String kind,Map<String,String> request) {
         if (!"report".equals(kind) && !"roi-summary".equals(kind)) throw reject(HttpStatus.BAD_REQUEST,"未知报表");
         if (request.size()>32 || request.entrySet().stream().anyMatch(e->
                 e.getKey().length()>64 || e.getValue()==null || e.getValue().length()>1024))
             throw reject(HttpStatus.BAD_REQUEST,"导出参数过长或无效");
         Map<String,String> query=new LinkedHashMap<>(request);
         query.keySet().removeAll(Arrays.asList("snapshot","page","size","history"));
-        if (owner!=null) MarketingMetricAccess.check(query);
-        return current().offer(new Job(session,owner,kind,query,clock.getAsLong()),query);
+        if (!scope.revenue.allowsRenewals()) MarketingMetricAccess.check(query);
+        return current().offer(new Job(session,scope,kind,query,clock.getAsLong()),query);
     }
-    @Override public List<Map<String,Object>> list(String session,Long owner) {return current().list(session,owner);}
-    @Override public byte[] download(String session,Long owner,String id) {return current().download(session,owner,id);}
+    @Override public List<Map<String,Object>> list(String session,MarketingScope scope) {return current().list(session,scope);}
+    @Override public byte[] download(String session,MarketingScope scope,String id) {return current().download(session,scope,id);}
     @Scheduled(fixedDelay=60000,initialDelay=60000) public void cleanup() {
         Queue queue=sites.get(SiteWorkspaceContext.current());
         if (queue!=null) queue.purge();

@@ -5,6 +5,7 @@ import com.shortdrama.service.OperatorService;
 import com.shortdrama.service.StaffAccessService;
 import com.shortdrama.service.OperatorPermissionService;
 import com.shortdrama.service.TrafficService;
+import com.shortdrama.service.RevenueAccess;
 import com.shortdrama.utils.AdminSearchFilters;
 import static com.shortdrama.utils.TrafficValues.number;
 import static com.shortdrama.utils.TrafficValues.flag;
@@ -218,7 +219,7 @@ public class OperatorServiceImpl implements OperatorService {
         out.put("links",jdbc.queryForList("SELECT id,name,traffic_id,operator_name,platform,account,deleted FROM nova_ad_link WHERE operator_id=? ORDER BY id DESC",operatorId));
         out.put("operators",jdbc.queryForList("SELECT name FROM nova_ad_operator WHERE id=?",operatorId));
         out.put("accounts",jdbc.queryForList("SELECT DISTINCT COALESCE(NULLIF(account,''),'未设置') AS name FROM nova_ad_link WHERE operator_id=? ORDER BY name",operatorId));
-        out.put("currencies",jdbc.queryForList("SELECT DISTINCT o.currency FROM nova_payment_order o" + ManualAttributionServiceImpl.ORDER_JOINS + " WHERE l.operator_id=?",operatorId));
+        out.put("currencies",jdbc.queryForList("SELECT DISTINCT o.currency FROM nova_payment_order o" + ManualAttributionServiceImpl.ORDER_JOINS + " WHERE l.operator_id=? AND "+RevenueAccess.ACTIVE_ONLY.orderCondition("o"),operatorId));
         out.put("dramas",jdbc.queryForList("SELECT DISTINCT d.id,d.title,d.title AS name FROM nova_ad_link l JOIN nova_drama d ON d.id=l.drama_id WHERE l.operator_id=?",operatorId));out.put("products",Collections.emptyList());return out;
     }
 }

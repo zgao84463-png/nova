@@ -5,11 +5,13 @@ import { Download, ChartColumn } from '@lucide/vue'
 import { onUnmounted, ref, watch } from 'vue'
 import AdminPagination from './AdminPagination.vue'
 import { adminDay, adminDate } from './admin-time.js'
+import { usePaymentAccess } from './staff-access.js'
 import { useOperatorPermission } from './operator-permissions.js'
 
-const props = defineProps({ api: Function, operator: Boolean, query: Object, exporting: Boolean, daily: Object, readOnly: Boolean, entryDisabled: Boolean })
+const props = defineProps({ api: Function, query: Object, exporting: Boolean, daily: Object, readOnly: Boolean, entryDisabled: Boolean })
 const emit = defineEmits(['edit','export'])
 const can = useOperatorPermission()
+const { isAdmin } = usePaymentAccess()
 const data = ref(null), loading = ref(false), error = ref(''), page = ref(1), size = ref(10)
 let version = 0
 const params = q => new URLSearchParams(Object.entries(q).filter(([, v]) => v !== '' && v != null))
@@ -64,7 +66,7 @@ onUnmounted(() => { version++ })
     <p v-if="error" class="roi-error" role="alert">{{ error }} <button @click="load(target.next, target.limit)">重试</button></p>
     <div v-if="data" class="roi-scroll" :class="{ 'roi-loading': loading }" tabindex="0" role="region" aria-label="ROI 回报率与回款明细，可横向滚动">
       <table>
-        <thead><tr><th class="roi-date">统计日期</th><th data-metric="spend">账户消耗</th><th data-metric="people">新增客户</th><th data-metric="rate" v-for="n in data.days" :key="n" :title="operator ? '当日主动充值到账 / 当日账户消耗' : '当日实际到账充值（不含自动续订）/ 当日账户消耗'">{{ label(n) }}<small>{{ operator ? '仅主动充值' : '不含续订' }}</small></th><th v-if="can('marketing.entry')">修改消耗</th></tr></thead>
+        <thead><tr><th class="roi-date">统计日期</th><th data-metric="spend">账户消耗</th><th data-metric="people">新增客户</th><th data-metric="rate" v-for="n in data.days" :key="n" :title="!isAdmin ? '当日主动充值到账 / 当日账户消耗' : '当日实际到账充值（不含自动续订）/ 当日账户消耗'">{{ label(n) }}<small>{{ !isAdmin ? '仅主动充值' : '不含续订' }}</small></th><th v-if="can('marketing.entry')">修改消耗</th></tr></thead>
         <tbody>
           <tr v-for="row in data.items" :key="row.day"><th class="roi-date" scope="row">{{ row.day }}</th><td class="roi-spend" :data-metric="metricTone('spend',row.spendRecorded === false ? null : row.spendMinor)">{{ row.spendRecorded===false?'—':money(row.spendMinor) }}</td><td :data-metric="metricTone('people',row.customers)">{{ row.customers.toLocaleString() }}</td><td v-for="cell in row.windows" :key="cell.dayIndex"><div class="roi-cell" :class="{ pending: !cell.mature }"><strong class="roi-rate" :data-metric="cell.mature === false ? 'muted' : roiTone(cell.roi)">{{ percent(cell.roi) }}</strong><span class="roi-revenue" :data-metric="metricTone('income',cell.revenueMinor)">{{ money(cell.revenueMinor) }}</span><small v-if="stateLabel(row)">{{ stateLabel(row) }}</small>
             <small v-if="row.spendState === 'PARTIAL'">已核对到账 {{ money(cell.checkedRevenueMinor) }}</small></div></td><td v-if="can('marketing.entry')"><button v-if="row.day < adminDay() && row.spendState !== 'TODAY' && String(query.operatorId) !== '0'" :disabled="entryDisabled || readOnly || !!error" @click="emit('edit', {day:row.day})">{{ row.spendRecorded===false || row.spendState === 'PARTIAL'?'补录消耗':'修改消耗' }}</button><span v-else>—</span></td></tr>

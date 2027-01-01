@@ -221,16 +221,17 @@ public class TrafficServiceImpl implements TrafficService {
         List<Object> linkArgs=new ArrayList<>(Arrays.asList(p,p,"%"+q+"%","%"+q+"%"));linkArgs.addAll(extraArgs);linkArgs.add(size);linkArgs.add(offset);
         List<Map<String,Object>> links=jdbc.queryForList("SELECT l.*,p.name AS product_name FROM nova_ad_link l LEFT JOIN nova_ad_product p ON p.id=l.product_id WHERE l.deleted=FALSE AND (?='' OR l.platform=?) AND (l.name LIKE ? OR l.traffic_id LIKE ?)"+extra+" ORDER BY l.id DESC LIMIT ? OFFSET ?",linkArgs.toArray());
         Map<Long,Map<String,Object>> visits=index(jdbc.queryForList("SELECT link_id,COUNT(*) AS visits,COUNT(DISTINCT visitor_id) AS visitors FROM nova_ad_visit WHERE created_at>=? AND created_at<? GROUP BY link_id",a,b));
-        Map<Long,Map<String,Object>> events=index(jdbc.queryForList("SELECT link_id,SUM(event_name='ViewContent') AS views,SUM(event_name='PaywallView') AS paywallViews,SUM(event_name='PaywallView' AND content_id LIKE 'COINS%') AS coinPaywalls,SUM(event_name='PaywallView' AND content_id LIKE 'TIME%') AS timePaywalls FROM nova_ad_event WHERE created_at>=? AND created_at<? GROUP BY link_id",a,b));
+        Map<Long,Map<String,Object>> events=index(jdbc.queryForList("SELECT link_id,SUM(event_name='ViewContent') AS views,SUM(event_name='PaywallView') AS paywallViews,SUM(event_name='PaywallView' AND content_id LIKE 'COINS%') AS coinPaywalls,SUM(event_name='PaywallView' AND content_id LIKE 'TIME%') AS timePaywalls FROM nova_ad_event e WHERE created_at>=? AND created_at<?"+
+            TrafficAnalyticsServiceImpl.visibleEvents(initialOnly)+" GROUP BY link_id",a,b));
         Map<Long,Map<String,Object>> registrations=index(jdbc.queryForList(
             "SELECT l.id link_id,COUNT(*) registrations"+RegistrationSql.FORMAL_LINKS+" GROUP BY l.id",
             a.toEpochSecond(ZoneOffset.UTC),b.toEpochSecond(ZoneOffset.UTC)));
         String source=" FROM nova_payment_order o"+ManualAttributionServiceImpl.ORDER_JOINS+
-            " WHERE l.id IS NOT NULL AND o.currency=? "+(initialOnly?" AND "+SubmittedCardPayment.activePurchase("o")+
+            " WHERE l.id IS NOT NULL AND o.currency=? "+(initialOnly?" AND "+RevenueAccess.ACTIVE_ONLY.orderCondition("o")+
                 " AND o.mode NOT IN ('mock','stripe_test')":"");
         Map<Long,Map<String,Object>> orders=index(jdbc.queryForList(
             "SELECT l.id link_id,COUNT(*) orders,COUNT(DISTINCT o.subject) checkoutUsers"+source+
-            " AND o.created_at>=? AND o.created_at<? AND "+SubmittedCardPayment.STATISTICAL_ORDER+" GROUP BY l.id",currency,a,b));
+            " AND o.created_at>=? AND o.created_at<? AND "+SubmittedCardPayment.statisticalOrder(initialOnly)+" GROUP BY l.id",currency,a,b));
         // Preserve the explicit admin-only simulated delivery mode. Operator views always require live money.
         String real=!initialOnly && billing.isMockConversionsEnabled()?"o.mode<>'stripe_test'":"o.mode NOT IN ('mock','stripe_test')";
         Map<Long,Map<String,Object>> receipts=index(jdbc.queryForList(

@@ -47,7 +47,7 @@ function setKeys(keys) {
             @change="setKeys(changePermission(modelValue, menu, item.key, $event.target.checked))"/>{{ item.name }}
         </label>
       </fieldset>
-      <p>管理者数据分析只汇集已授权功能。总充 ROI、持续扣款客户数和管理员菜单不在可分配范围内。</p>
+      <p>管理者数据分析只汇集已授权功能。投手只能查看主动付款。续订数据和管理员菜单不在可分配范围内。</p>
     </div>
     <p v-else-if="!presets.some(preset=>selected(preset.keys))">已按自定义权限设置，展开后可逐项核对。</p>
   </section>

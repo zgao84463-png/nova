@@ -21,6 +21,9 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 @SpringBootTest(properties={"app.job-recovery-enabled=false","app.google-client-id=","app.google-client-secret=","app.logs.enabled=false","app.logs.archive-enabled=false","app.traffic.queue-enabled=false","app.traffic.delivery-enabled=false"})
 @AutoConfigureMockMvc @Transactional
 class MarketingAnalyticsIntegrationTest {
+    private static MarketingScope audience(Long owner) {
+        return owner==null ? MarketingScope.ADMIN : MarketingScope.operator(owner);
+    }
     @Autowired MarketingSpendEntryService entries;@Autowired MarketingAnalyticsService service;@Autowired JdbcTemplate jdbc;@Autowired MockMvc mvc;@Autowired ObjectMapper json;
     @Autowired AdminCatalogService catalog;@Autowired OperatorService operators;@Autowired AdminAccessService access;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
@@ -38,7 +41,7 @@ class MarketingAnalyticsIntegrationTest {
     }
     Map<String,Object> spend(long who,String dimension,String amount){return m("operatorId",who,"dimension",dimension,"accountId",account,"dramaId",drama,"amount",amount,"day",day.toString(),"currency","USD");}
     Map<String,String> q(){Map<String,String> q=new HashMap<>();q.put("from",day.toString());q.put("to",day.toString());q.put("operatorId",String.valueOf(a));q.put("dimension","OPERATOR");return q;}
-    JsonNode report(Long scope) throws Exception{return json.valueToTree(service.report(q(),scope));}
+    JsonNode report(Long scope) throws Exception{return json.valueToTree(service.report(q(),audience(scope)));}
     @BeforeEach void setup(){marker="roi"+uuid();a=operator("a");b=operator("b");account="same-"+uuid();drama=TestCatalogFixture.create(catalog,jdbc,uuid(),"ROI drama");other=TestCatalogFixture.create(catalog,jdbc,uuid(),"Foreign drama");linkA=link(a,drama);linkB=link(b,other);user=customer(linkA,AdminTime.utcStart(day).plusMinutes(1));foreign=customer(linkB,AdminTime.utcStart(day).plusMinutes(1));owner=new MockHttpSession();access.login(marker+"a","test-only-password",owner);admin=new MockHttpSession();admin.setAttribute("NOVA_ADMIN_AUTH",true);}
     @Test void dashboardSharesAnExactDailyLedgerAcrossTables() throws Exception {
         pay(user,2350,0,"stripe","USD");
@@ -55,8 +58,8 @@ class MarketingAnalyticsIntegrationTest {
             for (String currency:Arrays.asList("USD","EUR")) {
                 params.put("currency",currency);
                 params.put("dashboard","1");
-                JsonNode dashboard=json.valueToTree(service.report(params,owner));
-                JsonNode standalone=json.valueToTree(service.roiSummary(params,owner));
+                JsonNode dashboard=json.valueToTree(service.report(params,audience(owner)));
+                JsonNode standalone=json.valueToTree(service.roiSummary(params,audience(owner)));
                 JsonNode daily=dashboard.path("roiDaily");
                 assertEquals(standalone.path("items"),daily.path("items"));
                 assertEquals(standalone.path("summary"),daily.path("summary"));
@@ -66,47 +69,51 @@ class MarketingAnalyticsIntegrationTest {
         }
         Map<String,String> query=q();
         query.remove("operatorId");query.put("size","1");query.put("dashboard","1");
-        Map<String,Object> first=service.page(query,null,admin.getId());
+        Map<String,Object> first=service.page(query,MarketingScope.ADMIN,admin.getId());
         assertTrue(first.containsKey("roiDaily"));
         assertNotNull(first.get("snapshot"));
         query.put("snapshot",first.get("snapshot").toString());
         query.put("page","2");query.put("hasDaily","1");
-        Map<String,Object> second=service.page(query,null,admin.getId());
+        Map<String,Object> second=service.page(query,MarketingScope.ADMIN,admin.getId());
         assertEquals(first.get("snapshot"),second.get("snapshot"));
         assertFalse(second.containsKey("roiDaily"));
         query.remove("hasDaily");
-        assertTrue(service.page(query,null,admin.getId()).containsKey("roiDaily"));
+        assertTrue(service.page(query,MarketingScope.ADMIN,admin.getId()).containsKey("roiDaily"));
         query.put("hasDaily","1");
-        assertTrue(service.page(query,null,"different-session").containsKey("roiDaily"));
+        assertTrue(service.page(query,MarketingScope.ADMIN,"different-session").containsKey("roiDaily"));
         query.put("dimension","DRAMA");
-        assertFalse(service.page(query,null,admin.getId()).containsKey("roiDaily"));
+        assertFalse(service.page(query,MarketingScope.ADMIN,admin.getId()).containsKey("roiDaily"));
     }
 
     @Test void pagesShareOneScopedSnapshotUntilExplicitRefreshOrMutation() throws Exception {
         Map<String,String> query=q();
         query.remove("operatorId");query.put("size","1");
         String session=admin.getId();
-        JsonNode one=json.valueToTree(service.page(query,null,session));
+        JsonNode one=json.valueToTree(service.page(query,MarketingScope.ADMIN,session));
         assertTrue(one.path("total").asInt()>=2);
         String snapshot=one.path("snapshot").asText();
         assertFalse(snapshot.isEmpty());
         query.put("page","2");query.put("snapshot",snapshot);
-        JsonNode two=json.valueToTree(service.page(query,null,session));
+        JsonNode two=json.valueToTree(service.page(query,MarketingScope.ADMIN,session));
         assertEquals(snapshot,two.path("snapshot").asText());
         assertEquals(one.get("summary"),two.get("summary"));
         assertNotEquals(one.at("/items/0/operatorId"),two.at("/items/0/operatorId"));
-        assertNotEquals(snapshot,service.page(query,null,"other").get("snapshot"));
-        assertNotEquals(snapshot,service.page(query,a,session).get("snapshot"));
+        assertNotEquals(snapshot,service.page(query,MarketingScope.ADMIN,"other").get("snapshot"));
+        assertNotEquals(snapshot,service.page(query,MarketingScope.operator(a),session).get("snapshot"));
+        Map<String,Object> staffPage=service.page(query,MarketingScope.staff(21),session);
+        assertNotEquals(snapshot,staffPage.get("snapshot"));
+        assertTrue(json.valueToTree(staffPage).at("/summary/totalRoi").isMissingNode());
+        assertTrue(json.valueToTree(staffPage).at("/overview/totalRechargeMinor").isMissingNode());
         query.put("currency","CAD");
-        assertNotEquals(snapshot,service.page(query,null,session).get("snapshot"));
+        assertNotEquals(snapshot,service.page(query,MarketingScope.ADMIN,session).get("snapshot"));
         query.remove("currency");
         query.remove("snapshot");
-        assertNotEquals(snapshot,service.page(query,null,session).get("snapshot"));
+        assertNotEquals(snapshot,service.page(query,MarketingScope.ADMIN,session).get("snapshot"));
         query.put("snapshot",snapshot);
         mvc.perform(post("/api/admin/marketing/spend").session(admin).with(csrf())
            .contentType("application/json").content(json.writeValueAsString(spend(a,"ACCOUNT","12"))))
            .andExpect(status().isOk());
-        assertNotEquals(snapshot,service.page(query,null,session).get("snapshot"));
+        assertNotEquals(snapshot,service.page(query,MarketingScope.ADMIN,session).get("snapshot"));
     }
     @Test void guestCheckoutCorrectsExistingCohortsAndNewCapturesWithoutMovingAttribution() throws Exception {
         jdbc.update("UPDATE nova_user SET account_kind='GUEST',created_at=FROM_UNIXTIME(?) WHERE subject=?",AdminTime.epochStart(day.minusDays(2)),user);
@@ -124,40 +131,40 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(day.toString(),jdbc.queryForObject("SELECT cohort_day FROM nova_marketing_cohort WHERE subject=?",String.class,user));
     }
     @Test void independentLedgersOverwriteAndNeverDoubleCount() throws Exception {
-        service.saveSpend(spend(a,"ACCOUNT","100"),a);service.saveSpend(spend(a,"DRAMA","60"),a);service.saveSpend(spend(a,"DRAMA","40"),a);
+        service.saveSpend(spend(a,"ACCOUNT","100"),MarketingScope.operator(a));service.saveSpend(spend(a,"DRAMA","60"),MarketingScope.operator(a));service.saveSpend(spend(a,"DRAMA","40"),MarketingScope.operator(a));
         assertEquals(10000,report(a).at("/summary/spendMinor").asLong());
         Map<String,String> q=q();q.put("dimension","ACCOUNT");
-        assertEquals(10000,json.valueToTree(service.report(q,a)).at("/summary/spendMinor").asLong());
+        assertEquals(10000,json.valueToTree(service.report(q,MarketingScope.operator(a))).at("/summary/spendMinor").asLong());
         q.put("dimension","DRAMA");
-        JsonNode detail=json.valueToTree(service.report(q,null));
+        JsonNode detail=json.valueToTree(service.report(q,MarketingScope.ADMIN));
         assertEquals(4000,detail.at("/summary/spendMinor").asLong());
         for(String path:Arrays.asList("/summary/firstRoi","/summary/totalRoi","/items/0/firstRoi","/trend/0/firstRoi","/comparison/0/firstRoi")){
             JsonNode value=detail.at(path);
             assertTrue(value.isNull()||value.isMissingNode(),path);
         }
-        assertEquals(10000,json.valueToTree(service.roiSummary(q,a)).at("/summary/spendMinor").asLong());
+        assertEquals(10000,json.valueToTree(service.roiSummary(q,MarketingScope.operator(a))).at("/summary/spendMinor").asLong());
     }
     @Test void dramaOnlySpendNeverBecomesAccountRoi(){
-        service.saveSpend(spend(a,"DRAMA","78.91"),a);
+        service.saveSpend(spend(a,"DRAMA","78.91"),MarketingScope.operator(a));
         pay(user,500,0,"stripe","USD");
-        JsonNode result=json.valueToTree(service.report(q(),a));
+        JsonNode result=json.valueToTree(service.report(q(),MarketingScope.operator(a)));
         assertEquals(500,result.at("/summary/firstRevenueMinor").asLong());
         assertEquals(0,result.at("/summary/spendMinor").asLong());
         assertEquals("MISSING",result.at("/summary/health").asText());
         assertEquals(0,result.at("/overview/totalSpendMinor").asLong());
-        assertFalse(service.exportRoiSummary(q(),a).contains("78.91"));
-        service.saveSpend(spend(a,"ACCOUNT","20"),a);
-        assertTrue(service.exportRoiSummary(q(),a).contains("20.00"));
-        assertEquals(.25,json.valueToTree(service.report(q(),a)).at("/summary/firstRoi").asDouble(),.00001);
+        assertFalse(service.exportRoiSummary(q(),MarketingScope.operator(a)).contains("78.91"));
+        service.saveSpend(spend(a,"ACCOUNT","20"),MarketingScope.operator(a));
+        assertTrue(service.exportRoiSummary(q(),MarketingScope.operator(a)).contains("20.00"));
+        assertEquals(.25,json.valueToTree(service.report(q(),MarketingScope.operator(a))).at("/summary/firstRoi").asDouble(),.00001);
         Map<String,String> single=q();single.put("dramaId",String.valueOf(drama));
-        assertEquals(0,json.valueToTree(service.roiSummary(single,a)).at("/summary/spendMinor").asLong());
+        assertEquals(0,json.valueToTree(service.roiSummary(single,MarketingScope.operator(a))).at("/summary/spendMinor").asLong());
     }
     @Test void sameAccountIdsAndForgedOwnerNeverCrossTenants() throws Exception {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);service.saveSpend(spend(b,"ACCOUNT","99"),b);Map<String,String> q=q();q.put("dimension","ACCOUNT");q.put("operatorId",String.valueOf(b));assertEquals(1000,json.valueToTree(service.report(q,a)).at("/summary/spendMinor").asLong());
-        Map<String,Object> forged=spend(b,"ACCOUNT","20");service.saveSpend(forged,a);assertEquals(9900,jdbc.queryForObject("SELECT amount_minor FROM nova_marketing_spend WHERE operator_id=?",Long.class,b));
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));service.saveSpend(spend(b,"ACCOUNT","99"),MarketingScope.operator(b));Map<String,String> q=q();q.put("dimension","ACCOUNT");q.put("operatorId",String.valueOf(b));assertEquals(1000,json.valueToTree(service.report(q,MarketingScope.operator(a))).at("/summary/spendMinor").asLong());
+        Map<String,Object> forged=spend(b,"ACCOUNT","20");service.saveSpend(forged,MarketingScope.operator(a));assertEquals(9900,jdbc.queryForObject("SELECT amount_minor FROM nova_marketing_spend WHERE operator_id=?",Long.class,b));
     }
     @Test void dailyRechargeIncludesAllManualPaymentsAndExcludesTestPayments() throws Exception {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);pay(user,999,0,"mock","USD");pay(user,888,0,"stripe_test","USD");pay(user,0,0,"stripe","USD");String first=pay(user,500,0,"stripe","USD");pay(user,300,0,"stripe","USD");pay(user,700,3,"stripe","USD");
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));pay(user,999,0,"mock","USD");pay(user,888,0,"stripe_test","USD");pay(user,0,0,"stripe","USD");String first=pay(user,500,0,"stripe","USD");pay(user,300,0,"stripe","USD");pay(user,700,3,"stripe","USD");
         // 同时间按 ID 稳定选择第一笔，不依赖 INITIAL/RENEWAL 标签。
         jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_ADD(paid_at,INTERVAL 1 SECOND) WHERE subject=? AND id<>? AND mode='stripe' AND price_minor=300",user,first);
         JsonNode r=report(a);assertEquals(800,r.at("/summary/firstRevenueMinor").asLong());assertEquals(800,r.at("/summary/return365Minor").asLong());assertEquals(.8,r.at("/summary/firstRoi").asDouble(),.00001);
@@ -176,21 +183,21 @@ class MarketingAnalyticsIntegrationTest {
             jdbc.update("UPDATE nova_stripe_invoice SET billing_reason=? WHERE order_id=?",reason,id);
         }
         Map<String,String> q=q();q.put("mode","live");q.put("subject",user);
-        JsonNode admin=json.valueToTree(adminOrder.report(q)).get("summary");
+        JsonNode admin=json.valueToTree(adminOrder.report(q,RevenueAccess.ADMIN)).get("summary");
         assertEquals(500,admin.get("dailyRechargeRevenueMinor").asLong());
         assertEquals(1,admin.get("dailyRechargeOrders").asInt());
         assertEquals(1,admin.get("dailyRechargeUsers").asInt());
         q.put("purchaseType","ACTIVE");q.put("dateField","paid");
-        assertEquals(first,json.valueToTree(adminOrder.orders(q)).at("/items/0/id").asText());
-        assertEquals(1,json.valueToTree(adminOrder.orders(q)).get("total").asInt());
+        assertEquals(first,json.valueToTree(adminOrder.orders(q,RevenueAccess.ADMIN)).at("/items/0/id").asText());
+        assertEquals(1,json.valueToTree(adminOrder.orders(q,RevenueAccess.ADMIN)).get("total").asInt());
         q.put("purchaseType","AUTOMATIC");
-        assertEquals(2,json.valueToTree(adminOrder.orders(q)).get("total").asInt());
+        assertEquals(2,json.valueToTree(adminOrder.orders(q,RevenueAccess.ADMIN)).get("total").asInt());
         assertEquals(1900,admin.get("revenueMinor").asLong());
         assertEquals(2,admin.get("renewalOrders").asInt());
         assertEquals(2,admin.get("cardRenewalPaid").asInt());
         assertEquals(1,admin.get("cardSubmittedPaidOrders").asInt());
         q.put("purchaseType","RENEWAL");
-        assertEquals(2,json.valueToTree(adminOrder.orders(q)).get("total").asInt());
+        assertEquals(2,json.valueToTree(adminOrder.orders(q,RevenueAccess.ADMIN)).get("total").asInt());
         JsonNode totals=json.valueToTree(trafficReport.report(q())).get("summary");
         assertEquals(2,totals.get("paidRenewalOrders").asInt());
         assertEquals(1900,totals.get("revenueMinor").asLong());
@@ -214,7 +221,7 @@ class MarketingAnalyticsIntegrationTest {
         Map<String,String> query=q();query.put("batchBasis","PAID");
         query.put("initialPaymentsOnly","true");
         JsonNode panel=json.valueToTree(trafficReport.report(query)).path("summary");
-        JsonNode daily=json.valueToTree(service.heatmap(query,null)).at("/items/0");
+        JsonNode daily=json.valueToTree(service.heatmap(query,MarketingScope.ADMIN)).at("/items/0");
         assertEquals(800,panel.get("revenueMinor").asLong());
         assertEquals(2,panel.get("paidOrders").asInt());
         assertEquals(1,panel.get("paidUsers").asInt());
@@ -225,9 +232,9 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(panel.get("revenueMinor").asLong(),daily.at("/cells/0/revenueMinor").asLong());
         assertEquals(1,daily.get("paidCustomers").asInt());
         assertEquals(2,daily.get("paidOrders").asInt());
-        assertEquals(800,json.valueToTree(service.paymentCustomers(query)).at("/items/0/revenueMinor").asLong());
+        assertEquals(800,json.valueToTree(service.paymentCustomers(query,MarketingScope.ADMIN)).at("/items/0/revenueMinor").asLong());
         query.put("dayFrom","0");query.put("dayTo","0");
-        JsonNode detail=json.valueToTree(service.payments(query));
+        JsonNode detail=json.valueToTree(service.payments(query,MarketingScope.ADMIN));
         assertEquals(800,detail.at("/summary/revenueMinor").asLong());
         assertTrue(detail.at("/items/0/order_created_at").asText().endsWith("Z"));
         assertEquals(marker+"a",detail.at("/items/0/operator_name").asText());
@@ -236,7 +243,7 @@ class MarketingAnalyticsIntegrationTest {
         query.put("dateField","paid");query.put("type","orders");
         assertEquals(2,json.valueToTree(trafficReport.details(query)).path("total").asInt());
         query.put("operatorId",String.valueOf(b));query.put("initialPaymentsOnly","false");
-        JsonNode mine=json.valueToTree(service.heatmap(query,a)).at("/items/0");
+        JsonNode mine=json.valueToTree(service.heatmap(query,MarketingScope.operator(a))).at("/items/0");
         assertEquals(800,mine.at("/cells/0/revenueMinor").asLong());
         assertFalse(mine.has("paidCustomers"));
         assertFalse(mine.has("paidOrders"));
@@ -261,20 +268,20 @@ class MarketingAnalyticsIntegrationTest {
         query.put("operatorId",String.valueOf(b));
         query.put("to",day.plusDays(1).toString());
         query.put("size","1");
-        JsonNode first=json.valueToTree(service.page(query,a,owner.getId()));
+        JsonNode first=json.valueToTree(service.page(query,MarketingScope.operator(a),owner.getId()));
         assertEquals(2,first.at("/summary/periodPaidUsers").asInt());
         assertEquals(3,first.at("/summary/periodPaidOrders").asInt());
         assertEquals(700,first.at("/summary/periodRevenueMinor").asInt());
         query.put("snapshot",first.get("snapshot").asText());
         query.put("page","2");
-        assertEquals(first.path("summary"),json.valueToTree(service.page(query,a,owner.getId())).path("summary"));
+        assertEquals(first.path("summary"),json.valueToTree(service.page(query,MarketingScope.operator(a),owner.getId())).path("summary"));
         query.put("accountId",account);
-        JsonNode one=json.valueToTree(service.page(query,a,owner.getId()));
+        JsonNode one=json.valueToTree(service.page(query,MarketingScope.operator(a),owner.getId()));
         assertEquals(1,one.at("/summary/periodPaidUsers").asInt());
         assertEquals(2,one.at("/summary/periodPaidOrders").asInt());
         assertEquals(3,one.at("/overview/totalPaidOrders").asInt());
         query.put("dramaId",Integer.toString(other));
-        JsonNode none=json.valueToTree(service.report(query,a));
+        JsonNode none=json.valueToTree(service.report(query,MarketingScope.operator(a)));
         assertEquals(0,none.at("/summary/periodPaidUsers").asInt(-1));
         assertEquals(0,none.at("/summary/periodPaidOrders").asInt(-1));
         assertFalse(report(null).path("summary").has("periodPaidUsers"));
@@ -303,19 +310,19 @@ class MarketingAnalyticsIntegrationTest {
         query.put("operatorId",String.valueOf(b));
         assertEquals(2,report(b).at("/summary/customers").asInt());
         assertEquals(2,json.valueToTree(trafficReport.report(query)).at("/summary/registrations").asInt());
-        assertEquals(2,json.valueToTree(service.heatmap(query,b)).at("/items/0/registrations").asInt());
+        assertEquals(2,json.valueToTree(service.heatmap(query,MarketingScope.operator(b))).at("/items/0/registrations").asInt());
         assertEquals(2,json.valueToTree(trafficService.linksPage(query)).at("/items/0/registrations").asInt());
-        JsonNode found=json.valueToTree(search.users(Collections.singletonMap("q",user))).at("/items/0");
+        JsonNode found=json.valueToTree(search.users(Collections.singletonMap("q",user),RevenueAccess.ADMIN)).at("/items/0");
         assertEquals(marker+"b",found.path("registration_operator_name").asText());
         assertEquals(1,found.path("registration_inferred").asInt());
         assertEquals(marker+"a",found.path("owner_name").asText());
         assertEquals(first,jdbc.queryForObject("SELECT visit_id FROM nova_ad_event WHERE id=?",String.class,event));
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_ad_delivery WHERE event_id=?",Integer.class,event));
         query=q();query.put("batchBasis","ACQUISITION");
-        assertEquals(500,json.valueToTree(service.heatmap(query,null)).at("/items/0/cells/1/revenueMinor").asLong());
+        assertEquals(500,json.valueToTree(service.heatmap(query,MarketingScope.ADMIN)).at("/items/0/cells/1/revenueMinor").asLong());
         jdbc.update("UPDATE nova_ad_event SET dedupe_key=?,visit_id=?,link_id=? WHERE id=?","first:reg2:"+event,signup,linkB,event);
         assertEquals(2,report(b).at("/summary/customers").asInt());
-        assertEquals(0,json.valueToTree(search.users(Collections.singletonMap("q",user))).at("/items/0/registration_inferred").asInt());
+        assertEquals(0,json.valueToTree(search.users(Collections.singletonMap("q",user),RevenueAccess.ADMIN)).at("/items/0/registration_inferred").asInt());
         jdbc.update("UPDATE nova_ad_first_conversion SET event_id=? WHERE subject=?",uuid(),user);
         assertEquals(0,report(a).at("/summary/customers").asInt());
         assertEquals(1,report(b).at("/summary/customers").asInt());
@@ -325,22 +332,22 @@ class MarketingAnalyticsIntegrationTest {
         jdbc.update("UPDATE nova_payment_order SET created_at=? WHERE id=?",AdminTime.utcStart(day),order);
         assertEquals(0,report(a).at("/summary/firstRevenueMinor").asLong());
         assertEquals(500,report(a).at("/summary/return365Minor").asLong());
-        assertEquals(500,json.valueToTree(service.returns(q(),a)).at("/items/1/revenueMinor").asLong());
+        assertEquals(500,json.valueToTree(service.returns(q(),MarketingScope.operator(a))).at("/items/1/revenueMinor").asLong());
     }
     @Test void roiFollowsTheOrderLinkEvenWhenTheCustomerBelongsToAnotherOperator() throws Exception{
         String paid=pay(user,2990,0,"stripe","USD");
         String otherVisit=jdbc.queryForObject("SELECT first_visit FROM nova_ad_user WHERE subject=?",String.class,foreign);
         jdbc.update("UPDATE nova_ad_order SET visit_id=? WHERE order_id=?",otherVisit,paid);
         jdbc.update("UPDATE nova_ad_link SET account=? WHERE id=?",account+"-order",linkB);
-        service.saveSpend(spend(a,"ACCOUNT","100"),a);
+        service.saveSpend(spend(a,"ACCOUNT","100"),MarketingScope.operator(a));
         Map<String,Object> otherSpend=spend(b,"ACCOUNT","100");
         otherSpend.put("dramaId",other);
         otherSpend.put("accountId",account+"-order");
-        service.saveSpend(otherSpend,b);
+        service.saveSpend(otherSpend,MarketingScope.operator(b));
         Map<String,String> first=q();
         Map<String,String> second=q();second.put("operatorId",String.valueOf(b));
-        JsonNode firstReport=json.valueToTree(service.report(first,null));
-        JsonNode secondReport=json.valueToTree(service.report(second,null));
+        JsonNode firstReport=json.valueToTree(service.report(first,MarketingScope.ADMIN));
+        JsonNode secondReport=json.valueToTree(service.report(second,MarketingScope.ADMIN));
         assertEquals(0,firstReport.at("/summary/firstRevenueMinor").asLong());
         assertEquals(0,firstReport.at("/summary/return365Minor").asLong());
         assertEquals(2990,secondReport.at("/summary/return365Minor").asLong());
@@ -353,9 +360,9 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(.299,secondReport.at("/summary/totalRoi").asDouble(),.00001);
         assertEquals(2990,secondReport.at("/overview/totalRecoveryMinor").asLong());
         second.put("dimension","ACCOUNT");second.put("accountId",account+"-order");
-        assertEquals(2990,json.valueToTree(service.roiSummary(second,b)).at("/summary/windows/0/revenueMinor").asLong());
+        assertEquals(2990,json.valueToTree(service.roiSummary(second,MarketingScope.operator(b))).at("/summary/windows/0/revenueMinor").asLong());
         second.put("accountId",account);
-        assertEquals(0,json.valueToTree(service.roiSummary(second,b)).at("/summary/windows/0/revenueMinor").asLong());
+        assertEquals(0,json.valueToTree(service.roiSummary(second,MarketingScope.operator(b))).at("/summary/windows/0/revenueMinor").asLong());
     }
     @Test void dailyRechargeKeepsCurrenciesSeparate() throws Exception {pay(user,500,0,"stripe","EUR");String usd=pay(user,800,0,"stripe","USD");jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_ADD(paid_at,INTERVAL 1 SECOND) WHERE id=?",usd);assertEquals(800,report(a).at("/summary/firstRevenueMinor").asLong());assertEquals(800,report(a).at("/summary/return365Minor").asLong());}
     @Test void dailyRoiIncludesOlderCustomersAndUnattributedPaymentsOnPaymentDay() throws Exception {
@@ -373,33 +380,33 @@ class MarketingAnalyticsIntegrationTest {
         String outside=pay(user,60,1,"stripe","USD");
         jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",AdminTime.utcStart(day.plusDays(2)),outside);
         Map<String,String> values=q();values.put("from",day.plusDays(1).toString());values.put("to",day.plusDays(1).toString());
-        JsonNode scoped=json.valueToTree(service.roiSummary(values,a));
+        JsonNode scoped=json.valueToTree(service.roiSummary(values,MarketingScope.operator(a)));
         assertEquals(850,scoped.at("/items/0/windows/0/revenueMinor").asLong());
         assertEquals(0,scoped.at("/items/0/customers").asLong());
-        assertEquals(850,json.valueToTree(service.report(values,a)).at("/summary/firstRevenueMinor").asLong());
+        assertEquals(850,json.valueToTree(service.report(values,MarketingScope.operator(a))).at("/summary/firstRevenueMinor").asLong());
         values.remove("operatorId");
-        assertEquals(1100,json.valueToTree(service.roiSummary(values,null)).at("/summary/windows/0/revenueMinor").asLong());
-        assertEquals(1100,json.valueToTree(service.report(values,null)).at("/summary/firstRevenueMinor").asLong());
+        assertEquals(1100,json.valueToTree(service.roiSummary(values,MarketingScope.ADMIN)).at("/summary/windows/0/revenueMinor").asLong());
+        assertEquals(1100,json.valueToTree(service.report(values,MarketingScope.ADMIN)).at("/summary/firstRevenueMinor").asLong());
         values.put("operatorId","0");
-        assertEquals(250,json.valueToTree(service.roiSummary(values,null)).at("/items/0/windows/0/revenueMinor").asLong());
-        assertEquals(250,json.valueToTree(service.report(values,null)).at("/summary/firstRevenueMinor").asLong());
+        assertEquals(250,json.valueToTree(service.roiSummary(values,MarketingScope.ADMIN)).at("/items/0/windows/0/revenueMinor").asLong());
+        assertEquals(250,json.valueToTree(service.report(values,MarketingScope.ADMIN)).at("/summary/firstRevenueMinor").asLong());
     }
     @Test void pendingFailedAndTestPaymentsDoNotGenerateRevenue() throws Exception {String pending=pay(user,500,0,"stripe","USD");jdbc.update("UPDATE nova_payment_order SET status='FAILED' WHERE id=?",pending);pay(user,500,0,"stripe_test","USD");assertEquals(0,report(a).at("/summary/return365Minor").asLong());JsonNode roi=report(a).at("/summary/firstRoi");assertTrue(roi.isNull()||roi.isMissingNode());}
     @Test void recoveryCountsManualRepurchasesButExcludesAutomaticRenewalsAndUnpaidTestOrders() throws Exception {
         Map<String,String> all=q();all.remove("operatorId");
-        long baseline=json.valueToTree(service.report(all,null)).at("/overview/totalRecoveryMinor").asLong();
+        long baseline=json.valueToTree(service.report(all,MarketingScope.ADMIN)).at("/overview/totalRecoveryMinor").asLong();
         pay(user,200,0,"stripe","USD");pay(user,300,2,"stripe","USD");
         String renewal=pay(user,900,3,"stripe","USD");jdbc.update("UPDATE nova_payment_order SET charge_type='RENEWAL' WHERE id=?",renewal);
         pay(user,999,0,"mock","USD");pay(user,999,0,"stripe_test","USD");pay(user,999,0,"stripe","EUR");
         String failed=pay(user,999,0,"stripe","USD"),pending=pay(user,999,0,"stripe","USD");jdbc.update("UPDATE nova_payment_order SET status='FAILED' WHERE id=?",failed);jdbc.update("UPDATE nova_payment_order SET status='CREATED' WHERE id=?",pending);
         pay(foreign,777,0,"stripe","USD");
         assertEquals(500,report(a).at("/overview/totalRecoveryMinor").asLong());assertEquals(0,report(a).at("/overview/monthRecoveryMinor").asLong());
-        Map<String,String> forged=q();forged.put("operatorId",String.valueOf(b));assertEquals(500,json.valueToTree(service.report(forged,a)).at("/overview/totalRecoveryMinor").asLong());
-        assertEquals(baseline+1277,json.valueToTree(service.report(all,null)).at("/overview/totalRecoveryMinor").asLong());
+        Map<String,String> forged=q();forged.put("operatorId",String.valueOf(b));assertEquals(500,json.valueToTree(service.report(forged,MarketingScope.operator(a))).at("/overview/totalRecoveryMinor").asLong());
+        assertEquals(baseline+1277,json.valueToTree(service.report(all,MarketingScope.ADMIN)).at("/overview/totalRecoveryMinor").asLong());
     }
     @Test void adminRechargeIncludesEachSettledOrderOnceAndLeavesOperatorReceiptsPrivate() throws Exception {
         Map<String,String> all=q();all.remove("operatorId");
-        long before=json.valueToTree(service.report(all,null)).at("/overview/totalRechargeMinor").asLong();
+        long before=json.valueToTree(service.report(all,MarketingScope.ADMIN)).at("/overview/totalRechargeMinor").asLong();
         String first=pay(user,500,0,"stripe","USD");
         pay(user,300,0,"stripe","USD");
         String subscription=retentionSub(user,first,"live","active",false,false);
@@ -419,9 +426,9 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(0,mine.at("/overview/monthPaidOrders").asLong());
         assertEquals(800,mine.at("/overview/totalRecoveryMinor").asLong());
         assertEquals(800,mine.at("/summary/firstRevenueMinor").asLong());
-        assertEquals(before+1810,json.valueToTree(service.report(all,null)).at("/overview/totalRechargeMinor").asLong());
+        assertEquals(before+1810,json.valueToTree(service.report(all,MarketingScope.ADMIN)).at("/overview/totalRechargeMinor").asLong());
         Map<String,String> unrelated=q();unrelated.put("accountId","another-account");
-        assertEquals(1700,json.valueToTree(service.report(unrelated,null)).at("/overview/totalRechargeMinor").asLong());
+        assertEquals(1700,json.valueToTree(service.report(unrelated,MarketingScope.ADMIN)).at("/overview/totalRechargeMinor").asLong());
         mvc.perform(get("/api/admin/marketing/report").session(owner).param("operatorId",String.valueOf(b)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.overview.totalRecoveryMinor").value(800))
             .andExpect(jsonPath("$.data.overview.totalPaidUsers").value(1))
@@ -466,14 +473,14 @@ class MarketingAnalyticsIntegrationTest {
         String another=customer(otherLink,first.minusDays(4));
         jdbc.update("UPDATE nova_ad_order SET visit_id=(SELECT last_visit FROM nova_ad_user WHERE subject=?) WHERE order_id=?",another,repeat);
         Map<String,String> query=q();query.put("accountId",account);query.put("dashboard","1");
-        JsonNode cards=json.valueToTree(service.report(query,null)).path("overview");
+        JsonNode cards=json.valueToTree(service.report(query,MarketingScope.ADMIN)).path("overview");
         assertEquals(2100,cards.path("totalRechargeMinor").asLong());
         assertEquals(3,cards.path("totalPaidUsers").asLong());
         assertEquals(4,cards.path("totalPaidOrders").asLong());
         assertEquals(1200,cards.path("monthRechargeMinor").asLong());
         assertEquals(2,cards.path("monthPaidUsers").asLong());
         assertEquals(3,cards.path("monthPaidOrders").asLong());
-        JsonNode limited=json.valueToTree(service.report(query,a)).path("overview");
+        JsonNode limited=json.valueToTree(service.report(query,MarketingScope.operator(a))).path("overview");
         assertEquals(2,limited.path("totalPaidUsers").asLong());
         assertEquals(3,limited.path("totalPaidOrders").asLong());
         assertEquals(1,limited.path("monthPaidUsers").asLong());
@@ -484,7 +491,7 @@ class MarketingAnalyticsIntegrationTest {
     @Test void addingRenewalsDoesNotIncreaseTheCheckedMonthlyRoi() throws Exception {
         LocalDate yesterday=AdminTime.today().minusDays(1);
         Map<String,Object> entry=spend(a,"ACCOUNT","10.00");entry.put("day",yesterday.toString());
-        service.saveSpend(entry,a);
+        service.saveSpend(entry,MarketingScope.operator(a));
         String initial=pay(user,400,0,"stripe","USD");
         jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",AdminTime.utcStart(yesterday),initial);
         JsonNode before=report(null).path("overview");
@@ -511,51 +518,51 @@ class MarketingAnalyticsIntegrationTest {
         Map<String,String> query=q();
         query.put("batchBasis","ACQUISITION");
         query.put("initialPaymentsOnly","false");
-        JsonNode summary=json.valueToTree(service.report(query,a)).get("summary");
+        JsonNode summary=json.valueToTree(service.report(query,MarketingScope.operator(a))).get("summary");
         for(String key:Arrays.asList("firstRevenueMinor","sameDayRevenueMinor","periodRevenueMinor","return365Minor"))
             assertEquals(800,summary.path(key).asLong(),key);
-        assertEquals(800,json.valueToTree(service.heatmap(query,a)).at("/items/0/cells/0/revenueMinor").asLong());
-        assertEquals(1700,json.valueToTree(service.heatmap(query,null)).at("/items/0/cells/0/revenueMinor").asLong());
-        assertEquals(800,json.valueToTree(service.returns(query,a)).get("return365Minor").asLong());
+        assertEquals(800,json.valueToTree(service.heatmap(query,MarketingScope.operator(a))).at("/items/0/cells/0/revenueMinor").asLong());
+        assertEquals(1700,json.valueToTree(service.heatmap(query,MarketingScope.ADMIN)).at("/items/0/cells/0/revenueMinor").asLong());
+        assertEquals(800,json.valueToTree(service.returns(query,MarketingScope.operator(a))).get("return365Minor").asLong());
         query.put("columns","return365Minor");
-        String csv=service.export(query,a);
+        String csv=service.export(query,MarketingScope.operator(a));
         assertTrue(csv.contains("800"));
         assertFalse(csv.contains("总充 ROI") || csv.contains("续订") || csv.contains("续费"));
-        assertFalse(service.exportRoiSummary(query,a).contains("续订"));
-        JsonNode report=json.valueToTree(service.report(query,a));
+        assertFalse(service.exportRoiSummary(query,MarketingScope.operator(a)).contains("续订"));
+        JsonNode report=json.valueToTree(service.report(query,MarketingScope.operator(a)));
         assertEquals(2,report.at("/overview/totalPaidOrders").asLong());
         assertEquals(1,report.at("/overview/totalPaidUsers").asLong());
         assertFalse(report.path("overview").has("totalRechargeMinor"));
         assertFalse(report.path("overview").has("monthRechargeMinor"));
-        assertTrue(service.export(query,null).contains("总充 ROI"));
+        assertTrue(service.export(query,MarketingScope.ADMIN).contains("总充 ROI"));
     }
     @Test void return365IncludesDayZeroAnd364ButNot365AndFillsZeros() throws Exception {
         String first=pay(user,100,0,"stripe","USD");
         String sub=retentionSub(user,first,"live","active",false,false);
         addRenewal(user,sub,200,364);
         addRenewal(user,sub,400,365);
-        JsonNode operatorCurve=json.valueToTree(service.returns(q(),a));
+        JsonNode operatorCurve=json.valueToTree(service.returns(q(),MarketingScope.operator(a)));
         assertEquals(100,operatorCurve.path("return365Minor").asLong());
         assertEquals(100,report(a).at("/summary/return365Minor").asLong());
-        JsonNode r=json.valueToTree(service.returns(q(),null));
+        JsonNode r=json.valueToTree(service.returns(q(),MarketingScope.ADMIN));
         assertEquals(365,r.path("items").size());assertEquals(300,r.path("return365Minor").asLong());
         assertEquals(0,r.at("/items/1/revenueMinor").asLong());assertEquals(300,r.at("/items/364/cumulativeMinor").asLong());
         assertEquals(700,report(null).at("/summary/lifetimeRevenueMinor").asLong());
     }
     @Test void transferSeparatesCurrentRevenueFromSpendAndMatchingAcquisitionSnapshots() throws Exception {
-        service.saveSpend(spend(a,"ACCOUNT","100"),a);
+        service.saveSpend(spend(a,"ACCOUNT","100"),MarketingScope.operator(a));
         pay(user,13000,0,"stripe","USD");
         Map<String,String> target=q();target.put("operatorId",String.valueOf(b));
         operators.assign(linkA,b,a);
         JsonNode sourceSummary=report(null).path("summary");
-        JsonNode targetSummary=json.valueToTree(service.report(target,null)).path("summary");
+        JsonNode targetSummary=json.valueToTree(service.report(target,MarketingScope.ADMIN)).path("summary");
         assertEquals(10000,sourceSummary.path("spendMinor").asLong());
         assertEquals(0,sourceSummary.path("firstRevenueMinor").asLong());
         assertEquals(13000,sourceSummary.path("return365Minor").asLong());
         assertEquals(13000,targetSummary.path("firstRevenueMinor").asLong());
         assertEquals(0,targetSummary.path("return365Minor").asLong());
         jdbc.update("DELETE FROM nova_marketing_cohort WHERE subject=?",user);
-        assertEquals(13000,json.valueToTree(service.report(target,null)).at("/summary/return365Minor").asLong());
+        assertEquals(13000,json.valueToTree(service.report(target,MarketingScope.ADMIN)).at("/summary/return365Minor").asLong());
         operators.assign(linkA,a,b);
         assertEquals(13000,report(null).at("/summary/firstRevenueMinor").asLong());
         assertEquals(13000,report(null).at("/summary/return365Minor").asLong());
@@ -576,7 +583,7 @@ class MarketingAnalyticsIntegrationTest {
         String order=pay(user,500,0,"stripe","USD");jdbc.update("INSERT INTO nova_stripe_subscription(id,order_id,subject,customer_id,environment,status,period_end,cancel_at_period_end,updated_at) VALUES (?,?,?,'customer','live','active',DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 DAY),FALSE,UTC_TIMESTAMP(3))",uuid(),order,user);assertEquals(1,report(null).at("/summary/retainedCustomers").asInt());jdbc.update("UPDATE nova_stripe_subscription SET cancel_at_period_end=TRUE WHERE subject=?",user);assertEquals(0,report(null).at("/summary/retainedCustomers").asInt());
     }
     @Test void operatorResponsesAndExportOmitAdminMetrics() throws Exception {
-        pay(user,500,0,"stripe","USD");String all=json.writeValueAsString(service.report(q(),a))+json.writeValueAsString(service.returns(q(),a))+service.export(q(),a);
+        pay(user,500,0,"stripe","USD");String all=json.writeValueAsString(service.report(q(),MarketingScope.operator(a)))+json.writeValueAsString(service.returns(q(),MarketingScope.operator(a)))+service.export(q(),MarketingScope.operator(a));
         for(String field:Arrays.asList("totalRoi","retainedCustomers","lifetimeRevenueMinor",foreign,marker+"b"))assertFalse(all.contains(field),field);
     }
     @Test void sensitiveRequestsAreRejectedWithExactMessageOnAllRoutes() throws Exception {
@@ -591,81 +598,81 @@ class MarketingAnalyticsIntegrationTest {
         Map<String,Object> v=spend(a,"DRAMA","10");v.put("dramaId",other);mvc.perform(post("/api/admin/marketing/spend").session(owner).with(csrf()).contentType("application/json").content(json.writeValueAsString(v))).andExpect(status().isForbidden());mvc.perform(put("/api/admin/marketing/settings").session(owner).with(csrf()).contentType("application/json").content("{}")).andExpect(status().isForbidden());
     }
     @Test void invalidAmountsDatesAndCurrencyAreRejected() {
-        for(String amount:Arrays.asList("-1","1.001","NaN","Infinity","100000001","")){Map<String,Object> v=spend(a,"ACCOUNT",amount);assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(v,a),amount);}
-        Map<String,Object> v=spend(a,"ACCOUNT","10");v.put("day",AdminTime.today().plusDays(1).toString());assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(v,a));v.put("day",day.toString());v.put("currency","JPY");assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(v,a));
+        for(String amount:Arrays.asList("-1","1.001","NaN","Infinity","100000001","")){Map<String,Object> v=spend(a,"ACCOUNT",amount);assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(v,MarketingScope.operator(a)),amount);}
+        Map<String,Object> v=spend(a,"ACCOUNT","10");v.put("day",AdminTime.today().plusDays(1).toString());assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(v,MarketingScope.operator(a)));v.put("day",day.toString());v.put("currency","JPY");assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(v,MarketingScope.operator(a)));
     }
     @Test void historicalOverwriteRecomputesRoiImmediately() throws Exception {
-        pay(user,500,0,"stripe","USD");service.saveSpend(spend(a,"ACCOUNT","10"),a);assertEquals(.5,report(a).at("/summary/firstRoi").asDouble(),.0001);service.saveSpend(spend(a,"ACCOUNT","2"),a);assertEquals(2.5,report(a).at("/summary/firstRoi").asDouble(),.0001);
+        pay(user,500,0,"stripe","USD");service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));assertEquals(.5,report(a).at("/summary/firstRoi").asDouble(),.0001);service.saveSpend(spend(a,"ACCOUNT","2"),MarketingScope.operator(a));assertEquals(2.5,report(a).at("/summary/firstRoi").asDouble(),.0001);
     }
     @Test void thresholdsAndAbnormalRevenueAreAppliedWithoutInfinity() throws Exception {
         service.saveSettings(m("profitRoi","1","watchBand","0.1","lowRoi","0.2","zeroRevenue","1","highSpend","10"));pay(user,500,0,"stripe","USD");
         assertEquals("消耗未录但有大额回款",report(a).at("/items/0/alerts/0").asText());
-        service.saveSpend(spend(a,"ACCOUNT","0"),a);
-        assertEquals("零消耗但有大额回款",report(a).at("/items/0/alerts/0").asText());service.saveSpend(spend(a,"ACCOUNT","100"),a);assertEquals("LOSS",report(a).at("/items/0/health").asText());assertEquals("高消耗、当日充值 ROI 异常偏低",report(a).at("/items/0/alerts/0").asText());
+        service.saveSpend(spend(a,"ACCOUNT","0"),MarketingScope.operator(a));
+        assertEquals("零消耗但有大额回款",report(a).at("/items/0/alerts/0").asText());service.saveSpend(spend(a,"ACCOUNT","100"),MarketingScope.operator(a));assertEquals("LOSS",report(a).at("/items/0/health").asText());assertEquals("高消耗、当日充值 ROI 异常偏低",report(a).at("/items/0/alerts/0").asText());
     }
     @Test void comparisonPaginationAndCsvFormulaProtection() throws Exception {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);Map<String,Object> v=spend(a,"ACCOUNT","20");v.put("accountId","=CMD()");service.saveSpend(v,a);Map<String,String> q=q();q.put("dimension","ACCOUNT");q.put("size","1");q.put("sort","spend");JsonNode r=json.valueToTree(service.report(q,a));assertEquals(2,r.path("total").asInt());assertEquals(1,r.path("items").size());assertEquals(2000,r.at("/items/0/spendMinor").asLong());assertTrue(service.export(q,a).contains("'=CMD()"));
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));Map<String,Object> v=spend(a,"ACCOUNT","20");v.put("accountId","=CMD()");service.saveSpend(v,MarketingScope.operator(a));Map<String,String> q=q();q.put("dimension","ACCOUNT");q.put("size","1");q.put("sort","spend");JsonNode r=json.valueToTree(service.report(q,MarketingScope.operator(a)));assertEquals(2,r.path("total").asInt());assertEquals(1,r.path("items").size());assertEquals(2000,r.at("/items/0/spendMinor").asLong());assertTrue(service.export(q,MarketingScope.operator(a)).contains("'=CMD()"));
     }
     @Test void exactEmptyAccountBatchDoesNotIncludeOtherAccounts() throws Exception {
-        pay(user,100,0,"stripe","USD");String unmarked=customer(linkA,AdminTime.utcStart(day));jdbc.update("UPDATE nova_marketing_cohort SET account_id='' WHERE subject=?",unmarked);pay(unmarked,200,0,"stripe","USD");Map<String,String> q=q();q.put("dimension","ACCOUNT");q.put("exactResource","1");q.put("resourceId","");assertEquals(200,json.valueToTree(service.returns(q,a)).path("return365Minor").asLong());assertEquals(1,json.valueToTree(service.payments(q)).path("total").asInt());
+        pay(user,100,0,"stripe","USD");String unmarked=customer(linkA,AdminTime.utcStart(day));jdbc.update("UPDATE nova_marketing_cohort SET account_id='' WHERE subject=?",unmarked);pay(unmarked,200,0,"stripe","USD");Map<String,String> q=q();q.put("dimension","ACCOUNT");q.put("exactResource","1");q.put("resourceId","");assertEquals(200,json.valueToTree(service.returns(q,MarketingScope.operator(a))).path("return365Minor").asLong());assertEquals(1,json.valueToTree(service.payments(q,MarketingScope.ADMIN)).path("total").asInt());
     }
     @Test void curvePaymentsAndExportKeepOwnerScopeAndCurrency() throws Exception {
-        pay(user,100,0,"stripe","USD");pay(user,200,0,"stripe","EUR");pay(foreign,999,0,"stripe","USD");Map<String,String> q=q();q.put("operatorId",String.valueOf(b));assertEquals(100,json.valueToTree(service.returns(q,a)).path("return365Minor").asLong());String csv=service.export(q,a);assertFalse(csv.contains(marker+"b"));assertFalse(csv.contains("999"));assertEquals(1,json.valueToTree(service.payments(q)).path("total").asInt());
+        pay(user,100,0,"stripe","USD");pay(user,200,0,"stripe","EUR");pay(foreign,999,0,"stripe","USD");Map<String,String> q=q();q.put("operatorId",String.valueOf(b));assertEquals(100,json.valueToTree(service.returns(q,MarketingScope.operator(a))).path("return365Minor").asLong());String csv=service.export(q,MarketingScope.operator(a));assertFalse(csv.contains(marker+"b"));assertFalse(csv.contains("999"));assertEquals(1,json.valueToTree(service.payments(q,MarketingScope.ADMIN)).path("total").asInt());
     }
     @Test void previousDayComparisonAndCumulativeUseSameLedgerOnly() throws Exception {
-        Map<String,Object> yesterday=spend(a,"ACCOUNT","10");yesterday.put("day",day.minusDays(1).toString());service.saveSpend(yesterday,a);service.saveSpend(spend(a,"ACCOUNT","15"),a);service.saveSpend(spend(a,"DRAMA","90"),a);JsonNode r=report(a);assertEquals(.5,r.at("/items/0/spendChange").asDouble(),.0001);assertEquals(2500,r.at("/items/0/cumulativeSpendMinor").asLong());assertEquals(2500,r.at("/summary/cumulativeSpendMinor").asLong());
+        Map<String,Object> yesterday=spend(a,"ACCOUNT","10");yesterday.put("day",day.minusDays(1).toString());service.saveSpend(yesterday,MarketingScope.operator(a));service.saveSpend(spend(a,"ACCOUNT","15"),MarketingScope.operator(a));service.saveSpend(spend(a,"DRAMA","90"),MarketingScope.operator(a));JsonNode r=report(a);assertEquals(.5,r.at("/items/0/spendChange").asDouble(),.0001);assertEquals(2500,r.at("/items/0/cumulativeSpendMinor").asLong());assertEquals(2500,r.at("/summary/cumulativeSpendMinor").asLong());
     }
     @Test void roiSummaryOnlyCountsSameDayFirstRealPaymentAndExcludesRenewals() throws Exception {
-        service.saveSpend(spend(a,"ACCOUNT","100"),a);
+        service.saveSpend(spend(a,"ACCOUNT","100"),MarketingScope.operator(a));
         String initial=pay(user,250,0,"stripe","USD");jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_SUB(paid_at,INTERVAL 1 SECOND) WHERE id=?",initial);
         for(int n:new int[]{0,1,2,3,7,15,30,31}){String p=pay(user,100,n,"stripe","USD");jdbc.update("UPDATE nova_payment_order SET charge_type='RENEWAL' WHERE id=?",p);}
         pay(user,900,0,"mock","USD");pay(user,900,0,"stripe_test","USD");pay(user,900,0,"stripe","EUR");String failed=pay(user,900,0,"stripe","USD");jdbc.update("UPDATE nova_payment_order SET status='FAILED' WHERE id=?",failed);
-        JsonNode r=json.valueToTree(service.roiSummary(q(),a));assertEquals(1,r.path("days").size());assertEquals(250,r.at("/items/0/windows/0/revenueMinor").asLong());assertEquals(.025,r.at("/items/0/windows/0/roi").asDouble(),.00001);
+        JsonNode r=json.valueToTree(service.roiSummary(q(),MarketingScope.operator(a)));assertEquals(1,r.path("days").size());assertEquals(250,r.at("/items/0/windows/0/revenueMinor").asLong());assertEquals(.025,r.at("/items/0/windows/0/roi").asDouble(),.00001);
     }
     @Test void roiSummaryUsesUtcMinusSevenWindowEndAndNoPreAcquisitionRevenue() {
         String before=pay(user,100,0,"stripe","USD"),end=pay(user,200,1,"stripe","USD"),next=pay(user,400,2,"stripe","USD");
         jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",AdminTime.utcStart(day).minusSeconds(1),before);
         jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",AdminTime.utcStart(day.plusDays(2)).minusSeconds(1),end);
         jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",AdminTime.utcStart(day.plusDays(2)),next);
-        JsonNode r=json.valueToTree(service.roiSummary(q(),a));assertEquals(0,r.at("/items/0/windows/0/revenueMinor").asLong());assertEquals(1,r.at("/items/0/windows").size());
+        JsonNode r=json.valueToTree(service.roiSummary(q(),MarketingScope.operator(a)));assertEquals(0,r.at("/items/0/windows/0/revenueMinor").asLong());assertEquals(1,r.at("/items/0/windows").size());
     }
     @Test void roiSummaryScopesForgedOwnerAndSharedAccountOnBothEndpoints() throws Exception {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);service.saveSpend(spend(b,"ACCOUNT","90"),b);pay(user,100,0,"stripe","USD");pay(foreign,9999,0,"stripe","USD");
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));service.saveSpend(spend(b,"ACCOUNT","90"),MarketingScope.operator(b));pay(user,100,0,"stripe","USD");pay(foreign,9999,0,"stripe","USD");
         mvc.perform(get("/api/admin/marketing/roi-summary").session(owner).param("from",day.toString()).param("to",day.toString()).param("dimension","ACCOUNT").param("operatorId",String.valueOf(b))).andExpect(status().isOk()).andExpect(jsonPath("$.data.summary.spendMinor").value(1000)).andExpect(jsonPath("$.data.summary.windows[0].revenueMinor").value(100));
-        Map<String,String> q=q();q.put("operatorId",String.valueOf(b));q.put("dimension","ACCOUNT");String csv=service.exportRoiSummary(q,a);assertFalse(csv.contains("99.99"));assertFalse(csv.contains("totalRoi"));assertFalse(csv.contains("retainedCustomers"));
+        Map<String,String> q=q();q.put("operatorId",String.valueOf(b));q.put("dimension","ACCOUNT");String csv=service.exportRoiSummary(q,MarketingScope.operator(a));assertFalse(csv.contains("99.99"));assertFalse(csv.contains("totalRoi"));assertFalse(csv.contains("retainedCustomers"));
         for(String route:Arrays.asList("/api/admin/marketing/roi-summary","/api/admin/marketing/roi-summary/export")){
             mvc.perform(get(route)).andExpect(status().isForbidden());mvc.perform(get(route).session(owner).param("metric","totalRoi")).andExpect(status().isForbidden()).andExpect(jsonPath("$.msg").value("该指标为管理员后台专属数据，您无查看权限"));
         }
     }
     @Test void roiSummaryUsesSeparateLedgersAndNeverAveragesPercentages() {
-        service.saveSpend(spend(a,"DRAMA","10"),a);Map<String,Object> otherSpend=spend(b,"DRAMA","90");otherSpend.put("dramaId",other);service.saveSpend(otherSpend,b);service.saveSpend(spend(a,"ACCOUNT","999"),a);service.saveSpend(spend(b,"ACCOUNT","0"),b);pay(user,1000,0,"stripe","USD");pay(foreign,1000,0,"stripe","USD");
-        Map<String,String> q=q();q.remove("operatorId");JsonNode r=json.valueToTree(service.roiSummary(q,null));assertEquals(99900,r.at("/summary/spendMinor").asLong());assertEquals(.02,r.at("/summary/windows/0/roi").asDouble(),.00001);
-        q.put("dimension","ACCOUNT");assertEquals(99900,json.valueToTree(service.roiSummary(q,null)).at("/summary/spendMinor").asLong());q.put("dimension","OPERATOR");assertEquals(99900,json.valueToTree(service.roiSummary(q,null)).at("/summary/spendMinor").asLong());
+        service.saveSpend(spend(a,"DRAMA","10"),MarketingScope.operator(a));Map<String,Object> otherSpend=spend(b,"DRAMA","90");otherSpend.put("dramaId",other);service.saveSpend(otherSpend,MarketingScope.operator(b));service.saveSpend(spend(a,"ACCOUNT","999"),MarketingScope.operator(a));service.saveSpend(spend(b,"ACCOUNT","0"),MarketingScope.operator(b));pay(user,1000,0,"stripe","USD");pay(foreign,1000,0,"stripe","USD");
+        Map<String,String> q=q();q.remove("operatorId");JsonNode r=json.valueToTree(service.roiSummary(q,MarketingScope.ADMIN));assertEquals(99900,r.at("/summary/spendMinor").asLong());assertEquals(.02,r.at("/summary/windows/0/roi").asDouble(),.00001);
+        q.put("dimension","ACCOUNT");assertEquals(99900,json.valueToTree(service.roiSummary(q,MarketingScope.ADMIN)).at("/summary/spendMinor").asLong());q.put("dimension","OPERATOR");assertEquals(99900,json.valueToTree(service.roiSummary(q,MarketingScope.ADMIN)).at("/summary/spendMinor").asLong());
     }
     @Test void roiSummaryMaturityOnlyIncludesEndedAcquisitionDates() {
         LocalDate yesterday=AdminTime.today().minusDays(1);day=yesterday;
         jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",day,user);
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);pay(user,500,0,"stripe","USD");
-        JsonNode r=json.valueToTree(service.roiSummary(q(),a));assertTrue(r.at("/items/0/windows/0/mature").asBoolean());assertEquals(500,r.at("/summary/windows/0/revenueMinor").asLong());
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));pay(user,500,0,"stripe","USD");
+        JsonNode r=json.valueToTree(service.roiSummary(q(),MarketingScope.operator(a)));assertTrue(r.at("/items/0/windows/0/mature").asBoolean());assertEquals(500,r.at("/summary/windows/0/revenueMinor").asLong());
         jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",AdminTime.today(),user);day=AdminTime.today();
-        assertFalse(json.valueToTree(service.roiSummary(q(),a)).at("/items/0/windows/0/mature").asBoolean());
+        assertFalse(json.valueToTree(service.roiSummary(q(),MarketingScope.operator(a))).at("/items/0/windows/0/mature").asBoolean());
     }
     @Test void checkedOnlyRoiKeepsTodayAndHistoricalGapsOutOfProfitAndExports() throws Exception {
         day=AdminTime.today().minusDays(3);
         Map<String,String> query=q();
         query.put("dashboard","1");
         query.put("to",AdminTime.today().toString());
-        service.saveSpend(spend(a,"ACCOUNT","50"),a);
+        service.saveSpend(spend(a,"ACCOUNT","50"),MarketingScope.operator(a));
         pay(user,3500,0,"stripe","USD");
         day=day.plusDays(2);
-        service.saveSpend(spend(a,"ACCOUNT","50"),a);
+        service.saveSpend(spend(a,"ACCOUNT","50"),MarketingScope.operator(a));
         pay(user,3500,0,"stripe","USD");
         String pending=pay(user,6000,0,"stripe","USD");
         for(boolean today:new boolean[]{true,false}){
             jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",AdminTime.utcStart(today?AdminTime.today():day.minusDays(1)),pending);
             for(Long scope:Arrays.asList(null,a)){
-                JsonNode report=json.valueToTree(service.report(query,scope));
-                JsonNode daily=json.valueToTree(service.roiSummary(query,scope));
+                JsonNode report=json.valueToTree(service.report(query,audience(scope)));
+                JsonNode daily=json.valueToTree(service.roiSummary(query,audience(scope)));
                 assertEquals(daily.path("summary"),report.at("/roiDaily/summary"));
                 assertEquals(daily.path("items"),report.at("/roiDaily/items"));
                 assertEquals(13000,report.at("/summary/firstRevenueMinor").asLong());
@@ -680,30 +687,30 @@ class MarketingAnalyticsIntegrationTest {
                 assertEquals(.7,report.at("/summary/firstRoi").asDouble(),.00001);
                 assertEquals(.7,report.at("/comparison/0/firstRoi").asDouble(),.00001);
                 assertEquals(.7,daily.at("/summary/windows/0/roi").asDouble(),.00001);
-                String csv=service.exportRoiSummary(query,scope);
+                String csv=service.exportRoiSummary(query,audience(scope));
                 assertTrue(csv.contains("70.00%") && csv.contains("130.00") && csv.contains(today?"统计中":"历史未录"));
                 assertFalse(csv.contains("130.00%"));
             }
         }
         day=day.minusDays(1);
-        service.saveSpend(spend(a,"ACCOUNT","0"),a);
-        JsonNode after=json.valueToTree(service.report(query,a));
+        service.saveSpend(spend(a,"ACCOUNT","0"),MarketingScope.operator(a));
+        JsonNode after=json.valueToTree(service.report(query,MarketingScope.operator(a)));
         assertEquals("ZERO",after.at("/roiDaily/items/1/spendState").asText());
         assertTrue(after.at("/trend/1/spendRecorded").asBoolean());
         assertEquals(0,after.at("/trend/1/spendMinor").asLong());
         assertEquals(1.3,after.at("/summary/firstRoi").asDouble(),.00001);
         assertEquals(1.3,after.at("/comparison/0/firstRoi").asDouble(),.00001);
-        assertTrue(service.exportRoiSummary(query,a).contains("130.00%"));
+        assertTrue(service.exportRoiSummary(query,MarketingScope.operator(a)).contains("130.00%"));
     }
     @Test void changedAccountAttributionCannotConsumeAnotherAccountsSpend(){
-        service.saveSpend(spend(a,"ACCOUNT","50"),a);
+        service.saveSpend(spend(a,"ACCOUNT","50"),MarketingScope.operator(a));
         pay(user,3500,0,"stripe","USD");
         Map<String,String> query=q();
         query.put("dimension","ACCOUNT");
         query.put("dashboard","1");
         jdbc.update("UPDATE nova_ad_link SET account=? WHERE id=?",account+"-reassigned",linkA);
-        JsonNode report=json.valueToTree(service.report(query,a));
-        JsonNode daily=json.valueToTree(service.roiSummary(query,a));
+        JsonNode report=json.valueToTree(service.report(query,MarketingScope.operator(a)));
+        JsonNode daily=json.valueToTree(service.roiSummary(query,MarketingScope.operator(a)));
         assertEquals("PARTIAL",daily.at("/items/0/spendState").asText());
         assertEquals(daily.path("summary"),report.at("/roiDaily/summary"));
         assertEquals(3500,report.at("/summary/firstRevenueMinor").asLong());
@@ -716,13 +723,13 @@ class MarketingAnalyticsIntegrationTest {
         Map<String,String> query=q();
         query.remove("operatorId");
         query.put("dashboard","1");
-        service.saveSpend(spend(a,"ACCOUNT","50"),a);
+        service.saveSpend(spend(a,"ACCOUNT","50"),MarketingScope.operator(a));
         pay(user,3500,0,"stripe","USD");
         pay(foreign,6000,0,"stripe","USD");
         for(String dimension:Arrays.asList("OPERATOR","ACCOUNT")){
             query.put("dimension",dimension);
-            JsonNode report=json.valueToTree(service.report(query,null));
-            JsonNode daily=json.valueToTree(service.roiSummary(query,null));
+            JsonNode report=json.valueToTree(service.report(query,MarketingScope.ADMIN));
+            JsonNode daily=json.valueToTree(service.roiSummary(query,MarketingScope.ADMIN));
             assertEquals("PARTIAL",daily.at("/items/0/spendState").asText());
             assertEquals(daily.path("summary"),report.at("/roiDaily/summary"));
             assertEquals(9500,report.at("/summary/firstRevenueMinor").asLong());
@@ -734,18 +741,18 @@ class MarketingAnalyticsIntegrationTest {
         }
     }
     @Test void roiSummaryZeroSpendRetainsRevenueButNeverInfinityAndExportIncludesAllPages() {
-        service.saveSpend(spend(a,"ACCOUNT","0"),a);
-        pay(user,500,0,"stripe","USD");Map<String,Object> v=spend(a,"ACCOUNT","10");v.put("day",day.plusDays(1).toString());service.saveSpend(v,a);
-        Map<String,String> q=q();q.put("to",day.plusDays(1).toString());q.put("size","1");JsonNode r=json.valueToTree(service.roiSummary(q,a));assertEquals(2,r.path("total").asInt());assertEquals(1,r.path("items").size());assertEquals(.5,r.at("/summary/windows/0/roi").asDouble(),.00001);
-        q.put("page","2");r=json.valueToTree(service.roiSummary(q,a));assertTrue(r.at("/items/0/windows/0/roi").isNull()||r.at("/items/0/windows/0/roi").isMissingNode());assertEquals(500,r.at("/items/0/windows/0/revenueMinor").asLong());String csv=service.exportRoiSummary(q,a);assertTrue(csv.contains(day.toString()));assertTrue(csv.contains(day.plusDays(1).toString()));assertTrue(csv.contains("5.00"));assertTrue(csv.contains("50.00%"));
+        service.saveSpend(spend(a,"ACCOUNT","0"),MarketingScope.operator(a));
+        pay(user,500,0,"stripe","USD");Map<String,Object> v=spend(a,"ACCOUNT","10");v.put("day",day.plusDays(1).toString());service.saveSpend(v,MarketingScope.operator(a));
+        Map<String,String> q=q();q.put("to",day.plusDays(1).toString());q.put("size","1");JsonNode r=json.valueToTree(service.roiSummary(q,MarketingScope.operator(a)));assertEquals(2,r.path("total").asInt());assertEquals(1,r.path("items").size());assertEquals(.5,r.at("/summary/windows/0/roi").asDouble(),.00001);
+        q.put("page","2");r=json.valueToTree(service.roiSummary(q,MarketingScope.operator(a)));assertTrue(r.at("/items/0/windows/0/roi").isNull()||r.at("/items/0/windows/0/roi").isMissingNode());assertEquals(500,r.at("/items/0/windows/0/revenueMinor").asLong());String csv=service.exportRoiSummary(q,MarketingScope.operator(a));assertTrue(csv.contains(day.toString()));assertTrue(csv.contains(day.plusDays(1).toString()));assertTrue(csv.contains("5.00"));assertTrue(csv.contains("50.00%"));
     }
     @Test void roiSummaryResourceAndCurrencyFiltersApplyToIncomeAndSpendTogether() {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);String first=pay(user,100,0,"stripe","USD"),eur=pay(user,700,0,"stripe","EUR");jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_ADD(paid_at,INTERVAL 1 SECOND) WHERE id=?",eur);Map<String,Object> v=spend(a,"ACCOUNT","20");v.put("currency","EUR");service.saveSpend(v,a);
-        Map<String,String> q=q();q.put("currency","EUR");JsonNode r=json.valueToTree(service.roiSummary(q,a));assertEquals(2000,r.at("/summary/spendMinor").asLong());assertEquals(700,r.at("/summary/windows/0/revenueMinor").asLong());q.put("exactResource","1");q.put("resourceId",String.valueOf(other));assertEquals(0,json.valueToTree(service.roiSummary(q,a)).path("total").asInt());
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));String first=pay(user,100,0,"stripe","USD"),eur=pay(user,700,0,"stripe","EUR");jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_ADD(paid_at,INTERVAL 1 SECOND) WHERE id=?",eur);Map<String,Object> v=spend(a,"ACCOUNT","20");v.put("currency","EUR");service.saveSpend(v,MarketingScope.operator(a));
+        Map<String,String> q=q();q.put("currency","EUR");JsonNode r=json.valueToTree(service.roiSummary(q,MarketingScope.operator(a)));assertEquals(2000,r.at("/summary/spendMinor").asLong());assertEquals(700,r.at("/summary/windows/0/revenueMinor").asLong());q.put("exactResource","1");q.put("resourceId",String.valueOf(other));assertEquals(0,json.valueToTree(service.roiSummary(q,MarketingScope.operator(a))).path("total").asInt());
     }
     @Test void roiSummaryHistoricalOverwriteRecomputesAndFutureDatedOrdersAreExcluded() {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);String p=pay(user,500,0,"stripe","USD");assertEquals(.5,json.valueToTree(service.roiSummary(q(),a)).at("/summary/windows/0/roi").asDouble(),.00001);service.saveSpend(spend(a,"ACCOUNT","20"),a);assertEquals(.25,json.valueToTree(service.roiSummary(q(),a)).at("/summary/windows/0/roi").asDouble(),.00001);
-        day=AdminTime.today();jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",day,user);jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 DAY) WHERE id=?",p);assertEquals(0,json.valueToTree(service.roiSummary(q(),a)).at("/items/0/windows/0/revenueMinor").asLong());
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));String p=pay(user,500,0,"stripe","USD");assertEquals(.5,json.valueToTree(service.roiSummary(q(),MarketingScope.operator(a))).at("/summary/windows/0/roi").asDouble(),.00001);service.saveSpend(spend(a,"ACCOUNT","20"),MarketingScope.operator(a));assertEquals(.25,json.valueToTree(service.roiSummary(q(),MarketingScope.operator(a))).at("/summary/windows/0/roi").asDouble(),.00001);
+        day=AdminTime.today();jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",day,user);jdbc.update("UPDATE nova_payment_order SET paid_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 DAY) WHERE id=?",p);assertEquals(0,json.valueToTree(service.roiSummary(q(),MarketingScope.operator(a))).at("/items/0/windows/0/revenueMinor").asLong());
     }
     Map<String,Object> batch(String total,String previous,String amount){return batchFor(a,total,previous,amount);}
     Map<String,Object> batchFor(long who,String total,String previous,String amount){
@@ -768,7 +775,7 @@ class MarketingAnalyticsIntegrationTest {
         Map<String,Object> draft=batch("130","100","0");
         draft.put("dramas",Collections.emptyList());
         // A legacy write arriving after the form opened must also be detected.
-        service.saveSpend(spend(a,"ACCOUNT","35"),a);
+        service.saveSpend(spend(a,"ACCOUNT","35"),MarketingScope.operator(a));
         jdbc.update("UPDATE nova_marketing_spend SET updated_at='2020-01-01 00:00:00' WHERE operator_id=? AND dimension='ACCOUNT'",a);
         org.springframework.web.server.ResponseStatusException failure=assertThrows(
             org.springframework.web.server.ResponseStatusException.class,()->entries.save(draft,a));
@@ -782,12 +789,12 @@ class MarketingAnalyticsIntegrationTest {
         entries.save(matching,a);
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM nova_marketing_spend WHERE operator_id=? AND "+
             "amount_minor=3500 AND updated_at='2020-01-01 00:00:00'",Integer.class,a));
-        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(spend(a,"ACCOUNT","40"),a));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(spend(a,"ACCOUNT","40"),MarketingScope.operator(a)));
         assertEquals(3500,report(a).at("/summary/spendMinor").asLong());
     }
     @Test void backfillingPreviousDailyLedgerRequiresAnExactBaselineDifference() throws Exception {
         LocalDate previous=day;
-        service.saveSpend(spend(a,"ACCOUNT","20"),a);
+        service.saveSpend(spend(a,"ACCOUNT","20"),MarketingScope.operator(a));
         day=previous.plusDays(1);
         assertEquals(org.springframework.http.HttpStatus.CONFLICT,assertThrows(org.springframework.web.server.ResponseStatusException.class,
             ()->entries.save(batch("145","120","0"),a)).getStatus());
@@ -850,7 +857,7 @@ class MarketingAnalyticsIntegrationTest {
         JsonNode result=json.valueToTree(entries.save(batch("120","100","15"),a));assertEquals(2000,result.path("accountSpendMinor").asLong());assertEquals(1500,result.path("dramaSpendMinor").asLong());assertEquals(500,result.path("differenceMinor").asLong());
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM nova_marketing_account_total WHERE operator_id=?",Integer.class,b));
         assertEquals(10000,jdbc.queryForObject("SELECT total_minor FROM nova_marketing_account_total WHERE operator_id=? AND spend_day=?",Long.class,a,day.minusDays(1)));
-        assertEquals(2000,json.valueToTree(service.report(q(),a)).at("/summary/spendMinor").asLong());
+        assertEquals(2000,json.valueToTree(service.report(q(),MarketingScope.operator(a))).at("/summary/spendMinor").asLong());
     }
     @Test void historicalCumulativeCorrectionRecalculatesNextDayAndRejectsDecreases() {
         entries.save(batch("120","100","20"),a);LocalDate first=day;day=day.plusDays(1);entries.save(batch("150","0","30"),a);
@@ -858,7 +865,7 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(2500,jdbc.queryForObject("SELECT amount_minor FROM nova_marketing_spend WHERE operator_id=? AND spend_day=? AND dimension='ACCOUNT'",Long.class,a,day.plusDays(1)));
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->entries.save(batch("151","100","20"),a));
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->entries.save(batch("99","100","20"),a));
-        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(spend(a,"ACCOUNT","1"),a));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.saveSpend(spend(a,"ACCOUNT","1"),MarketingScope.operator(a)));
     }
     @Test void changingSavedAccountIdCarriesHistoryAndKeepsOtherOperatorSeparate() throws Exception {
         entries.save(batch("120","100","20"),a);
@@ -1015,16 +1022,16 @@ class MarketingAnalyticsIntegrationTest {
         v.put("day",AdminTime.today().toString());assertThrows(org.springframework.web.server.ResponseStatusException.class,()->entries.save(v,a));
     }
     @Test void reportFreshnessDistinguishesUnrecordedAndExplicitZeroSpend() {
-        JsonNode before=json.valueToTree(service.report(q(),a));assertEquals(1,before.at("/freshness/missingSpendBatches").asInt());assertFalse(before.at("/items/0/spendRecorded").asBoolean());
-        service.saveSpend(spend(a,"ACCOUNT","0"),a);JsonNode after=json.valueToTree(service.report(q(),a));assertEquals(0,after.at("/freshness/missingSpendBatches").asInt());assertTrue(after.at("/items/0/spendRecorded").asBoolean());assertFalse(after.at("/freshness/lastSpendUpdatedAt").asText().isEmpty());assertTrue(after.has("generatedAt"));
+        JsonNode before=json.valueToTree(service.report(q(),MarketingScope.operator(a)));assertEquals(1,before.at("/freshness/missingSpendBatches").asInt());assertFalse(before.at("/items/0/spendRecorded").asBoolean());
+        service.saveSpend(spend(a,"ACCOUNT","0"),MarketingScope.operator(a));JsonNode after=json.valueToTree(service.report(q(),MarketingScope.operator(a)));assertEquals(0,after.at("/freshness/missingSpendBatches").asInt());assertTrue(after.at("/items/0/spendRecorded").asBoolean());assertFalse(after.at("/freshness/lastSpendUpdatedAt").asText().isEmpty());assertTrue(after.has("generatedAt"));
     }
     @Test void comparisonUsesFullRangeWeightedRoiAndOwnerIsolation() {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);pay(user,500,0,"stripe","USD");LocalDate first=day;day=day.plusDays(1);service.saveSpend(spend(a,"ACCOUNT","90"),a);
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));pay(user,500,0,"stripe","USD");LocalDate first=day;day=day.plusDays(1);service.saveSpend(spend(a,"ACCOUNT","90"),MarketingScope.operator(a));
         String second=customer(linkA,AdminTime.utcStart(day).plusHours(1));pay(second,1500,0,"stripe","USD");Map<String,String> query=q();query.put("from",first.toString());query.put("size","1");
-        JsonNode report=json.valueToTree(service.report(query,a));assertEquals(1,report.path("items").size());assertEquals(1,report.path("comparison").size());assertEquals(10000,report.at("/comparison/0/spendMinor").asLong());assertEquals(.2,report.at("/comparison/0/firstRoi").asDouble(),.00001);assertFalse(report.toString().contains(foreign));
+        JsonNode report=json.valueToTree(service.report(query,MarketingScope.operator(a)));assertEquals(1,report.path("items").size());assertEquals(1,report.path("comparison").size());assertEquals(10000,report.at("/comparison/0/spendMinor").asLong());assertEquals(.2,report.at("/comparison/0/firstRoi").asDouble(),.00001);assertFalse(report.toString().contains(foreign));
     }
     @Test void acquisitionAndOrderViewsReconcileWithDetailAndRenewalRounds() {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));
         String first=pay(user,500,2,"stripe","USD");
         String sid=retentionSub(user,first,"live","active",false,false);
         addRenewal(user,sid,600,3);
@@ -1033,39 +1040,39 @@ class MarketingAnalyticsIntegrationTest {
         pay(foreign,500,2,"stripe","USD");
         Map<String,String> query=q();
         query.put("batchBasis","ACQUISITION");
-        JsonNode row=json.valueToTree(service.heatmap(query,null)).at("/items/0");
+        JsonNode row=json.valueToTree(service.heatmap(query,MarketingScope.ADMIN)).at("/items/0");
         assertEquals(1100,row.at("/cells/1/revenueMinor").asInt());
         assertEquals(3,row.get("paybackDay").asInt());
         assertFalse(row.has("missingSpendMinor"));
         assertEquals(1,row.get("paidOrders").asInt());
         assertEquals(1100,json.valueToTree(service.renewalInsights(query)).at("/summary/revenueMinor").asInt());
-        assertEquals(1,json.valueToTree(service.paymentCustomers(query)).get("paidOrders").asInt());
+        assertEquals(1,json.valueToTree(service.paymentCustomers(query,MarketingScope.ADMIN)).get("paidOrders").asInt());
         query.put("dayFrom","1");query.put("dayTo","3");query.put("receiptType","ALL");
-        JsonNode detail=json.valueToTree(service.payments(query));
+        JsonNode detail=json.valueToTree(service.payments(query,MarketingScope.ADMIN));
         assertEquals(500,detail.at("/summary/initialMinor").asInt());
         assertEquals(600,detail.at("/summary/renewalMinor").asInt());
         assertEquals(1100,detail.at("/summary/revenueMinor").asInt());
         query.put("batchBasis","ORDER");
         query.put("from",day.plusDays(2).toString());query.put("to",day.plusDays(2).toString());
-        row=json.valueToTree(service.heatmap(query,null)).at("/items/0");
+        row=json.valueToTree(service.heatmap(query,MarketingScope.ADMIN)).at("/items/0");
         assertEquals(500,row.at("/cells/0/revenueMinor").asInt());
         assertFalse(row.has("missingSpendMinor"));
         assertFalse(row.get("spendRecorded").asBoolean());
         assertFalse(row.has("paybackDay"));
         assertEquals(2300,json.valueToTree(service.renewalInsights(query)).at("/summary/revenueMinor").asInt());
         query.put("dayFrom","0");query.put("dayTo","0");
-        assertEquals(500,json.valueToTree(service.payments(query)).at("/summary/revenueMinor").asInt());
+        assertEquals(500,json.valueToTree(service.payments(query,MarketingScope.ADMIN)).at("/summary/revenueMinor").asInt());
         jdbc.update("UPDATE nova_marketing_cohort SET account_id='' WHERE subject=?",user);
-        assertEquals(row,json.valueToTree(service.heatmap(query,null)).at("/items/0"));
+        assertEquals(row,json.valueToTree(service.heatmap(query,MarketingScope.ADMIN)).at("/items/0"));
         assertFalse(row.has("unassignedMinor"));
         query.put("batchBasis","INVALID");
-        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.heatmap(query,null));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.heatmap(query,MarketingScope.ADMIN));
     }
     @Test void heatmapUsesDailySpendWithoutMatchingOrDuplicatingReceiptsByAdAccount() {
-        service.saveSpend(spend(a,"ACCOUNT","10"),a);
+        service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));
         Map<String,Object> another=spend(a,"ACCOUNT","20");
         another.put("accountId",account+"-other");
-        service.saveSpend(another,a);
+        service.saveSpend(another,MarketingScope.operator(a));
         pay(user,1500,0,"stripe","USD");
         String second=customer(linkA,AdminTime.utcStart(day).plusMinutes(10));
         pay(second,1750,0,"stripe","USD");
@@ -1076,14 +1083,14 @@ class MarketingAnalyticsIntegrationTest {
         for(String basis:Arrays.asList("ORDER","ACQUISITION","PAID")){
             Map<String,String> query=q();
             query.put("batchBasis",basis);
-            JsonNode row=json.valueToTree(service.heatmap(query,null)).at("/items/0");
+            JsonNode row=json.valueToTree(service.heatmap(query,MarketingScope.ADMIN)).at("/items/0");
             assertEquals(3000,row.get("spendMinor").asLong());
             assertEquals(3250,row.at("/cells/0/revenueMinor").asLong());
             assertEquals(0,row.get("paybackDay").asInt());
             assertEquals(2,row.get("paidOrders").asInt());
             assertFalse(row.has("unassignedMinor")||row.has("missingSpendMinor"));
             query.put("dayFrom","0");query.put("dayTo","0");query.put("receiptType","ALL");
-            JsonNode detail=json.valueToTree(service.payments(query));
+            JsonNode detail=json.valueToTree(service.payments(query,MarketingScope.ADMIN));
             assertEquals(3250,detail.at("/summary/revenueMinor").asLong());
             assertEquals(2,detail.path("items").size());
             for(JsonNode receipt:detail.path("items"))assertFalse(receipt.has("account_id"));
@@ -1091,12 +1098,12 @@ class MarketingAnalyticsIntegrationTest {
     }
     @Test void heatmapSplitsDay21And22WithoutGapsOrOverlaps(){
         day=AdminTime.today().minusDays(40);
-        service.saveSpend(spend(a,"ACCOUNT","100"),a);
-        service.saveSpend(spend(a,"DRAMA","30"),a);
+        service.saveSpend(spend(a,"ACCOUNT","100"),MarketingScope.operator(a));
+        service.saveSpend(spend(a,"DRAMA","30"),MarketingScope.operator(a));
         String first=pay(user,500,0,"stripe","USD");
         String sub=retentionSub(user,first,"live","active",false,false);
         for(int age:new int[]{14,15,21,22,30,31})addRenewal(user,sub,age*100,age);
-        JsonNode result=json.valueToTree(service.heatmap(q(),null));
+        JsonNode result=json.valueToTree(service.heatmap(q(),MarketingScope.ADMIN));
         int next=0;
         for(JsonNode w:result.path("windows")){
             assertEquals(next,w.get("from").asInt());
@@ -1114,13 +1121,13 @@ class MarketingAnalyticsIntegrationTest {
             Map<String,String> query=q();
             query.put("dayFrom",cell.path("from").asText());
             query.put("dayTo",cell.path("to").asText());
-            JsonNode detail=json.valueToTree(service.payments(query));
+            JsonNode detail=json.valueToTree(service.payments(query,MarketingScope.ADMIN));
             assertEquals(2,detail.path("total").asInt());
             assertEquals(cell.path("revenueMinor").asLong(),detail.at("/summary/revenueMinor").asLong());
         }
     }
     @Test void heatmapUsesRealPaymentsAndPreservesFutureAndPendingWindows() {
-        day=AdminTime.today().minusDays(2);jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",day,user);service.saveSpend(spend(a,"ACCOUNT","10"),a);
+        day=AdminTime.today().minusDays(2);jdbc.update("UPDATE nova_marketing_cohort SET cohort_day=? WHERE subject=?",day,user);service.saveSpend(spend(a,"ACCOUNT","10"),MarketingScope.operator(a));
         String first=pay(user,500,0,"stripe","USD");
         LocalDateTime firstPaidAt=AdminTime.utcStart(day).plusHours(2);
         jdbc.update("UPDATE nova_payment_order SET paid_at=? WHERE id=?",firstPaidAt,first);
@@ -1130,15 +1137,15 @@ class MarketingAnalyticsIntegrationTest {
         addRenewal(user,retentionSub(user,later,"live","active",false,false),800,2);
         addRenewal(user,retentionSub(user,previous,"live","active",false,false),600,0);
         pay(user,9999,0,"mock","USD");
-        JsonNode result=json.valueToTree(service.heatmap(q(),a));assertEquals(500,result.at("/items/0/cells/0/revenueMinor").asLong());assertEquals(0,result.at("/items/0/cells/1/revenueMinor").asLong());
-        assertEquals(700,json.valueToTree(service.heatmap(q(),null)).at("/items/0/cells/1/revenueMinor").asLong());assertFalse(result.at("/items/0/cells/1/mature").asBoolean());assertTrue(result.at("/items/0/cells/2/future").asBoolean());assertTrue(result.at("/items/0/cells/2/revenueMinor").isMissingNode()||result.at("/items/0/cells/2/revenueMinor").isNull());assertFalse(result.toString().contains("retainedCustomers"));
-        assertEquals(500,json.valueToTree(service.returns(q(),a)).path("return365Minor").asLong());
-        assertEquals(500,json.valueToTree(service.report(q(),a)).at("/summary/return365Minor").asLong());
-        JsonNode payments=json.valueToTree(service.payments(q())).path("items");
+        JsonNode result=json.valueToTree(service.heatmap(q(),MarketingScope.operator(a)));assertEquals(500,result.at("/items/0/cells/0/revenueMinor").asLong());assertEquals(0,result.at("/items/0/cells/1/revenueMinor").asLong());
+        assertEquals(700,json.valueToTree(service.heatmap(q(),MarketingScope.ADMIN)).at("/items/0/cells/1/revenueMinor").asLong());assertFalse(result.at("/items/0/cells/1/mature").asBoolean());assertTrue(result.at("/items/0/cells/2/future").asBoolean());assertTrue(result.at("/items/0/cells/2/revenueMinor").isMissingNode()||result.at("/items/0/cells/2/revenueMinor").isNull());assertFalse(result.toString().contains("retainedCustomers"));
+        assertEquals(500,json.valueToTree(service.returns(q(),MarketingScope.operator(a))).path("return365Minor").asLong());
+        assertEquals(500,json.valueToTree(service.report(q(),MarketingScope.operator(a))).at("/summary/return365Minor").asLong());
+        JsonNode payments=json.valueToTree(service.payments(q(),MarketingScope.ADMIN)).path("items");
         assertEquals(2,payments.size());assertEquals(renewal,payments.at("/0/id").asText());assertEquals(first,payments.at("/1/id").asText());
         Map<String,String> window=q();
         window.put("dayFrom","1");window.put("dayTo","3");
-        JsonNode detail=json.valueToTree(service.payments(window));
+        JsonNode detail=json.valueToTree(service.payments(window,MarketingScope.ADMIN));
         assertEquals(1,detail.path("total").asInt());
         assertEquals(1,detail.at("/summary/customers").asInt());
         assertEquals(700,detail.at("/summary/revenueMinor").asLong());
@@ -1148,12 +1155,12 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals("",detail.at("/items/0/email").asText(""));
         assertFalse(payments.at("/0").has("email"));
         jdbc.update("UPDATE nova_user SET email=? WHERE subject=?","account@example.com",user);
-        assertEquals("account@example.com",json.valueToTree(service.payments(window)).at("/items/0/email").asText());
+        assertEquals("account@example.com",json.valueToTree(service.payments(window,MarketingScope.ADMIN)).at("/items/0/email").asText());
         window.put("dayFrom","0");window.put("dayTo","0");
-        assertEquals(0,json.valueToTree(service.payments(window)).path("total").asInt());
+        assertEquals(0,json.valueToTree(service.payments(window,MarketingScope.ADMIN)).path("total").asInt());
         window.put("dayTo","365");
-        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.payments(window));
-        Map<String,String> forged=q();forged.put("operatorId",String.valueOf(b));assertEquals(result.path("items"),json.valueToTree(service.heatmap(forged,a)).path("items"));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.payments(window,MarketingScope.ADMIN));
+        Map<String,String> forged=q();forged.put("operatorId",String.valueOf(b));assertEquals(result.path("items"),json.valueToTree(service.heatmap(forged,MarketingScope.operator(a))).path("items"));
     }
 
     @Test void heatmapPaymentCountsAndCustomerDetailsIncludeOnlyPaidOriginalOrders() throws Exception {
@@ -1172,15 +1179,15 @@ class MarketingAnalyticsIntegrationTest {
         jdbc.update("UPDATE nova_user SET email=? WHERE subject=?","customer@example.com",user);
 
         Map<String,String> query=q();
-        JsonNode row=json.valueToTree(service.heatmap(query,null)).at("/items/0");
+        JsonNode row=json.valueToTree(service.heatmap(query,MarketingScope.ADMIN)).at("/items/0");
         assertEquals(2,row.path("paidCustomers").asInt());
         assertEquals(3,row.path("paidOrders").asInt());
         assertEquals(700,row.at("/cells/1/revenueMinor").asLong());
-        JsonNode operatorRow=json.valueToTree(service.heatmap(query,a)).at("/items/0");
+        JsonNode operatorRow=json.valueToTree(service.heatmap(query,MarketingScope.operator(a))).at("/items/0");
         assertFalse(operatorRow.has("paidCustomers"));
         assertFalse(operatorRow.has("paidOrders"));
         query.put("size","1");
-        JsonNode firstPage=json.valueToTree(service.paymentCustomers(query));
+        JsonNode firstPage=json.valueToTree(service.paymentCustomers(query,MarketingScope.ADMIN));
         assertEquals(2,firstPage.path("total").asInt());
         assertEquals(3,firstPage.path("paidOrders").asInt());
         assertEquals(1,firstPage.path("items").size());
@@ -1189,7 +1196,7 @@ class MarketingAnalyticsIntegrationTest {
         assertEquals(1400,firstPage.at("/items/0/revenueMinor").asLong());
         assertEquals("customer@example.com",firstPage.at("/items/0/email").asText());
         query.put("page","3");
-        JsonNode lastPage=json.valueToTree(service.paymentCustomers(query));
+        JsonNode lastPage=json.valueToTree(service.paymentCustomers(query,MarketingScope.ADMIN));
         assertEquals(2,lastPage.path("page").asInt());
         assertEquals(second,lastPage.at("/items/0/subject").asText());
         mvc.perform(get("/api/admin/marketing/payment-customers").session(owner).param("from",day.toString()).param("to",day.toString()))
@@ -1217,18 +1224,18 @@ class MarketingAnalyticsIntegrationTest {
     @Test void paidTrialingCustomersAreRetainedAcrossAdminViewsAndDeduplicated() {
         String paid=pay(user,500,0,"stripe","USD");retentionSub(user,paid,"live","trialing",false,false);retentionSub(user,paid,"live","active",false,false);
         String foreignPaid=pay(foreign,500,0,"stripe","USD");retentionSub(foreign,foreignPaid,"live","trialing",false,false);
-        Map<String,String> query=q();JsonNode report=json.valueToTree(service.report(query,null));assertEquals(1,report.at("/summary/retainedCustomers").asLong());assertEquals(1,report.at("/items/0/retainedCustomers").asLong());
-        assertEquals(1,json.valueToTree(service.returns(query,null)).path("retainedCustomers").asLong());
+        Map<String,String> query=q();JsonNode report=json.valueToTree(service.report(query,MarketingScope.ADMIN));assertEquals(1,report.at("/summary/retainedCustomers").asLong());assertEquals(1,report.at("/items/0/retainedCustomers").asLong());
+        assertEquals(1,json.valueToTree(service.returns(query,MarketingScope.ADMIN)).path("retainedCustomers").asLong());
         assertEquals(1,json.valueToTree(service.renewalInsights(query)).at("/summary/retainedCustomers").asLong());
-        assertFalse(json.valueToTree(service.report(query,a)).path("summary").has("retainedCustomers"));
-        query.remove("operatorId");assertEquals(2,json.valueToTree(service.report(query,null)).at("/summary/retainedCustomers").asLong());
+        assertFalse(json.valueToTree(service.report(query,MarketingScope.operator(a))).path("summary").has("retainedCustomers"));
+        query.remove("operatorId");assertEquals(2,json.valueToTree(service.report(query,MarketingScope.ADMIN)).at("/summary/retainedCustomers").asLong());
     }
     @Test void trialingRetentionStillRequiresRealPaymentLiveEnvironmentAndNotCanceled() {
         String paid=pay(user,500,0,"stripe","USD");retentionSub(user,paid,"live","trialing",true,false);retentionSub(user,paid,"live","active",false,true);retentionSub(user,paid,"test","trialing",false,false);
         for(String status:Arrays.asList("canceled","past_due","unpaid","paused","incomplete","incomplete_expired"))retentionSub(user,paid,"live",status,false,false);
         String unpaid=customer(linkA,AdminTime.utcStart(day).plusHours(1));String mock=pay(unpaid,500,0,"mock","USD");retentionSub(unpaid,mock,"live","trialing",false,false);
-        for(JsonNode view:Arrays.asList(json.valueToTree(service.report(q(),null)).path("summary"),json.valueToTree(service.returns(q(),null)),json.valueToTree(service.renewalInsights(q())).path("summary")))assertEquals(0,view.path("retainedCustomers").asLong());
-        retentionSub(user,paid,"live","trialing",false,false);assertEquals(1,json.valueToTree(service.report(q(),null)).at("/summary/retainedCustomers").asLong());
+        for(JsonNode view:Arrays.asList(json.valueToTree(service.report(q(),MarketingScope.ADMIN)).path("summary"),json.valueToTree(service.returns(q(),MarketingScope.ADMIN)),json.valueToTree(service.renewalInsights(q())).path("summary")))assertEquals(0,view.path("retainedCustomers").asLong());
+        retentionSub(user,paid,"live","trialing",false,false);assertEquals(1,json.valueToTree(service.report(q(),MarketingScope.ADMIN)).at("/summary/retainedCustomers").asLong());
     }
     @Test void paidTrialingRetentionDoesNotExpireBeforeStripeBillingClockAcrossAllViews() {
         String paid=pay(user,500,0,"stripe","USD");
@@ -1237,13 +1244,13 @@ class MarketingAnalyticsIntegrationTest {
         for(boolean missingPaidEnd:Arrays.asList(false,true)) {
             if(missingPaidEnd)jdbc.update("UPDATE nova_stripe_subscription SET period_end=NULL WHERE id=?",sid);
             retentionSub(user,paid,"live","trialing",false,true);
-            for(JsonNode view:Arrays.asList(json.valueToTree(service.report(q(),null)).path("summary"),json.valueToTree(service.returns(q(),null)),json.valueToTree(service.renewalInsights(q())).path("summary")))assertEquals(1,view.path("retainedCustomers").asLong());
+            for(JsonNode view:Arrays.asList(json.valueToTree(service.report(q(),MarketingScope.ADMIN)).path("summary"),json.valueToTree(service.returns(q(),MarketingScope.ADMIN)),json.valueToTree(service.renewalInsights(q())).path("summary")))assertEquals(1,view.path("retainedCustomers").asLong());
             assertEquals(missingPaidEnd?null:paidEnd,jdbc.queryForObject("SELECT period_end FROM nova_stripe_subscription WHERE id=?",Object.class,sid));
         }
         jdbc.update("UPDATE nova_stripe_subscription SET cancel_at_period_end=TRUE WHERE subject=?",user);
-        assertEquals(0,json.valueToTree(service.report(q(),null)).at("/summary/retainedCustomers").asLong());
+        assertEquals(0,json.valueToTree(service.report(q(),MarketingScope.ADMIN)).at("/summary/retainedCustomers").asLong());
         jdbc.update("UPDATE nova_stripe_subscription SET cancel_at_period_end=FALSE,status='past_due' WHERE subject=?",user);
-        assertEquals(0,json.valueToTree(service.report(q(),null)).at("/summary/retainedCustomers").asLong());
+        assertEquals(0,json.valueToTree(service.report(q(),MarketingScope.ADMIN)).at("/summary/retainedCustomers").asLong());
         assertEquals("PAID",jdbc.queryForObject("SELECT status FROM nova_payment_order WHERE id=?",String.class,paid));
     }
     @Test void newInsightsAndColumnSelectionRespectServerPermissions() throws Exception {
@@ -1251,13 +1258,13 @@ class MarketingAnalyticsIntegrationTest {
         mvc.perform(get("/api/admin/marketing/export").session(owner).param("columns","day,totalRoi")).andExpect(status().isForbidden());
         mvc.perform(get("/api/admin/marketing/heatmap")).andExpect(status().isForbidden());
         mvc.perform(get("/api/admin/marketing/heatmap").session(owner).param("from",day.toString()).param("to",day.toString())).andExpect(status().isOk());
-        Map<String,String> query=q();query.put("columns","day,firstRoi");String csv=service.export(query,a);assertTrue(csv.startsWith("\uFEFF\"day\",\"firstRoi\""));assertFalse(csv.contains("retainedCustomers"));query.put("columns","unknown");assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.export(query,null));
+        Map<String,String> query=q();query.put("columns","day,firstRoi");String csv=service.export(query,MarketingScope.operator(a));assertTrue(csv.startsWith("\uFEFF\"day\",\"firstRoi\""));assertFalse(csv.contains("retainedCustomers"));query.put("columns","unknown");assertThrows(org.springframework.web.server.ResponseStatusException.class,()->service.export(query,MarketingScope.ADMIN));
     }
     @Test void monthDefaultsOverviewAndMonthEndRespectOwnerScope() {
-        day=AdminTime.today().minusDays(1);service.saveSpend(spend(a,"DRAMA","10"),a);service.saveSpend(spend(a,"ACCOUNT","999"),a);
-        Map<String,Object> foreignSpend=spend(b,"DRAMA","90");foreignSpend.put("dramaId",other);service.saveSpend(foreignSpend,b);
+        day=AdminTime.today().minusDays(1);service.saveSpend(spend(a,"DRAMA","10"),MarketingScope.operator(a));service.saveSpend(spend(a,"ACCOUNT","999"),MarketingScope.operator(a));
+        Map<String,Object> foreignSpend=spend(b,"DRAMA","90");foreignSpend.put("dramaId",other);service.saveSpend(foreignSpend,MarketingScope.operator(b));
         Map<String,Object> opts=service.options(a);assertEquals(AdminTime.today().withDayOfMonth(AdminTime.today().lengthOfMonth()).toString(),opts.get("defaultTo"));
-        JsonNode r=json.valueToTree(service.report(Collections.emptyMap(),a));assertEquals("OPERATOR",r.path("dimension").asText());assertEquals(99900,r.at("/overview/totalSpendMinor").asLong());assertFalse(r.toString().contains("totalRoi"));
+        JsonNode r=json.valueToTree(service.report(Collections.emptyMap(),MarketingScope.operator(a)));assertEquals("OPERATOR",r.path("dimension").asText());assertEquals(99900,r.at("/overview/totalSpendMinor").asLong());assertFalse(r.toString().contains("totalRoi"));
     }
 
 }
